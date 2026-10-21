@@ -115,12 +115,45 @@ pub struct SidebarView {
     pub priority: i32,
 }
 
+/// 顶部工具栏按钮（VSCode 工具栏风格）
+///
+/// 插件在宿主顶部工具栏注册一个按钮，宿主以图标按钮形式展示，
+/// 点击触发插件指定的 command 方法。
+///
+/// 与状态栏的差异化定位：
+///   - 状态栏：底部一行短文本，常驻信息展示
+///   - 工具栏：顶部图标按钮区，常驻操作触发
+///
+/// 数据流：
+///   1. 插件通过 host_call("ui.toolbar.addButton", {...) 注册按钮
+///   2. 前端 polling UiState → 顶部工具栏渲染按钮
+///   3. 用户点按钮 → 前端调 host_shell_toolbar_click → plugin_invoke(command)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolbarButton {
+    pub plugin_id: String,
+    pub button_id: String,
+    /// 按钮文字（与 icon 二选一或同时显示）
+    pub label: String,
+    /// 按钮图标（支持 $(icon-name) 语法）
+    pub icon: String,
+    /// 鼠标悬停提示
+    pub tooltip: String,
+    /// 点击时调用的插件方法名
+    pub command: String,
+    /// "left" | "right"，left 靠近主标题，right 靠近操作按钮
+    pub alignment: String,
+    /// 优先级，越大越靠近中心。默认 0
+    pub priority: i32,
+    /// 是否可见
+    pub visible: bool,
+}
+
 /// 整个 UI 扩展点注册表
-/// 后续阶段会扩展 toolBars 字段
 pub struct UiRegistry {
     pub status_bar: Vec<StatusBarItem>,
     pub panels: Vec<Panel>,
     pub sidebar_views: Vec<SidebarView>,
+    pub toolbar_buttons: Vec<ToolbarButton>,
 }
 
 impl UiRegistry {
@@ -129,6 +162,7 @@ impl UiRegistry {
             status_bar: Vec::new(),
             panels: Vec::new(),
             sidebar_views: Vec::new(),
+            toolbar_buttons: Vec::new(),
         }
     }
 
@@ -177,6 +211,7 @@ impl UiRegistry {
         self.status_bar.retain(|i| i.plugin_id != plugin_id);
         self.panels.retain(|i| i.plugin_id != plugin_id);
         self.sidebar_views.retain(|i| i.plugin_id != plugin_id);
+        self.toolbar_buttons.retain(|i| i.plugin_id != plugin_id);
     }
 
     // ---------- Panel ----------
@@ -369,6 +404,48 @@ impl UiRegistry {
         removed
     }
 
+    // ---------- ToolbarButton ----------
+
+    /// 创建/更新工具栏按钮（按 plugin_id + button_id 幂等）
+    pub fn toolbar_upsert(&mut self, btn: ToolbarButton) {
+        if let Some(existing) = self.toolbar_buttons.iter_mut().find(|b| b.plugin_id == btn.plugin_id && b.button_id == btn.button_id) {
+            *existing = btn;
+        } else {
+            self.toolbar_buttons.push(btn);
+        }
+    }
+
+    /// 更新部分字段
+    pub fn toolbar_patch(
+        &mut self,
+        plugin_id: &str,
+        button_id: &str,
+        label: Option<String>,
+        icon: Option<String>,
+        tooltip: Option<String>,
+        visible: Option<bool>,
+        priority: Option<i32>,
+        alignment: Option<String>,
+    ) -> bool {
+        let Some(b) = self.toolbar_buttons.iter_mut().find(|b| b.plugin_id == plugin_id && b.button_id == button_id) else {
+            return false;
+        };
+        if let Some(l) = label { b.label = l; }
+        if let Some(i) = icon { b.icon = i; }
+        if let Some(t) = tooltip { b.tooltip = t; }
+        if let Some(v) = visible { b.visible = v; }
+        if let Some(p) = priority { b.priority = p; }
+        if let Some(a) = alignment { b.alignment = a; }
+        true
+    }
+
+    /// 删除工具栏按钮
+    pub fn toolbar_remove(&mut self, plugin_id: &str, button_id: &str) -> bool {
+        let before = self.toolbar_buttons.len();
+        self.toolbar_buttons.retain(|b| !(b.plugin_id == plugin_id && b.button_id == button_id));
+        self.toolbar_buttons.len() < before
+    }
+
     /// 状态栏快照（按 alignment 分组 + priority 降序排序）
     pub fn status_bar_snapshot(&self) -> StatusBarSnapshot {
         let mut left: Vec<StatusBarItem> = Vec::new();
@@ -412,12 +489,20 @@ pub struct SidebarSnapshot {
     pub active: Option<(String, String)>,
 }
 
+/// 给前端的工具栏按钮快照（按 alignment 分组 + priority 降序排序）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolbarSnapshot {
+    pub left: Vec<ToolbarButton>,
+    pub right: Vec<ToolbarButton>,
+}
+
 /// 给前端的完整 UI 快照
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiState {
     pub status_bar: StatusBarSnapshot,
     pub panels: PanelSnapshot,
     pub sidebar: SidebarSnapshot,
+    pub toolbar: ToolbarSnapshot,
 }
 
 impl UiRegistry {
@@ -438,6 +523,19 @@ impl UiRegistry {
         let sidebar_active = sidebar_visible.iter().find(|v| v.active)
             .map(|v| (v.plugin_id.clone(), v.view_id.clone()));
 
+        let mut toolbar_left: Vec<ToolbarButton> = Vec::new();
+        let mut toolbar_right: Vec<ToolbarButton> = Vec::new();
+        for btn in &self.toolbar_buttons {
+            if !btn.visible { continue; }
+            if btn.alignment == "right" {
+                toolbar_right.push(btn.clone());
+            } else {
+                toolbar_left.push(btn.clone());
+            }
+        }
+        toolbar_left.sort_by(|a, b| b.priority.cmp(&a.priority));
+        toolbar_right.sort_by(|a, b| b.priority.cmp(&a.priority));
+
         UiState {
             status_bar: self.status_bar_snapshot(),
             panels: PanelSnapshot {
@@ -449,6 +547,7 @@ impl UiRegistry {
                 views: sidebar_visible,
                 active: sidebar_active,
             },
+            toolbar: ToolbarSnapshot { left: toolbar_left, right: toolbar_right },
         }
     }
 }

@@ -899,3 +899,51 @@ body {
   color: var(--text-tertiary);
   background: var(--bg-secondary);
 }
+
+/* ===== 顶部工具栏（VSCode 工具栏风格） ===== */
+.toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-primary);
+  padding: 0 4px;
+  overflow: hidden;
+}
+.toolbar-left, .toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 12px;
+  transition: background 0.12s, color 0.12s;
+  white-space: nowrap;
+}
+.toolbar-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+.toolbar-btn:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+.toolbar-btn-icon {
+  font-size: 14px;
+  opacity: 0.9;
+  line-height: 1;
+}
+.toolbar-btn-label {
+  font-size: 12px;
+}

@@ -10,7 +10,8 @@
   "permissions": {
     "kv": ["own"],
     "fs": ["own_data_dir"],
-    "clipboard": ["read", "write"]
+    "clipboard": ["read", "write"],
+    "ui": ["own"]
   },
   "platforms": ["win32"],
   "entry": "webui/index.html",

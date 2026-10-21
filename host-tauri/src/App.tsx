@@ -12,7 +12,8 @@ import {
   type UiState,
   type StatusBarItem,
   type Panel,
-  type SidebarView
+  type SidebarView,
+  type ToolbarButton
 } from './api'
 import './styles.css'
 
@@ -106,6 +107,14 @@ export default function App() {
       await api.statusItemClick(item.pluginId, item.itemId)
     } catch (e) {
       setMessage({ text: `状态栏项调用失败: ${e}`, kind: 'error' })
+    }
+  }, [])
+
+  const handleToolbarClick = useCallback(async (btn: ToolbarButton) => {
+    try {
+      await api.toolbarClick(btn.pluginId, btn.buttonId)
+    } catch (e) {
+      setMessage({ text: `工具栏按钮调用失败: ${e}`, kind: 'error' })
     }
   }, [])
 
@@ -255,6 +264,7 @@ export default function App() {
       </aside>
 
       <div className="main-wrap">
+        <Toolbar uiState={uiState} onItemClick={handleToolbarClick} />
         <main className={`main ${uiState?.sidebar.active ? 'has-sidebar-view' : ''}`}>
           {uiState?.sidebar.active && <SidebarViewPane uiState={uiState} />}
           <div className="main-content">
@@ -538,6 +548,51 @@ function PanelDock({ uiState }: { uiState: UiState | null }) {
         )}
       </div>
     </section>
+  )
+}
+
+// ===== 顶部工具栏组件（UI 扩展点 - 阶段4） =====
+// VSCode 工具栏风格：插件在顶部注册按钮，左/右两区 + priority 排序
+function Toolbar({
+  uiState,
+  onItemClick
+}: {
+  uiState: UiState | null
+  onItemClick: (btn: ToolbarButton) => void
+}) {
+  const left = uiState?.toolbar.left ?? []
+  const right = uiState?.toolbar.right ?? []
+  if (left.length === 0 && right.length === 0) return null
+
+  return (
+    <div className="toolbar">
+      <div className="toolbar-left">
+        {left.map(btn => (
+          <button
+            key={`${btn.pluginId}/${btn.buttonId}`}
+            className="toolbar-btn"
+            title={btn.tooltip || btn.label}
+            onClick={() => onItemClick(btn)}
+          >
+            {btn.icon && <span className="toolbar-btn-icon">{renderIcon(btn.icon)}</span>}
+            {btn.label && <span className="toolbar-btn-label">{btn.label}</span>}
+          </button>
+        ))}
+      </div>
+      <div className="toolbar-right">
+        {right.map(btn => (
+          <button
+            key={`${btn.pluginId}/${btn.buttonId}`}
+            className="toolbar-btn"
+            title={btn.tooltip || btn.label}
+            onClick={() => onItemClick(btn)}
+          >
+            {btn.icon && <span className="toolbar-btn-icon">{renderIcon(btn.icon)}</span>}
+            {btn.label && <span className="toolbar-btn-label">{btn.label}</span>}
+          </button>
+        ))}
+      </div>
+    </div>
   )
 }
 

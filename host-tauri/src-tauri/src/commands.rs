@@ -168,6 +168,43 @@ pub fn host_shell_sidebar_action(
     Ok(ok)
 }
 
+// ---------- 顶部工具栏 ----------
+
+/// 用户点击工具栏按钮：路由到 plugin_invoke(plugin_id, command, {})
+#[tauri::command]
+pub fn host_shell_toolbar_click(
+    plugin_id: String,
+    button_id: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> crate::loader::InvokeEnvelope {
+    let mgr = state.lock().unwrap();
+    // 先查该插件注册的工具栏按钮，拿到 command 方法名
+    let registry = mgr.get_ui_state();
+    let btn = registry.toolbar.left.iter().chain(registry.toolbar.right.iter())
+        .find(|b| b.plugin_id == plugin_id && b.button_id == button_id);
+    let Some(btn) = btn else {
+        return crate::loader::InvokeEnvelope {
+            ok: false,
+            data: None,
+            error: Some(crate::loader::InvokeError {
+                code: "BUTTON_NOT_FOUND".into(),
+                message: format!("工具栏按钮不存在: {plugin_id}/{button_id}"),
+            }),
+        };
+    };
+    let command = btn.command.clone();
+    if command.is_empty() {
+        return crate::loader::InvokeEnvelope {
+            ok: false, data: None,
+            error: Some(crate::loader::InvokeError {
+                code: "NO_COMMAND".into(),
+                message: "工具栏按钮未声明 command".into(),
+            }),
+        };
+    }
+    mgr.invoke(&plugin_id, &command, serde_json::json!({ "source": "toolbar", "buttonId": button_id }))
+}
+
 #[derive(Debug, Serialize)]
 pub struct InstallResult {
     pub installed: bool,

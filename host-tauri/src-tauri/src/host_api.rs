@@ -12,7 +12,7 @@
 //   4. 缓冲区模式同 plugin_invoke：out 不够返回所需字节数，宿主不扩容（由插件自己重试或报错）。
 
 use crate::manifest::Permissions;
-use crate::ui_extension::{Panel, SidebarView, StatusBarItem, UiRegistry};
+use crate::ui_extension::{Panel, SidebarView, StatusBarItem, ToolbarButton, UiRegistry};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -567,7 +567,11 @@ impl HostApi {
     /// host_call("ui.sidebar.activateView", {id})  ← 激活该视图（取消其他）
     /// host_call("ui.sidebar.removeView", {id})
     ///
-    /// op 形如 "statusBar.create" / "panel.show" / "sidebar.activateView"
+    /// host_call("ui.toolbar.addButton", {id, label, icon, tooltip, command, alignment, priority})
+    /// host_call("ui.toolbar.updateButton", {id, label?, icon?, tooltip?, visible?, priority?, alignment?})
+    /// host_call("ui.toolbar.removeButton", {id})
+    ///
+    /// op 形如 "statusBar.create" / "panel.show" / "sidebar.activateView" / "toolbar.addButton"
     /// 分割 op 第二层 → component + action
     fn ui_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
         // 解析二级 op：op = "statusBar.create" → (component="statusBar", action="create")
@@ -580,6 +584,7 @@ impl HostApi {
             "statusBar" => self.ui_status_bar_op(plugin_id, action, params),
             "panel" => self.ui_panel_op(plugin_id, action, params),
             "sidebar" => self.ui_sidebar_op(plugin_id, action, params),
+            "toolbar" => self.ui_toolbar_op(plugin_id, action, params),
             _ => Err(HostError::new("UNKNOWN_UI_COMPONENT", format!("未知 UI 组件: {component}"))),
         }
     }
@@ -737,6 +742,50 @@ impl HostApi {
                 Ok(serde_json::json!({ "removed": removed, "id": view_id }))
             }
             _ => Err(HostError::new("UNKNOWN_OP", format!("未知 ui.sidebar 操作: {action}"))),
+        }
+    }
+
+    /// 处理 ui.toolbar.* 操作
+    fn ui_toolbar_op(&self, plugin_id: &str, action: &str, params: Value) -> Result<Value, HostError> {
+        let button_id = params.get("id").and_then(|v| v.as_str())
+            .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 id（按钮 id，同 plugin 内唯一）"))?
+            .to_string();
+        let mut reg = self.ui_registry.lock().unwrap();
+
+        match action {
+            "addButton" => {
+                let btn = ToolbarButton {
+                    plugin_id: plugin_id.to_string(),
+                    button_id: button_id.clone(),
+                    label: params.get("label").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    icon: params.get("icon").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    tooltip: params.get("tooltip").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    command: params.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    alignment: params.get("alignment").and_then(|v| v.as_str()).unwrap_or("left").to_string(),
+                    priority: params.get("priority").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    visible: params.get("visible").and_then(|v| v.as_bool()).unwrap_or(true),
+                };
+                reg.toolbar_upsert(btn);
+                Ok(serde_json::json!({ "added": true, "id": button_id }))
+            }
+            "updateButton" => {
+                let updated = reg.toolbar_patch(
+                    plugin_id,
+                    &button_id,
+                    params.get("label").and_then(|v| v.as_str()).map(String::from),
+                    params.get("icon").and_then(|v| v.as_str()).map(String::from),
+                    params.get("tooltip").and_then(|v| v.as_str()).map(String::from),
+                    params.get("visible").and_then(|v| v.as_bool()),
+                    params.get("priority").and_then(|v| v.as_i64()).map(|n| n as i32),
+                    params.get("alignment").and_then(|v| v.as_str()).map(String::from),
+                );
+                Ok(serde_json::json!({ "updated": updated, "id": button_id }))
+            }
+            "removeButton" => {
+                let removed = reg.toolbar_remove(plugin_id, &button_id);
+                Ok(serde_json::json!({ "removed": removed, "id": button_id }))
+            }
+            _ => Err(HostError::new("UNKNOWN_OP", format!("未知 ui.toolbar 操作: {action}"))),
         }
     }
 }

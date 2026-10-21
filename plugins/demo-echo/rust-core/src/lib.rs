@@ -188,6 +188,26 @@ fn route(method: &str, params: &str) -> String {
             envelope_err("DEMO_ERROR", msg)
         }
 
+        // 工具栏按钮点击响应：返回当前调用计数 + 演示 host_call 链路
+        "toolbarClick" => {
+            let invoke_count = STATE.with(|s| match s.borrow().as_ref() {
+                Some(st) => st.invoke_count,
+                None => 0u64,
+            });
+            // 顺便读取系统剪贴板内容演示宿主能力可达
+            let clipboard_text = match host_call("clipboard.read", "{}") {
+                Ok(s) => s,
+                Err(_) => String::new(),
+            };
+            envelope_ok(serde_json::json!({
+                "clicked": true,
+                "buttonId": params.get("buttonId").and_then(|v| v.as_str()).unwrap_or(""),
+                "source": params.get("source").and_then(|v| v.as_str()).unwrap_or(""),
+                "invokeCount": invoke_count,
+                "clipboard": clipboard_text,
+            }))
+        }
+
         _ => envelope_err("METHOD_NOT_FOUND", &format!("未知方法: {method}")),
     }
 }
@@ -219,7 +239,31 @@ pub extern "C" fn plugin_init_v3(
         HOST_CALL_ADDR = host_call as c_ulong;
     }
     // 复用 v2 init 逻辑设置 state
-    plugin_init(data_dir, config_json)
+    plugin_init(data_dir, config_json);
+
+    // UI 扩展点演示：注册一个顶部工具栏按钮
+    // 点击会调插件 toolbarClick 方法（返回 ok + 当前 invoke_count）
+    register_toolbar_button();
+
+    0
+}
+
+/// 在宿主顶部工具栏注册一个按钮「⚡ echo 测试」
+fn register_toolbar_button() {
+    let params = serde_json::json!({
+        "id": "btn-echo",
+        "label": "echo 测试",
+        "icon": "$(plug)",
+        "tooltip": "点击触发 demo-echo.toolbarClick（演示工具栏 UI 扩展点）",
+        "command": "toolbarClick",
+        "alignment": "left",
+        "priority": 5,
+        "visible": true
+    }).to_string();
+    match host_call("ui.toolbar.addButton", &params) {
+        Ok(_) => eprintln!("[demo-echo] 工具栏按钮已注册：btn-echo"),
+        Err(e) => eprintln!("[demo-echo] 注册工具栏按钮失败: {e}"),
+    }
 }
 
 #[no_mangle]

@@ -139,10 +139,29 @@ export interface SidebarSnapshot {
   active: [string, string] | null
 }
 
+// 顶部工具栏按钮
+export interface ToolbarButton {
+  pluginId: string
+  buttonId: string
+  label: string
+  icon: string
+  tooltip: string
+  command: string
+  alignment: 'left' | 'right'
+  priority: number
+  visible: boolean
+}
+
+export interface ToolbarSnapshot {
+  left: ToolbarButton[]
+  right: ToolbarButton[]
+}
+
 export interface UiState {
   statusBar: StatusBarSnapshot
   panels: PanelSnapshot
   sidebar: SidebarSnapshot
+  toolbar: ToolbarSnapshot
 }
 
 export interface HostInfo {
@@ -174,6 +193,8 @@ export const api = {
     invoke('host_shell_get_plugin_sidebar_view_html', { pluginId, viewId }),
   sidebarAction: (pluginId: string, viewId: string, action: 'activateView' | 'deactivateView'): Promise<boolean> =>
     invoke('host_shell_sidebar_action', { pluginId, viewId, action }),
+  toolbarClick: (pluginId: string, buttonId: string): Promise<unknown> =>
+    invoke('host_shell_toolbar_click', { pluginId, buttonId }),
   installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
   uninstallPlugin: (id: string): Promise<boolean> => invoke('host_shell_uninstall_plugin', { id })
