@@ -478,6 +478,69 @@ impl PluginManager {
         Ok(())
     }
 
+    /// 启动时自动加载所有已安装插件：
+    ///   1. 扫描 plugins 目录，收集所有校验通过的 manifest
+    ///   2. deps::topological_sort 算出加载顺序（依赖项在前）
+    ///   3. 按序 ensure_loaded（失败只记日志不阻塞后续）
+    ///
+    /// 这样 manifest 静态声明的 panels / sidebar_views 自动注册到 UiRegistry，
+    /// plugin_init_v3 注册的 statusBar / toolbar 按钮也会立即可见，
+    /// 实现类似 VSCode 启动即激活所有已安装扩展的体验。
+    ///
+    /// 返回值：(成功数, 失败数, 失败详情列表)——失败详情是 (plugin_id, error_msg)
+    pub fn load_all_installed(&self) -> (usize, usize, Vec<(String, String)>) {
+        let manifests = self.collect_all_manifests();
+        if manifests.is_empty() {
+            eprintln!("[manager] 启动自动加载：无已安装插件");
+            return (0, 0, Vec::new());
+        }
+
+        // 校验依赖完整性（缺依赖 / 版本不符 / 循环）
+        if let Err(errs) = crate::deps::validate_dependencies(&manifests) {
+            for e in &errs {
+                eprintln!("[manager] 依赖校验失败：{} ({})", e.message, e.code);
+            }
+            // 不立即 return：依赖校验失败的也尝试加载，单独 failed
+        }
+
+        let order = match crate::deps::topological_sort(&manifests) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("[manager] 拓扑排序失败：{} ({})", e.message, e.code);
+                // fallback：直接按字典序加载（依赖关系会在 ensure_loaded 内递归处理）
+                let mut ids: Vec<String> = manifests.keys().cloned().collect();
+                ids.sort();
+                ids
+            }
+        };
+
+        eprintln!("[manager] 启动自动加载顺序：{:?}", order);
+
+        let mut ok_count = 0usize;
+        let mut fail_count = 0usize;
+        let mut failures: Vec<(String, String)> = Vec::new();
+
+        for id in &order {
+            match self.ensure_loaded(id) {
+                Ok(()) => {
+                    ok_count += 1;
+                    eprintln!("[manager] 自动加载成功：{}", id);
+                }
+                Err(e) => {
+                    fail_count += 1;
+                    failures.push((id.clone(), e.clone()));
+                    eprintln!("[manager] 自动加载失败 {}：{}", id, e);
+                }
+            }
+        }
+
+        eprintln!(
+            "[manager] 启动自动加载完成：成功 {}，失败 {}",
+            ok_count, fail_count
+        );
+        (ok_count, fail_count, failures)
+    }
+
     fn deactivate(&self, id: &str) {
         // 卸载保护：检查是否还有插件依赖它（基于已安装的 manifest，而非已加载状态）
         // 若仍有依赖者，拒绝卸载

@@ -22,6 +22,18 @@ fn main() {
         .register_uri_scheme_protocol("plugin", protocol::handler())
         .setup(|app| {
             let manager = manager::PluginManager::new(app.handle().clone());
+            // 启动时自动加载所有已安装插件：
+            // 1. manifest 静态声明的 panels/sidebar_views 自动注册到 UiRegistry（前端 polling 立即可见）
+            // 2. plugin_init_v3 触发的运行时注册（statusBar/toolbar）也会立即生效
+            // 3. clipboard-history 的剪贴板监听会立即启动，无需用户先打开窗口
+            let (ok, fail, failures) = manager.load_all_installed();
+            if !failures.is_empty() {
+                eprintln!("[main] 启动自加载失败明细：");
+                for (id, e) in &failures {
+                    eprintln!("[main]   - {} : {}", id, e);
+                }
+            }
+            let _ = (ok, fail);
             app.manage(Mutex::new(manager));
 
             // --e2e 自测模式：不开 GUI，直接跑全链路验证后退出
