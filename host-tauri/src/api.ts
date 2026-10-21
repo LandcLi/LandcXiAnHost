@@ -1,0 +1,106 @@
+import { invoke } from '@tauri-apps/api/core'
+
+// 详情页：结构化权限（与 Rust Permissions 对齐）
+export interface Permissions {
+  db: string[]
+  fs: string[]
+  http: string[]
+  clipboard: string[]
+  notify: string[]
+  kv: string[]
+  plugin: string[]
+}
+
+// 详情页：对外暴露的方法
+export interface ExportMethod {
+  name: string
+  description: string
+  params: string
+  returns: string
+}
+
+// 宿主外壳 API：直接调 Tauri commands（替代 Electron 版的 window.hostShell）
+export interface PluginManifest {
+  id: string
+  name: string
+  version: string
+  description: string
+  author: string
+  icon: string | null
+  // 兼容：旧 manifest 用数组格式时，host_shell_get_plugins 这里返回旧数组；
+  // 新 manifest 用结构化对象，前端字段直接对齐 Rust Permissions
+  permissions: string[] | Permissions
+  platforms: string[]
+  minHostVersion: string
+  abi: number
+  entry: string
+  binary: Record<string, string>
+  dependencies: Record<string, string>
+  // 新增详情字段（v3 后）
+  exports: ExportMethod[]
+  homepage: string | null
+  repository: string | null
+  license: string | null
+  keywords: string[]
+  categories: string[]
+  readme: string | null
+}
+
+export interface PluginSummary {
+  manifest: PluginManifest
+  installedPath: string
+  dataPath: string
+  loaded: boolean
+  running: boolean
+}
+
+// 详情页：依赖项解析
+export interface DependencyInfo {
+  id: string
+  constraint: string
+  installedVersion: string | null
+  satisfied: boolean
+}
+
+// 详情页：被依赖关系
+export interface DependentInfo {
+  id: string
+  constraint: string
+  name: string
+}
+
+// 详情页完整数据
+export interface PluginDetail {
+  manifest: PluginManifest
+  installedPath: string
+  dataPath: string
+  loaded: boolean
+  running: boolean
+  dependencies: DependencyInfo[]
+  dependents: DependentInfo[]
+  dataSize: number
+  hostVersion: string
+}
+
+export interface HostInfo {
+  version: string
+  platform: string
+  tauri: string
+  pluginCount: number
+}
+
+export interface InstallResult {
+  installed: boolean
+  id?: string
+  message?: string
+}
+
+export const api = {
+  getHostInfo: (): Promise<HostInfo> => invoke('host_get_host_info'),
+  getPlugins: (): Promise<PluginSummary[]> => invoke('host_shell_get_plugins'),
+  getPluginDetail: (id: string): Promise<PluginDetail> =>
+    invoke('host_shell_get_plugin_detail', { id }),
+  installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
+  openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
+  uninstallPlugin: (id: string): Promise<boolean> => invoke('host_shell_uninstall_plugin', { id })
+}

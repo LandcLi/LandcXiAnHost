@@ -1,0 +1,542 @@
+// manifest 类型定义与校验（协议核心：宿主信任的第一个文件）
+// ABI v3：permissions 从 Vec<String> 升级为结构化对象，支持 own/whitelist 两级权限。
+// 旧数组格式（["storage","network","notification"]）仍兼容，会迁移映射到新结构。
+
+use serde::{Deserialize, Serialize};
+
+/// 旧 ABI v2 已知权限（迁移映射用）
+pub const LEGACY_PERMISSIONS: &[&str] = &["network", "storage", "notification"];
+
+/// 默认 ABI 版本（manifest 未声明 abi 时按 v2 处理）
+pub const DEFAULT_ABI: u32 = 2;
+
+/// 当前宿主实现的 ABI 版本
+pub const HOST_ABI: u32 = 3;
+
+/// 结构化权限声明：每个命名空间一组权限项
+/// - "own" / "own_data_dir" — 限定在自己命名空间（数据目录/plugin.db）
+/// - 显式条目（如 "https://api.github.com" / "read" / "write"）— 白名单
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Permissions {
+    #[serde(default)]
+    pub db: Vec<String>,
+    #[serde(default)]
+    pub fs: Vec<String>,
+    #[serde(default)]
+    pub http: Vec<String>,
+    #[serde(default)]
+    pub clipboard: Vec<String>,
+    #[serde(default)]
+    pub notify: Vec<String>,
+    #[serde(default)]
+    pub kv: Vec<String>,
+    /// 跨插件调用白名单：可调用的目标插件 ID 列表
+    /// permissions.plugin: ["landc.crypto", "landc.demo-echo"]
+    /// host_call("plugin.call", {id:"landc.crypto", ...}) 时校验
+    #[serde(default)]
+    pub plugin: Vec<String>,
+}
+
+impl Permissions {
+    /// 检查命名空间下的某操作是否被授权
+    /// ns: "db"/"fs"/"http"/"clipboard"/"notify"/"kv"/"plugin"
+    /// op: 操作名（如 "query"）或资源标识（如域名、路径、目标插件 id）
+    pub fn allows(&self, ns: &str, op: &str) -> bool {
+        let list = match ns {
+            "db" => &self.db,
+            "fs" => &self.fs,
+            "http" => &self.http,
+            "clipboard" => &self.clipboard,
+            "notify" => &self.notify,
+            "kv" => &self.kv,
+            "plugin" => &self.plugin,
+            _ => return false,
+        };
+        if list.is_empty() {
+            return false;
+        }
+        // own / own_data_dir 是宽匹配符
+        if list.iter().any(|p| p == "own" || p == "own_data_dir") {
+            return true;
+        }
+        // "*" 全通配（http 用）
+        if list.iter().any(|p| p == "*") {
+            return true;
+        }
+        // plugin 命名空间特殊：plugin 列表存的是目标插件 ID（如 "landc.crypto"），
+        // op 是动作名（如 "call"）或目标 id——只要 plugin 列表非空，op 这一层就放行，
+        // 具体 target_id 校验在 host_api::plugin_op 里做
+        if ns == "plugin" {
+            return true;
+        }
+        // 显式匹配（含 glob 风格 *.github.com）
+        list.iter().any(|p| match_glob(p, op))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.db.is_empty() && self.fs.is_empty() && self.http.is_empty()
+            && self.clipboard.is_empty() && self.notify.is_empty() && self.kv.is_empty()
+            && self.plugin.is_empty()
+    }
+}
+
+/// 简单 glob：支持 * 通配符（前后缀匹配）
+/// "*.github.com" 匹配 "api.github.com" / "www.github.com"
+fn match_glob(pattern: &str, value: &str) -> bool {
+    if pattern == value {
+        return true;
+    }
+    if pattern.starts_with("*.") {
+        let suffix = &pattern[1..]; // ".github.com"
+        return value.ends_with(suffix) && value.len() > suffix.len();
+    }
+    if pattern.ends_with(".*") {
+        let prefix = &pattern[..pattern.len() - 1]; // "api."
+        return value.starts_with(prefix);
+    }
+    false
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginManifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub min_host_version: String,
+    #[serde(default = "default_abi")]
+    pub abi: u32,
+    pub description: String,
+    pub author: String,
+    pub icon: Option<String>,
+    /// 结构化权限（v3）。若 manifest 用旧数组格式，迁移映射到此
+    #[serde(default)]
+    pub permissions: Permissions,
+    /// 原始权限声明（仅用于显示/审计）
+    #[serde(default, skip_serializing)]
+    pub legacy_permissions: Vec<String>,
+    /// 插件依赖：id → semver 约束（"^1.0.0" / "~1.0.0" / ">=1.0.0" / "1.0.0"）
+    /// 加载时拓扑排序，依赖项先激活；版本不匹配拒绝激活
+    #[serde(default)]
+    pub dependencies: std::collections::HashMap<String, String>,
+    pub platforms: Vec<String>,
+    pub entry: String,
+    pub binary: std::collections::HashMap<String, String>,
+    pub capabilities: ManifestCapabilities,
+    /// 对外暴露的方法清单（其他插件可通过 plugin.call 调用）
+    /// 用于详情页展示「其他插件可用接口」
+    #[serde(default)]
+    pub exports: Vec<ExportMethod>,
+    /// 主页 URL（可选）
+    #[serde(default)]
+    pub homepage: Option<String>,
+    /// 源码仓库 URL（可选）
+    #[serde(default)]
+    pub repository: Option<String>,
+    /// 许可证标识（SPDX 短标识，如 "MIT" / "Apache-2.0"）（可选）
+    #[serde(default)]
+    pub license: Option<String>,
+    /// 关键词（用于搜索、分类展示）
+    #[serde(default)]
+    pub keywords: Vec<String>,
+    /// 分类（如 ["开发工具", "工具箱"]）
+    #[serde(default)]
+    pub categories: Vec<String>,
+    /// 详细功能说明（多段文本，详情页展示）
+    #[serde(default)]
+    pub readme: Option<String>,
+}
+
+/// 插件对外暴露的方法描述（详情页与跨插件调用文档用）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportMethod {
+    /// 方法名（invoke 路由的 method）
+    pub name: String,
+    /// 简短描述
+    #[serde(default)]
+    pub description: String,
+    /// 参数说明（JSON Schema 摘要或自由文本）
+    #[serde(default)]
+    pub params: String,
+    /// 返回值说明（JSON Schema 摘要或自由文本）
+    #[serde(default)]
+    pub returns: String,
+}
+
+fn default_abi() -> u32 {
+    DEFAULT_ABI
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ManifestCapabilities {
+    #[serde(default)]
+    pub settings_page: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ManifestError {
+    pub message: String,
+}
+
+impl std::fmt::Display for ManifestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "manifest 校验失败: {}", self.message)
+    }
+}
+
+impl std::error::Error for ManifestError {}
+
+impl ManifestError {
+    pub fn new(msg: impl Into<String>) -> Self {
+        Self { message: msg.into() }
+    }
+}
+
+/// 当前平台标识（与 manifest.platforms / binary 的 key 对齐）
+pub fn current_platform() -> &'static str {
+    #[cfg(target_os = "windows")]
+    { "win32" }
+    #[cfg(target_os = "macos")]
+    { "darwin" }
+    #[cfg(target_os = "linux")]
+    { "linux" }
+    #[cfg(target_os = "android")]
+    { "android" }
+    #[cfg(target_os = "ios")]
+    { "ios" }
+}
+
+/// 校验 manifest。通过返回规范化 manifest，失败返回 ManifestError
+pub fn validate_manifest(raw: &serde_json::Value, host_version: &str) -> Result<PluginManifest, ManifestError> {
+    let obj = raw.as_object().ok_or_else(|| ManifestError::new("manifest 必须是 JSON 对象"))?;
+
+    let id = obj.get("id").and_then(|v| v.as_str()).ok_or_else(|| ManifestError::new("id 缺失或非字符串"))?;
+    if !is_valid_id(id) {
+        return Err(ManifestError::new("id 必须形如 landc.demo-echo（小写字母/数字/./-）"));
+    }
+
+    let name = obj.get("name").and_then(|v| v.as_str()).ok_or_else(|| ManifestError::new("name 缺失"))?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(ManifestError::new("name 不能为空"));
+    }
+
+    let version = obj.get("version").and_then(|v| v.as_str()).ok_or_else(|| ManifestError::new("version 缺失"))?;
+    if !semver_valid(version) {
+        return Err(ManifestError::new("version 不是合法 semver"));
+    }
+
+    let min_host_version = obj.get("minHostVersion").and_then(|v| v.as_str()).unwrap_or("0.0.0");
+    if !semver_valid(min_host_version) {
+        return Err(ManifestError::new("minHostVersion 不是合法 semver"));
+    }
+    if !semver_gte(host_version, min_host_version) {
+        return Err(ManifestError::new(format!("需要宿主 >= {min_host_version}，当前 {host_version}")));
+    }
+
+    let platforms = obj.get("platforms").and_then(|v| v.as_array()).ok_or_else(|| ManifestError::new("platforms 必须是数组"))?;
+    let platforms: Vec<String> = platforms.iter().filter_map(|v| v.as_str().map(String::from)).collect();
+    if platforms.len() != obj.get("platforms").unwrap().as_array().unwrap().len() {
+        return Err(ManifestError::new("platforms 必须是字符串数组"));
+    }
+    let platform = current_platform();
+    if !platforms.iter().any(|p| p == platform) {
+        return Err(ManifestError::new(format!("插件不支持当前平台 {platform}（支持: {}）", platforms.join(", "))));
+    }
+
+    let entry = obj.get("entry").and_then(|v| v.as_str()).ok_or_else(|| ManifestError::new("entry 缺失"))?;
+    if entry.contains("..") {
+        return Err(ManifestError::new("entry 非法（不得包含 ..）"));
+    }
+
+    let binary = obj.get("binary").and_then(|v| v.as_object()).ok_or_else(|| ManifestError::new("binary 必须是对象"))?;
+    let bin_for_platform = binary.get(platform).and_then(|v| v.as_str()).ok_or_else(|| ManifestError::new(format!("binary 缺少当前平台 {platform} 的产物路径")))?;
+    if bin_for_platform.is_empty() {
+        return Err(ManifestError::new(format!("binary.{platform} 为空")));
+    }
+    let binary: std::collections::HashMap<String, String> = binary.iter()
+        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+        .collect();
+
+    let (permissions, legacy_perms) = parse_permissions(obj.get("permissions"));
+
+    let capabilities = match obj.get("capabilities") {
+        Some(serde_json::Value::Object(_)) => {
+            serde_json::from_value(obj.get("capabilities").unwrap().clone()).unwrap_or_default()
+        }
+        _ => ManifestCapabilities::default(),
+    };
+
+    let description = obj.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let author = obj.get("author").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let icon = obj.get("icon").and_then(|v| v.as_str()).map(String::from);
+
+    let abi = obj.get("abi").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_ABI as u64) as u32;
+    if abi > HOST_ABI {
+        return Err(ManifestError::new(format!("插件 ABI v{abi} 高于宿主 ABI v{HOST_ABI}")));
+    }
+
+    // 解析 dependencies：对象格式 {"landc.crypto": "^1.0.0"}
+    let mut dependencies: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Some(deps_val) = obj.get("dependencies") {
+        match deps_val {
+            serde_json::Value::Object(deps_obj) => {
+                for (dep_id, constraint_val) in deps_obj {
+                    if !is_valid_id(dep_id) {
+                        return Err(ManifestError::new(format!("dependencies 键无效: {dep_id}")));
+                    }
+                    let constraint = constraint_val.as_str()
+                        .ok_or_else(|| ManifestError::new(format!("dependencies[{dep_id}] 必须是字符串")))?;
+                    if !semver_constraint_valid(constraint) {
+                        return Err(ManifestError::new(format!("dependencies[{dep_id}] 不是合法 semver 约束: {constraint}")));
+                    }
+                    dependencies.insert(dep_id.clone(), constraint.to_string());
+                }
+            }
+            _ => return Err(ManifestError::new("dependencies 必须是对象")),
+        }
+    }
+
+    // 解析 exports：方法清单（用于详情页展示）
+    let mut exports: Vec<ExportMethod> = Vec::new();
+    if let Some(exp_val) = obj.get("exports") {
+        let exp_arr = exp_val.as_array()
+            .ok_or_else(|| ManifestError::new("exports 必须是数组"))?;
+        for item in exp_arr {
+            let item_obj = item.as_object()
+                .ok_or_else(|| ManifestError::new("exports[*] 必须是对象"))?;
+            let name = item_obj.get("name").and_then(|v| v.as_str())
+                .ok_or_else(|| ManifestError::new("exports[*].name 缺失"))?
+                .to_string();
+            if name.is_empty() {
+                return Err(ManifestError::new("exports[*].name 不能为空"));
+            }
+            exports.push(ExportMethod {
+                name,
+                description: item_obj.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                params: item_obj.get("params").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                returns: item_obj.get("returns").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            });
+        }
+    }
+
+    // 可选元数据
+    let homepage = obj.get("homepage").and_then(|v| v.as_str()).map(String::from);
+    let repository = obj.get("repository").and_then(|v| v.as_str()).map(String::from);
+    let license = obj.get("license").and_then(|v| v.as_str()).map(String::from);
+    let readme = obj.get("readme").and_then(|v| v.as_str()).map(String::from);
+    let keywords = obj.get("keywords").and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let categories = obj.get("categories").and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+
+    Ok(PluginManifest {
+        id: id.to_string(),
+        name: name.to_string(),
+        version: version.to_string(),
+        min_host_version: min_host_version.to_string(),
+        abi,
+        description,
+        author,
+        icon,
+        permissions,
+        legacy_permissions: legacy_perms,
+        dependencies,
+        platforms,
+        entry: entry.to_string(),
+        binary,
+        capabilities,
+        exports,
+        homepage,
+        repository,
+        license,
+        keywords,
+        categories,
+        readme,
+    })
+}
+
+/// 解析 permissions 字段，支持新结构对象 + 旧数组格式（迁移映射）
+/// 返回 (v3 结构化权限, 旧格式原始数组——仅用于显示)
+fn parse_permissions(raw: Option<&serde_json::Value>) -> (Permissions, Vec<String>) {
+    let Some(val) = raw else { return (Permissions::default(), Vec::new()) };
+    match val {
+        // 新格式：结构化对象
+        serde_json::Value::Object(_) => {
+            let perms = serde_json::from_value::<Permissions>(val.clone()).unwrap_or_default();
+            (perms, Vec::new())
+        }
+        // 旧格式：数组 ["storage","network","notification"]
+        serde_json::Value::Array(arr) => {
+            let legacy: Vec<String> = arr.iter()
+                .filter_map(|p| p.as_str().map(String::from))
+                .collect();
+            let perms = migrate_legacy_permissions(&legacy);
+            (perms, legacy)
+        }
+        _ => (Permissions::default(), Vec::new()),
+    }
+}
+
+/// 旧权限数组迁移到 v3 结构化权限
+fn migrate_legacy_permissions(legacy: &[String]) -> Permissions {
+    let mut p = Permissions::default();
+    for perm in legacy {
+        match perm.as_str() {
+            "storage" => {
+                // 旧 storage → kv.own + fs.own_data_dir
+                if !p.kv.contains(&"own".to_string()) { p.kv.push("own".to_string()); }
+                if !p.fs.contains(&"own_data_dir".to_string()) { p.fs.push("own_data_dir".to_string()); }
+            }
+            "network" => {
+                // 旧 network → http.*
+                if !p.http.contains(&"*".to_string()) { p.http.push("*".to_string()); }
+            }
+            "notification" => {
+                if !p.notify.contains(&"show".to_string()) { p.notify.push("show".to_string()); }
+            }
+            _ => {} // 未知权限忽略（向后兼容）
+        }
+    }
+    p
+}
+
+fn is_valid_id(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() || c.is_ascii_digit() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+}
+
+fn semver_valid(v: &str) -> bool {
+    // ^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$
+    let mut parts = v.splitn(2, '-');
+    let core = parts.next().unwrap_or("");
+    let pre = parts.next();
+    if core.split('.').filter(|s| s.bytes().all(|b| b.is_ascii_digit()) && !s.is_empty()).count() != 3 {
+        return false;
+    }
+    match pre {
+        None => true,
+        Some(p) => !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'),
+    }
+}
+
+fn semver_gte(a: &str, b: &str) -> bool {
+    let pa: Vec<u32> = a.split('-').next().unwrap_or("").split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    let pb: Vec<u32> = b.split('-').next().unwrap_or("").split('.').map(|s| s.parse().unwrap_or(0)).collect();
+    for i in 0..3 {
+        let x = pa.get(i).copied().unwrap_or(0);
+        let y = pb.get(i).copied().unwrap_or(0);
+        if x != y { return x > y; }
+    }
+    true
+}
+
+/// 解析 semver（去掉 pre-release 部分，返回 (major, minor, patch)）
+fn semver_parse(v: &str) -> Option<(u32, u32, u32)> {
+    let core = v.split('-').next().unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 { return None; }
+    Some((
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    ))
+}
+
+/// 校验 semver 约束语法合法
+/// 支持：`1.0.0` / `^1.0.0` / `~1.0.0` / `>=1.0.0` / `>1.0.0` / `<1.0.0` / `<=1.0.0` / `=1.0.0`
+pub fn semver_constraint_valid(constraint: &str) -> bool {
+    let c = constraint.trim();
+    if c.is_empty() { return false; }
+    // 取出前缀操作符 + 版本
+    let (op, ver) = if let Some(rest) = c.strip_prefix("^") {
+        ("^", rest.trim())
+    } else if let Some(rest) = c.strip_prefix("~") {
+        ("~", rest.trim())
+    } else if let Some(rest) = c.strip_prefix(">=") {
+        (">=", rest.trim())
+    } else if let Some(rest) = c.strip_prefix("<=") {
+        ("<=", rest.trim())
+    } else if let Some(rest) = c.strip_prefix(">") {
+        (">", rest.trim())
+    } else if let Some(rest) = c.strip_prefix("<") {
+        ("<", rest.trim())
+    } else if let Some(rest) = c.strip_prefix("=") {
+        ("=", rest.trim())
+    } else {
+        ("=", c)
+    };
+    let _ = op;
+    semver_valid(ver)
+}
+
+/// 检查版本号是否满足约束
+/// "^1.0.0" → >=1.0.0, <2.0.0
+/// "~1.0.0" → >=1.0.0, <1.1.0
+/// "1.0.0" / "=1.0.0" → ==1.0.0
+/// ">=1.0.0" → >=1.0.0
+pub fn semver_match(constraint: &str, version: &str) -> bool {
+    let c = constraint.trim();
+    // 复合约束（暂不支持空格分隔的复合，先支持单约束）
+    let (op, ver) = if let Some(rest) = c.strip_prefix("^") {
+        ("^", rest.trim())
+    } else if let Some(rest) = c.strip_prefix("~") {
+        ("~", rest.trim())
+    } else if let Some(rest) = c.strip_prefix(">=") {
+        (">=", rest.trim())
+    } else if let Some(rest) = c.strip_prefix("<=") {
+        ("<=", rest.trim())
+    } else if let Some(rest) = c.strip_prefix(">") {
+        (">", rest.trim())
+    } else if let Some(rest) = c.strip_prefix("<") {
+        ("<", rest.trim())
+    } else if let Some(rest) = c.strip_prefix("=") {
+        ("=", rest.trim())
+    } else {
+        ("=", c)
+    };
+    let v_parsed = match semver_parse(version) {
+        Some(v) => v,
+        None => return false,
+    };
+    let c_parsed = match semver_parse(ver) {
+        Some(c) => c,
+        None => return false,
+    };
+    match op {
+        "^" => {
+            // ^1.0.0 → >=1.0.0, <2.0.0
+            // ^0.1.0 → >=0.1.0, <0.2.0  (0.x 锁 minor)
+            // ^0.0.3 → >=0.0.3, <0.0.4  (0.0.x 锁 patch)
+            let (cmaj, cmin, cpat) = c_parsed;
+            let (vmaj, vmin, vpat) = v_parsed;
+            let lower_ok = (vmaj, vmin, vpat) >= (cmaj, cmin, cpat);
+            let upper_ok = if cmaj > 0 {
+                (vmaj, vmin, vpat) < (cmaj + 1, 0, 0)
+            } else if cmin > 0 {
+                (vmaj, vmin, vpat) < (0, cmin + 1, 0)
+            } else {
+                (vmaj, vmin, vpat) < (0, 0, cpat + 1)
+            };
+            lower_ok && upper_ok
+        }
+        "~" => {
+            let (cmaj, cmin, _) = c_parsed;
+            let (vmaj, vmin, vpat) = v_parsed;
+            let lower_ok = (vmaj, vmin, vpat) >= c_parsed;
+            let upper_ok = (vmaj, vmin, vpat) < (cmaj, cmin + 1, 0);
+            lower_ok && upper_ok
+        }
+        "=" => v_parsed == c_parsed,
+        ">=" => (v_parsed) >= c_parsed,
+        "<=" => (v_parsed) <= c_parsed,
+        ">" => (v_parsed) > c_parsed,
+        "<" => (v_parsed) < c_parsed,
+        _ => false,
+    }
+}

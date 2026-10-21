@@ -1,0 +1,38 @@
+[package]
+name = "landc-xian-host"
+version = "0.1.0"
+description = "Landc XiAn Host - 插件化工具箱宿主（Tauri 版）"
+edition = "2021"
+rust-version = "1.77"
+
+[[bin]]
+name = "landc-xian-host"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libloading = "0.8"
+zip = "2"
+dirs = "5"
+http = "1"
+url = "2"
+# ABI v3 资源代管层依赖
+rusqlite = { version = "0.32", features = ["bundled"] }   # SQLite（自带 sqlite3 静态链接）
+arboard = "3"                                              # 跨平台剪贴板（Windows/macOS/Linux）
+# ureq 是纯 Rust 同步 HTTP 客户端，Send+Sync（reqwest::blocking::Client 非 Send+Sync，
+# 无法满足 Tauri State 注入要求）
+ureq = { version = "2", features = ["json"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>Demo Deps</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 24px auto; padding: 0 16px; background: #fafafa; color: #222; }
+    h1 { font-size: 22px; font-weight: 500; }
+    .desc { color: #666; font-size: 13px; margin-bottom: 24px; }
+    .card { background: #fff; border: 1px solid #e5e5e5; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+    .card h3 { margin: 0 0 8px; font-size: 14px; font-weight: 500; }
+    button { padding: 6px 14px; border: 1px solid #d0d0d0; background: #fff; border-radius: 6px; cursor: pointer; font-size: 13px; }
+    button:hover { background: #f0f0f0; }
+    pre { background: #f5f5f5; padding: 10px; border-radius: 6px; font-size: 12px; overflow-x: auto; margin: 0; white-space: pre-wrap; word-break: break-all; }
+    .dep-list { font-size: 12px; color: #888; }
+    .dep-list code { background: #eee; padding: 1px 6px; border-radius: 3px; font-family: ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <h1>Demo Deps（依赖演示插件）</h1>
+  <div class="desc">
+    演示插件依赖与跨插件调用：通过 host_call("plugin.call") 调用 landc.demo-echo 的方法
+  </div>
+  <div class="dep-list">
+    依赖：<code>landc.demo-echo</code> (^0.2.0)
+  </div>
+
+  <div class="card">
+    <h3>调用 demo-echo.echo</h3>
+    <p style="font-size: 12px; color: #666; margin: 0 0 8px;">输入消息发送给 demo-echo，验证跨插件调用链路</p>
+    <input id="echoInput" type="text" value="hello from demo-deps" style="width: 60%; padding: 6px 8px; border: 1px solid #d0d0d0; border-radius: 6px; font-size: 13px;">
+    <button id="btnEcho">调用</button>
+    <pre id="echoResult">（等待调用）</pre>
+  </div>
+
+  <div class="card">
+    <h3>调用 demo-echo.add</h3>
+    <p style="font-size: 12px; color: #666; margin: 0 0 8px;">输入两个数字，让 demo-echo 算和</p>
+    a=<input id="addA" type="number" value="3" style="width: 80px; padding: 4px; border: 1px solid #d0d0d0; border-radius: 4px;">
+    b=<input id="addB" type="number" value="5" style="width: 80px; padding: 4px; border: 1px solid #d0d0d0; border-radius: 4px;">
+    <button id="btnAdd">调用</button>
+    <pre id="addResult">（等待调用）</pre>
+  </div>
+
+  <script>
+    const PLUGIN_ID = window.host ? window.host.plugin.getId() : 'landc.demo-deps';
+    async function invoke(method, params) {
+      return await window.host.plugin.invoke(method, params || {});
+    }
+    function $(id) { return document.getElementById(id); }
+
+    $('btnEcho').addEventListener('click', async () => {
+      const msg = $('echoInput').value || '';
+      try {
+        const r = await invoke('callEcho', { message: msg });
+        $('echoResult').textContent = JSON.stringify(r, null, 2);
+      } catch (e) {
+        $('echoResult').textContent = 'ERROR: ' + e.message;
+      }
+    });
+    $('btnAdd').addEventListener('click', async () => {
+      const a = parseFloat($('addA').value) || 0;
+      const b = parseFloat($('addB').value) || 0;
+      try {
+        const r = await invoke('callAdd', { a, b });
+        $('addResult').textContent = JSON.stringify(r, null, 2);
+      } catch (e) {
+        $('addResult').textContent = 'ERROR: ' + e.message;
+      }
+    });
+  </script>
+</body>
+</html>

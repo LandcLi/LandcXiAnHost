@@ -1,0 +1,605 @@
+import { useEffect, useState, useCallback } from 'react'
+import { invoke } from '@tauri-apps/api/core'
+import {
+  api,
+  type PluginSummary,
+  type PluginDetail,
+  type HostInfo,
+  type Permissions,
+  type ExportMethod,
+  type DependencyInfo,
+  type DependentInfo
+} from './api'
+import './styles.css'
+
+type View =
+  | { mode: 'list' }
+  | { mode: 'embed'; pluginId: string; pluginName: string; html: string }
+  | { mode: 'detail'; pluginId: string }
+
+// 权限命名空间标签
+const NS_LABELS: Record<string, string> = {
+  db: '数据库',
+  fs: '文件系统',
+  http: '网络',
+  clipboard: '剪贴板',
+  notify: '通知',
+  kv: '键值存储',
+  plugin: '跨插件调用'
+}
+
+// 权限标签中文说明（own / own_data_dir / * 等特殊值）
+function explainPerm(ns: string, perm: string): string {
+  if (perm === 'own') return '本插件命名空间内'
+  if (perm === 'own_data_dir') return '本插件数据目录'
+  if (perm === '*') return '全部（任意）'
+  if (ns === 'http') return perm // 域名/IP
+  if (ns === 'plugin') return `目标插件：${perm}` // 插件 id
+  return perm
+}
+
+// 判断 permissions 是否旧的数组格式
+function isLegacyPerms(p: PluginSummary['manifest']['permissions']): p is string[] {
+  return Array.isArray(p)
+}
+
+// 把权限对象整理成展示列表
+function listPermissions(p: Permissions): Array<{ ns: string; perms: string[] }> {
+  const out: Array<{ ns: string; perms: string[] }> = []
+  const keys: Array<keyof Permissions> = ['db', 'fs', 'http', 'clipboard', 'notify', 'kv', 'plugin']
+  for (const k of keys) {
+    if (p[k] && p[k].length > 0) {
+      out.push({ ns: k, perms: p[k] })
+    }
+  }
+  return out
+}
+
+// 字节大小友好展示
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
+}
+
+export default function App() {
+  const [plugins, setPlugins] = useState<PluginSummary[]>([])
+  const [hostInfo, setHostInfo] = useState<HostInfo | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [embedLoading, setEmbedLoading] = useState(false)
+  const [detail, setDetail] = useState<PluginDetail | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [message, setMessage] = useState<{ text: string; kind: 'info' | 'error' | 'success' } | null>(null)
+  const [view, setView] = useState<View>({ mode: 'list' })
+
+  const refresh = useCallback(async () => {
+    setPlugins(await api.getPlugins())
+    setHostInfo(await api.getHostInfo())
+  }, [])
+
+  useEffect(() => { refresh() }, [refresh])
+
+  // 嵌入模式 message 桥接：iframe 内的 window.host 通过 postMessage 发请求
+  useEffect(() => {
+    const handler = async (e: MessageEvent) => {
+      const d = e.data
+      if (!d || d.__host !== 'req') return
+      const { id, api: apiName, pluginId, args } = d
+      try {
+        let result: unknown
+        switch (apiName) {
+          case 'plugin_invoke':
+            result = await invoke('plugin_invoke', { pluginId, method: args.method, params: args.params })
+            break
+          case 'plugin_config_get':
+            result = await invoke('plugin_config_get', { pluginId })
+            break
+          case 'plugin_config_set':
+            result = await invoke('plugin_config_set', { pluginId, patch: args.patch })
+            break
+          case 'plugin_config_get_data_path':
+            result = await invoke('plugin_config_get_data_path', { pluginId })
+            break
+          case 'notification_show':
+            result = await invoke('notification_show', { title: args.title, body: args.body })
+            break
+          case 'host_get_host_info':
+            result = await invoke('host_get_host_info')
+            break
+          default:
+            throw new Error(`unknown api: ${apiName}`)
+        }
+        e.source?.postMessage({ __host: 'resp', id, ok: true, data: result }, { targetOrigin: '*' })
+      } catch (err) {
+        e.source?.postMessage({ __host: 'resp', id, ok: false, error: String(err) }, { targetOrigin: '*' })
+      }
+    }
+    window.addEventListener('message', handler)
+    return () => window.removeEventListener('message', handler)
+  }, [])
+
+  const handleInstall = async () => {
+    setLoading(true)
+    setMessage(null)
+    try {
+      const result = await api.installPluginZip()
+      if (result.installed) {
+        setMessage({ text: `已安装插件 ${result.id}`, kind: 'success' })
+        await refresh()
+      } else if (result.message) {
+        setMessage({ text: result.message, kind: 'error' })
+      }
+    } catch (e) {
+      setMessage({ text: String(e), kind: 'error' })
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleOpenWindow = async (id: string) => {
+    setMessage(null)
+    try {
+      const ok = await api.openPlugin(id)
+      if (!ok) setMessage({ text: '无法打开插件', kind: 'error' })
+    } catch (e) {
+      setMessage({ text: String(e), kind: 'error' })
+    }
+  }
+
+  const handleEmbed = async (id: string, name: string) => {
+    setMessage(null)
+    setEmbedLoading(true)
+    try {
+      const html = await invoke<string>('host_shell_get_plugin_embed_html', { id })
+      setView({ mode: 'embed', pluginId: id, pluginName: name, html })
+    } catch (e) {
+      setMessage({ text: `无法加载插件 UI: ${e}`, kind: 'error' })
+    } finally {
+      setEmbedLoading(false)
+    }
+  }
+
+  const handleShowDetail = async (id: string) => {
+    setMessage(null)
+    setDetailLoading(true)
+    setView({ mode: 'detail', pluginId: id })
+    try {
+      const d = await api.getPluginDetail(id)
+      setDetail(d)
+    } catch (e) {
+      setMessage({ text: `加载详情失败: ${e}`, kind: 'error' })
+      setDetail(null)
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  const handleUninstall = async (id: string) => {
+    setMessage(null)
+    try {
+      const ok = await api.uninstallPlugin(id)
+      if (ok) {
+        setMessage({ text: '已卸载', kind: 'success' })
+        await refresh()
+        if (view.mode === 'detail' && view.pluginId === id) {
+          setView({ mode: 'list' })
+          setDetail(null)
+        }
+      }
+    } catch (e) {
+      setMessage({ text: String(e), kind: 'error' })
+    }
+  }
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="sidebar-logo">
+          <span className="logo-dot"></span>
+          Landc XiAn
+        </div>
+        <div className="sidebar-meta">
+          {hostInfo ? (
+            <>
+              v{hostInfo.version}<br />
+              {hostInfo.platform} · Tauri {hostInfo.tauri}
+            </>
+          ) : '加载中…'}
+        </div>
+        <nav className="sidebar-nav">
+          <div
+            className={`nav-item ${view.mode === 'list' ? 'active' : ''}`}
+            onClick={() => setView({ mode: 'list' })}
+          >
+            插件管理
+          </div>
+          {view.mode === 'embed' && (
+            <div className="nav-item active">▸ {view.pluginName}</div>
+          )}
+          {view.mode === 'detail' && (
+            <div className="nav-item active">▸ 插件详情</div>
+          )}
+        </nav>
+        <div className="sidebar-footer">插件化工具箱宿主</div>
+      </aside>
+
+      <main className="main">
+        {view.mode === 'list' && (
+          <>
+            <div className="topbar">
+              <h2>插件管理</h2>
+              <div className="topbar-actions">
+                <button className="btn btn-primary" onClick={handleInstall} disabled={loading}>
+                  {loading ? '安装中…' : '+ 从 zip 安装'}
+                </button>
+                <button className="btn" onClick={refresh}>刷新</button>
+              </div>
+            </div>
+
+            <div className="content">
+              {message && (
+                <div className={`alert alert-${message.kind}`}>{message.text}</div>
+              )}
+
+              {plugins.length === 0 ? (
+                <div className="empty-state">
+                  <div className="empty-state-icon">
+                    <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2">
+                      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                      <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                    </svg>
+                  </div>
+                  <p>还没有安装插件</p>
+                  <p className="hint">点击右上角「从 zip 安装」按钮选择插件包</p>
+                </div>
+              ) : (
+                <div className="plugin-grid">
+                  {plugins.map((p) => (
+                    <div key={p.manifest.id} className="plugin-card">
+                      <div className="plugin-card-header">
+                        <h3>{p.manifest.name}</h3>
+                        <span className="plugin-version">v{p.manifest.version}</span>
+                        {p.loaded && <span className="badge badge-loaded">已加载</span>}
+                        {p.running && <span className="badge badge-running">运行中</span>}
+                      </div>
+                      <p className="plugin-desc">{p.manifest.description || '（无描述）'}</p>
+                      <div className="plugin-meta">
+                        <span>{p.manifest.id}</span>
+                      </div>
+                      <div className="plugin-card-actions">
+                        <button className="btn btn-primary" onClick={() => handleEmbed(p.manifest.id, p.manifest.name)} disabled={embedLoading}>
+                          {embedLoading ? '加载中…' : '嵌入打开'}
+                        </button>
+                        <button className="btn" onClick={() => handleOpenWindow(p.manifest.id)}>
+                          独立窗口
+                        </button>
+                        <button className="btn" onClick={() => handleShowDetail(p.manifest.id)}>
+                          详情
+                        </button>
+                        <button className="btn btn-danger" onClick={() => handleUninstall(p.manifest.id)}>
+                          卸载
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {view.mode === 'embed' && (
+          <>
+            <div className="topbar">
+              <div className="topbar-title-row">
+                <button className="btn topbar-back" onClick={() => setView({ mode: 'list' })}>
+                  ← 返回
+                </button>
+                <h2>{view.pluginName}</h2>
+                <span className="plugin-version-inline">{view.pluginId}</span>
+              </div>
+            </div>
+            <div className="content embed-content">
+              <iframe
+                key={view.pluginId}
+                srcDoc={view.html}
+                className="embed-iframe"
+                title={view.pluginName}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+              />
+            </div>
+          </>
+        )}
+
+        {view.mode === 'detail' && (
+          <>
+            <div className="topbar">
+              <div className="topbar-title-row">
+                <button className="btn topbar-back" onClick={() => { setView({ mode: 'list' }); setDetail(null) }}>
+                  ← 返回
+                </button>
+                <h2>
+                  {detail ? detail.manifest.name : '加载中…'}
+                </h2>
+                {detail && (
+                  <span className="plugin-version-inline">v{detail.manifest.version}</span>
+                )}
+              </div>
+              {detail && (
+                <div className="topbar-actions">
+                  <button className="btn btn-primary" onClick={() => handleEmbed(detail.manifest.id, detail.manifest.name)} disabled={embedLoading}>
+                    {embedLoading ? '加载中…' : '嵌入打开'}
+                  </button>
+                  <button className="btn" onClick={() => handleOpenWindow(detail.manifest.id)}>
+                    独立窗口
+                  </button>
+                  <button className="btn btn-danger" onClick={() => handleUninstall(detail.manifest.id)}>
+                    卸载
+                  </button>
+                </div>
+              )}
+            </div>
+            <div className="content detail-content">
+              {message && (
+                <div className={`alert alert-${message.kind}`}>{message.text}</div>
+              )}
+
+              {detailLoading && (
+                <div className="detail-loading">加载详情中…</div>
+              )}
+
+              {!detailLoading && detail && (
+                <PluginDetailView
+                  detail={detail}
+                  onEmbed={() => handleEmbed(detail.manifest.id, detail.manifest.name)}
+                  onOpenWindow={() => handleOpenWindow(detail.manifest.id)}
+                />
+              )}
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  )
+}
+
+// ===== 详情页子组件 =====
+
+function PluginDetailView({
+  detail,
+  onEmbed,
+  onOpenWindow
+}: {
+  detail: PluginDetail
+  onEmbed: () => void
+  onOpenWindow: () => void
+}) {
+  const m = detail.manifest
+
+  // 权限解析：兼容旧数组和新结构
+  const perms: Permissions = isLegacyPerms(m.permissions)
+    ? { db: [], fs: [], http: [], clipboard: [], notify: [], kv: [], plugin: [] }
+    : m.permissions as Permissions
+
+  const permList = isLegacyPerms(m.permissions)
+    ? []
+    : listPermissions(perms)
+
+  return (
+    <div className="detail-root">
+      {/* 概述卡片 */}
+      <section className="detail-section">
+        <div className="detail-section-title">概述</div>
+        <div className="detail-overview">
+          <div className="detail-overview-name">{m.name}</div>
+          <div className="detail-overview-id">{m.id}</div>
+          <p className="detail-overview-desc">{m.description || '（暂无描述）'}</p>
+          {m.readme && (
+            <div className="detail-readme">
+              {m.readme.split('\n').map((line, i) => (
+                <p key={i}>{line}</p>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 基本信息 */}
+      <section className="detail-section">
+        <div className="detail-section-title">基本信息</div>
+        <div className="detail-kv-list">
+          <KV label="版本" value={`v${m.version}`} mono />
+          <KV label="ABI 版本" value={`v${m.abi}`} mono />
+          <KV label="最低宿主版本" value={`v${m.minHostVersion}`} mono />
+          <KV label="当前宿主版本" value={`v${detail.hostVersion}`} mono />
+          <KV label="作者" value={m.author || '—'} />
+          <KV label="许可证" value={m.license || '—'} />
+          <KV label="支持平台" value={m.platforms.join(', ')} mono />
+          <KV label="入口文件" value={m.entry} mono />
+          {m.homepage && <KV label="主页" value={m.homepage} link={m.homepage} />}
+          {m.repository && <KV label="仓库" value={m.repository} link={m.repository} />}
+          {(m.categories.length > 0) && (
+            <KV label="分类" value={m.categories.join(' / ')} />
+          )}
+          {(m.keywords.length > 0) && (
+            <KV label="关键词" value={m.keywords.join(', ')} />
+          )}
+        </div>
+      </section>
+
+      {/* 运行状态 */}
+      <section className="detail-section">
+        <div className="detail-section-title">运行状态</div>
+        <div className="detail-status-row">
+          <StatusBadge ok={detail.loaded} labelTrue="已加载" labelFalse="未加载" />
+          <StatusBadge ok={detail.running} labelTrue="运行中" labelFalse="未在运行" />
+        </div>
+        <div className="detail-kv-list" style={{ marginTop: 12 }}>
+          <KV label="安装路径" value={detail.installedPath} mono />
+          <KV label="数据目录" value={detail.dataPath} mono />
+          <KV label="数据大小" value={formatSize(detail.dataSize)} mono />
+        </div>
+      </section>
+
+      {/* 对外暴露的接口（其他插件可调用） */}
+      <section className="detail-section">
+        <div className="detail-section-title">
+          对外暴露的接口
+          <span className="detail-section-subtitle">
+            其他插件可通过 host_call("plugin.call", {`{id:"${m.id}", method, params}`}) 调用
+          </span>
+        </div>
+        {m.exports.length === 0 ? (
+          <div className="detail-empty">该插件未声明任何对外接口</div>
+        ) : (
+          <div className="detail-exports">
+            {m.exports.map((e, i) => (
+              <ExportCard key={i} method={e} />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 需要的宿主接口（权限声明） */}
+      <section className="detail-section">
+        <div className="detail-section-title">
+          需要的宿主接口
+          <span className="detail-section-subtitle">manifest.permissions 声明的资源能力</span>
+        </div>
+        {isLegacyPerms(m.permissions) ? (
+          <div className="detail-perms-legacy">
+            {m.permissions.map((p, i) => (
+              <span key={i} className="perm-pill perm-pill-legacy">{p}</span>
+            ))}
+          </div>
+        ) : permList.length === 0 ? (
+          <div className="detail-empty">该插件未声明任何宿主接口权限</div>
+        ) : (
+          <div className="detail-perms">
+            {permList.map(({ ns, perms }) => (
+              <div key={ns} className="perm-group">
+                <div className="perm-group-ns">{NS_LABELS[ns] || ns}</div>
+                <div className="perm-group-items">
+                  {perms.map((p, i) => (
+                    <span key={i} className="perm-pill">{explainPerm(ns, p)}</span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 依赖关系 */}
+      <section className="detail-section">
+        <div className="detail-section-title">
+          依赖关系
+          <span className="detail-section-subtitle">
+            本插件声明依赖 + 哪些插件依赖本插件
+          </span>
+        </div>
+
+        <div className="detail-deps-sub">声明依赖（{detail.dependencies.length}）</div>
+        {detail.dependencies.length === 0 ? (
+          <div className="detail-empty">无依赖</div>
+        ) : (
+          <div className="detail-deps">
+            {detail.dependencies.map((d, i) => (
+              <DepCard key={i} dep={d} />
+            ))}
+          </div>
+        )}
+
+        <div className="detail-deps-sub" style={{ marginTop: 16 }}>
+          被依赖（{detail.dependents.length}）
+        </div>
+        {detail.dependents.length === 0 ? (
+          <div className="detail-empty">没有其他插件依赖本插件</div>
+        ) : (
+          <div className="detail-dependents">
+            {detail.dependents.map((d, i) => (
+              <span key={i} className="dep-chip" title={d.constraint}>
+                {d.name} <span className="dep-chip-id">({d.id})</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function KV({ label, value, mono, link }: { label: string; value: string; mono?: boolean; link?: string }) {
+  return (
+    <div className="kv-row">
+      <div className="kv-label">{label}</div>
+      <div className={`kv-value ${mono ? 'mono' : ''}`}>
+        {link ? (
+          <a href={link} target="_blank" rel="noopener noreferrer">{value}</a>
+        ) : (
+          value
+        )}
+      </div>
+    </div>
+  )
+}
+
+function StatusBadge({ ok, labelTrue, labelFalse }: { ok: boolean; labelTrue: string; labelFalse: string }) {
+  return (
+    <span className={`status-badge ${ok ? 'status-ok' : 'status-off'}`}>
+      <span className="status-dot"></span>
+      {ok ? labelTrue : labelFalse}
+    </span>
+  )
+}
+
+function ExportCard({ method }: { method: ExportMethod }) {
+  return (
+    <div className="export-card">
+      <div className="export-card-head">
+        <code className="export-card-name">{method.name}</code>
+      </div>
+      {method.description && (
+        <div className="export-card-desc">{method.description}</div>
+      )}
+      {(method.params || method.returns) && (
+        <div className="export-card-io">
+          {method.params && (
+            <div className="io-line">
+              <span className="io-label">参数</span>
+              <code className="io-code">{method.params}</code>
+            </div>
+          )}
+          {method.returns && (
+            <code className="io-line">
+              <span className="io-label">返回</span>
+              <code className="io-code">{method.returns}</code>
+            </code>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function DepCard({ dep }: { dep: DependencyInfo }) {
+  return (
+    <div className={`dep-card ${dep.satisfied ? 'dep-ok' : 'dep-miss'}`}>
+      <div className="dep-card-head">
+        <code className="dep-card-id">{dep.id}</code>
+        <span className={`dep-state ${dep.satisfied ? 'dep-state-ok' : 'dep-state-miss'}`}>
+          {dep.satisfied ? '已满足' : (dep.installedVersion ? '版本不符' : '未安装')}
+        </span>
+      </div>
+      <div className="dep-card-detail">
+        <span className="kv-inline">约束：{dep.constraint}</span>
+        {dep.installedVersion ? (
+          <span className="kv-inline">实际：v{dep.installedVersion}</span>
+        ) : null}
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,59 @@
+{
+  "id": "landc.demo-echo",
+  "name": "Demo Echo（链路验证插件）",
+  "version": "0.2.0",
+  "minHostVersion": "0.1.0",
+  "abi": 3,
+  "description": "ABI v3 验证插件：安装→加载→host_call 反向调用链路全打通（kv.test/clipboard.ping 方法验证）",
+  "author": "LandC",
+  "icon": "icon.png",
+  "permissions": {
+    "kv": ["own"],
+    "fs": ["own_data_dir"],
+    "clipboard": ["read", "write"]
+  },
+  "platforms": ["win32"],
+  "entry": "webui/index.html",
+  "binary": {
+    "win32": "native/github_core.dll"
+  },
+  "capabilities": {},
+  "exports": [
+    {
+      "name": "echo",
+      "description": "原样回显传入参数，用于链路自测",
+      "params": "{ \"message\": string } 或任意 JSON 对象",
+      "returns": "{ \"echo\": <params>, \"serverTimeMs\": number }"
+    },
+    {
+      "name": "add",
+      "description": "两数相加，返回和",
+      "params": "{ \"a\": number, \"b\": number }",
+      "returns": "{ \"sum\": number }"
+    },
+    {
+      "name": "hostInfo",
+      "description": "返回插件运行时信息，用于宿主与插件握手自测",
+      "params": "{}",
+      "returns": "{ \"plugin\": string, \"version\": string, \"abi\": number, \"hostCallReady\": boolean, \"dataDir\": string, \"config\": object, \"invokeCount\": number }"
+    },
+    {
+      "name": "kv.test",
+      "description": "通过 host_call 调用宿主 kv.set + kv.get，验证反向调用链路通",
+      "params": "{ \"key\": string, \"value\": string }",
+      "returns": "{ \"valueMatches\": boolean, \"expected\": string, \"got\": string, ... }"
+    },
+    {
+      "name": "clipboard.ping",
+      "description": "通过 host_call 调用宿主 clipboard.read 验证系统能力可达",
+      "params": "{}",
+      "returns": "{ \"hostCallOk\": boolean, \"clipboardContent\": string }"
+    }
+  ],
+  "homepage": null,
+  "repository": null,
+  "license": "MIT",
+  "keywords": ["demo", "echo", "abi-v3", "链路验证"],
+  "categories": ["开发工具"],
+  "readme": "本插件是 Landc XiAn Host 插件体系的最小验证用例：\n1. 验证 ABI v3 加载链路（plugin_init_v3 注入 ctx + host_call_fn）\n2. 验证 host_call 反向调用链路通（kv.test / clipboard.ping）\n3. 作为 demo-deps 的依赖目标，演示跨插件调用\n\n其他插件可通过 host_call(\"plugin.call\", {id, method, params}) 调用本插件暴露的方法。"
+}

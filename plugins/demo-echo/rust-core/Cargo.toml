@@ -1,0 +1,17 @@
+[package]
+name = "demo_echo_core"
+version = "0.1.0"
+edition = "2021"
+description = "demo-echo 插件的 Rust 核心：统一 C ABI 验证实现"
+
+[lib]
+name = "demo_echo_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "demo-cli"
+path = "src/main.rs"

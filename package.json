@@ -1,0 +1,16 @@
+{
+  "name": "landc-xian-host-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Landc-XiAn-Host: 插件化工具箱（Tauri 2 宿主 + 插件 monorepo）",
+  "scripts": {
+    "dev": "pnpm -C host-tauri run tauri:dev",
+    "build": "pnpm -C host-tauri run tauri:build",
+    "build:web": "pnpm -C host-tauri run build",
+    "build:plugin": "pnpm -C plugins/demo-echo run build",
+    "e2e": "pnpm -C host-tauri run tauri:dev -- -- --e2e"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  }
+}

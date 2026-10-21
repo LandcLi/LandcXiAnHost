@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "所有窗口的默认权限：核心 API + 对话框 + 通知。自定义 #[tauri::command] 默认可被任意窗口调用，无需在此声明。",
+  "windows": ["*"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "notification:default"
+  ]
+}
