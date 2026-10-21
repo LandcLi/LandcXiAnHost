@@ -20,6 +20,17 @@
     "win32": "native/clipboard_history.dll"
   },
   "capabilities": {},
+  "panels": [
+    {
+      "id": "history",
+      "title": "剪贴板历史",
+      "icon": "$(clipboard)",
+      "entry": "webui/panel-history.html",
+      "defaultHeight": 320,
+      "canClose": true,
+      "canMinimize": true
+    }
+  ],
   "exports": [
     {
       "name": "history.list",

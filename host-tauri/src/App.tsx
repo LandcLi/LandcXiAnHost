@@ -10,7 +10,8 @@ import {
   type DependencyInfo,
   type DependentInfo,
   type UiState,
-  type StatusBarItem
+  type StatusBarItem,
+  type Panel
 } from './api'
 import './styles.css'
 
@@ -391,10 +392,158 @@ export default function App() {
           )}
         </main>
 
+        <PanelDock uiState={uiState} />
         <StatusBar uiState={uiState} onItemClick={handleStatusBarClick} />
       </div>
     </div>
   )
+}
+
+// ===== 面板 dock 组件（UI 扩展点 - 阶段2） =====
+// VSCode 风格底部 dock：tab 头 + iframe 内容区
+function PanelDock({ uiState }: { uiState: UiState | null }) {
+  const panels = uiState?.panels.panels ?? []
+  const activeKey = uiState?.panels.active
+  // 当前激活面板的 HTML（按 pluginId/panelId 缓存，切 tab 时拉取）
+  const [panelHtml, setPanelHtml] = useState<Record<string, string>>({})
+  const [loadingKey, setLoadingKey] = useState<string | null>(null)
+  const [dockHeight, setDockHeight] = useState<number>(280)
+
+  // 取当前激活面板
+  const activePanel: Panel | null = activeKey
+    ? panels.find(p => p.pluginId === activeKey[0] && p.panelId === activeKey[1]) ?? null
+    : panels.find(p => p.visible && !p.minimized) ?? null
+
+  // 计算期望高度（取所有可见面板 defaultHeight 最大值）
+  const desiredHeight = panels.length > 0
+    ? Math.max(...panels.map(p => p.defaultHeight || 280), 200)
+    : 280
+
+  useEffect(() => {
+    if (panels.length === 0) return
+    setDockHeight(desiredHeight)
+  }, [desiredHeight, panels.length])
+
+  // 切 tab 时拉面板 HTML
+  useEffect(() => {
+    if (!activePanel) return
+    const key = `${activePanel.pluginId}/${activePanel.panelId}`
+    if (panelHtml[key] || loadingKey === key) return
+    setLoadingKey(key)
+    api.getPluginPanelHtml(activePanel.pluginId, activePanel.panelId)
+      .then(html => {
+        setPanelHtml(prev => ({ ...prev, [key]: html }))
+      })
+      .catch(err => {
+        console.error(`面板 HTML 加载失败: ${key}`, err)
+      })
+      .finally(() => setLoadingKey(null))
+  }, [activePanel, panelHtml, loadingKey])
+
+  if (panels.length === 0) return null
+
+  const activeKey2 = activePanel
+    ? `${activePanel.pluginId}/${activePanel.panelId}`
+    : null
+
+  const handleTabClick = async (p: Panel) => {
+    if (p.minimized) {
+      // 最小化状态先展开再激活
+      await api.panelAction(p.pluginId, p.panelId, 'activate')
+    } else {
+      await api.panelAction(p.pluginId, p.panelId, 'activate')
+    }
+  }
+
+  const handleClose = async (p: Panel) => {
+    if (!p.canClose) return
+    await api.panelAction(p.pluginId, p.panelId, 'hide')
+  }
+
+  const handleMinimize = async (p: Panel) => {
+    if (!p.canMinimize) return
+    await api.panelAction(p.pluginId, p.panelId, 'minimize')
+  }
+
+  // 当前激活面板被最小化时，dock 高度收为 0（仅 tab 头可见）
+  const contentVisible = activePanel && !activePanel.minimized
+  const dockContentHeight = contentVisible ? dockHeight : 0
+
+  return (
+    <section className="panel-dock" style={{ height: 'auto' }}>
+      <div className="panel-dock-tabs">
+        {panels.map(p => {
+          const key = `${p.pluginId}/${p.panelId}`
+          const isActive = activeKey2 === key
+          return (
+            <div
+              key={key}
+              className={`panel-tab ${isActive ? 'active' : ''} ${p.minimized ? 'minimized' : ''}`}
+              onClick={() => handleTabClick(p)}
+              role="tab"
+            >
+              <span className="panel-tab-icon">{renderIcon(p.icon)}</span>
+              <span className="panel-tab-title">{p.title}</span>
+              {p.canMinimize && isActive && (
+                <button
+                  className="panel-tab-btn"
+                  title={p.minimized ? '展开' : '最小化'}
+                  onClick={(e) => { e.stopPropagation(); handleMinimize(p) }}
+                >
+                  {p.minimized ? '▲' : '▼'}
+                </button>
+              )}
+              {p.canClose && (
+                <button
+                  className="panel-tab-btn close"
+                  title="关闭面板"
+                  onClick={(e) => { e.stopPropagation(); handleClose(p) }}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )
+        })}
+      </div>
+      <div
+        className="panel-dock-content"
+        style={{ height: `${dockContentHeight}px` }}
+      >
+        {contentVisible && activePanel && (
+          (() => {
+            const key = `${activePanel.pluginId}/${activePanel.panelId}`
+            const html = panelHtml[key]
+            if (loadingKey === key && !html) {
+              return <div className="panel-loading">加载面板中…</div>
+            }
+            if (!html) {
+              return <div className="panel-loading">面板 HTML 准备中…</div>
+            }
+            return (
+              <iframe
+                key={key}
+                srcDoc={html}
+                className="panel-iframe"
+                title={activePanel.title}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+              />
+            )
+          })()
+        )}
+      </div>
+    </section>
+  )
+}
+
+// 简单图标渲染（支持 "$(name) 标题" 格式）
+function renderIcon(icon: string): React.ReactNode {
+  if (!icon) return null
+  const m = icon.match(/^\$\(([a-z-]+)\)/)
+  if (m) {
+    return <span>{ICON_MAP[m[1]] || '▸'}</span>
+  }
+  return <span>{icon}</span>
 }
 
 // ===== 状态栏组件（UI 扩展点 - 阶段1） =====

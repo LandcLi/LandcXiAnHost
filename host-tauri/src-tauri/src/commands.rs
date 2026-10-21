@@ -101,6 +101,41 @@ pub fn host_shell_status_bar_click(
     mgr.invoke(&plugin_id, &command, serde_json::json!({ "source": "statusBar", "itemId": item_id }))
 }
 
+// ---------- 面板 dock ----------
+
+/// 取面板 dock 的 srcdoc HTML（用户切 tab 时调用）
+#[tauri::command]
+pub fn host_shell_get_plugin_panel_html(
+    plugin_id: String,
+    panel_id: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<String, String> {
+    state.lock().unwrap().get_plugin_panel_html(&plugin_id, &panel_id)
+}
+
+/// 面板 dock 的 UI 操作：show / hide / minimize / activate
+/// 由前端发起（用户点 tab、点关闭、点最小化），路由到 UiRegistry 操作
+/// 不需要调插件方法（插件主动 show 已通过 host_call 完成）
+#[tauri::command]
+pub fn host_shell_panel_action(
+    plugin_id: String,
+    panel_id: String,
+    action: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<bool, String> {
+    let mgr = state.lock().unwrap();
+    let registry_arc = mgr.host_api_ui_registry();
+    let mut reg = registry_arc.lock().unwrap();
+    let ok = match action.as_str() {
+        "activate" => reg.panel_activate(&plugin_id, &panel_id),
+        "hide" => reg.panel_hide(&plugin_id, &panel_id),
+        "minimize" => reg.panel_minimize(&plugin_id, &panel_id),
+        // show 已由 host_call 在插件侧触发，前端不需要直接调；保留兼容
+        _ => false,
+    };
+    Ok(ok)
+}
+
 #[derive(Debug, Serialize)]
 pub struct InstallResult {
     pub installed: bool,

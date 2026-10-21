@@ -12,7 +12,7 @@
 //   4. 缓冲区模式同 plugin_invoke：out 不够返回所需字节数，宿主不扩容（由插件自己重试或报错）。
 
 use crate::manifest::Permissions;
-use crate::ui_extension::{StatusBarItem, UiRegistry};
+use crate::ui_extension::{Panel, StatusBarItem, UiRegistry};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -555,7 +555,14 @@ impl HostApi {
     /// host_call("ui.statusBar.update", {id, text?, tooltip?, color?, visible?, priority?, alignment?})
     /// host_call("ui.statusBar.remove", {id})
     ///
-    /// op 形如 "statusBar.create" / "statusBar.update" / "statusBar.remove"
+    /// host_call("ui.panel.create", {id, title, icon, entry, defaultHeight, canClose, canMinimize})
+    /// host_call("ui.panel.update", {id, title?, icon?, visible?, minimized?, defaultHeight?})
+    /// host_call("ui.panel.show", {id})           ← 显示并激活
+    /// host_call("ui.panel.hide", {id})           ← 隐藏到 tab 消失
+    /// host_call("ui.panel.minimize", {id})       ← 收起高度
+    /// host_call("ui.panel.remove", {id})
+    ///
+    /// op 形如 "statusBar.create" / "panel.show"
     /// 分割 op 第二层 → component + action
     fn ui_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
         // 解析二级 op：op = "statusBar.create" → (component="statusBar", action="create")
@@ -566,6 +573,7 @@ impl HostApi {
 
         match component {
             "statusBar" => self.ui_status_bar_op(plugin_id, action, params),
+            "panel" => self.ui_panel_op(plugin_id, action, params),
             _ => Err(HostError::new("UNKNOWN_UI_COMPONENT", format!("未知 UI 组件: {component}"))),
         }
     }
@@ -610,6 +618,63 @@ impl HostApi {
                 Ok(serde_json::json!({ "removed": removed, "id": item_id }))
             }
             _ => Err(HostError::new("UNKNOWN_OP", format!("未知 ui.statusBar 操作: {action}"))),
+        }
+    }
+
+    /// 处理 ui.panel.* 操作
+    fn ui_panel_op(&self, plugin_id: &str, action: &str, params: Value) -> Result<Value, HostError> {
+        let panel_id = params.get("id").and_then(|v| v.as_str())
+            .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 id（面板 id，同 plugin 内唯一）"))?
+            .to_string();
+        let mut reg = self.ui_registry.lock().unwrap();
+
+        match action {
+            "create" => {
+                let panel = Panel {
+                    plugin_id: plugin_id.to_string(),
+                    panel_id: panel_id.clone(),
+                    title: params.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    icon: params.get("icon").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    entry: params.get("entry").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    default_height: params.get("defaultHeight").and_then(|v| v.as_i64()).unwrap_or(280) as u32,
+                    can_close: params.get("canClose").and_then(|v| v.as_bool()).unwrap_or(true),
+                    can_minimize: params.get("canMinimize").and_then(|v| v.as_bool()).unwrap_or(true),
+                    visible: params.get("visible").and_then(|v| v.as_bool()).unwrap_or(false),
+                    minimized: false,
+                    active: false,
+                };
+                reg.panel_upsert(panel);
+                Ok(serde_json::json!({ "created": true, "id": panel_id }))
+            }
+            "update" => {
+                let updated = reg.panel_patch(
+                    plugin_id,
+                    &panel_id,
+                    params.get("title").and_then(|v| v.as_str()).map(String::from),
+                    params.get("icon").and_then(|v| v.as_str()).map(String::from),
+                    params.get("visible").and_then(|v| v.as_bool()),
+                    params.get("minimized").and_then(|v| v.as_bool()),
+                    params.get("defaultHeight").and_then(|v| v.as_i64()).map(|n| n as u32),
+                );
+                Ok(serde_json::json!({ "updated": updated, "id": panel_id }))
+            }
+            "show" => {
+                let ok = reg.panel_show(plugin_id, &panel_id);
+                Ok(serde_json::json!({ "shown": ok, "id": panel_id }))
+            }
+            "hide" => {
+                let ok = reg.panel_hide(plugin_id, &panel_id);
+                Ok(serde_json::json!({ "hidden": ok, "id": panel_id }))
+            }
+            "minimize" => {
+                let ok = reg.panel_minimize(plugin_id, &panel_id);
+                Ok(serde_json::json!({ "minimized": ok, "id": panel_id }))
+            }
+            "remove" => {
+                let removed = reg.panel_remove(plugin_id, &panel_id);
+                Ok(serde_json::json!({ "removed": removed, "id": panel_id }))
+            }
+            _ => Err(HostError::new("UNKNOWN_OP", format!("未知 ui.panel 操作: {action}"))),
         }
     }
 }

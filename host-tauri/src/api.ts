@@ -100,8 +100,30 @@ export interface StatusBarSnapshot {
   right: StatusBarItem[]
 }
 
+// 底部面板 dock 项
+export interface Panel {
+  pluginId: string
+  panelId: string
+  title: string
+  icon: string
+  entry: string
+  defaultHeight: number
+  canClose: boolean
+  canMinimize: boolean
+  visible: boolean
+  minimized: boolean
+  active: boolean
+}
+
+export interface PanelSnapshot {
+  panels: Panel[]
+  active: [string, string] | null
+  hasMinimized: boolean
+}
+
 export interface UiState {
   statusBar: StatusBarSnapshot
+  panels: PanelSnapshot
 }
 
 export interface HostInfo {
@@ -125,6 +147,10 @@ export const api = {
   getUiState: (): Promise<UiState> => invoke('host_shell_get_ui_state'),
   statusItemClick: (pluginId: string, itemId: string): Promise<unknown> =>
     invoke('host_shell_status_bar_click', { pluginId, itemId }),
+  getPluginPanelHtml: (pluginId: string, panelId: string): Promise<string> =>
+    invoke('host_shell_get_plugin_panel_html', { pluginId, panelId }),
+  panelAction: (pluginId: string, panelId: string, action: 'activate' | 'hide' | 'minimize'): Promise<boolean> =>
+    invoke('host_shell_panel_action', { pluginId, panelId, action }),
   installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
   uninstallPlugin: (id: string): Promise<boolean> => invoke('host_shell_uninstall_plugin', { id })

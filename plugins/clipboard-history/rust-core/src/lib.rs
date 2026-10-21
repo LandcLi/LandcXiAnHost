@@ -563,15 +563,18 @@ fn route(method: &str, params: &str) -> String {
             }
         }
 
-        // 状态栏项点击响应：宿主路由调本方法，返回当前 count
-        // 后续阶段2接入底部面板后，这里改为「切到面板并聚焦」
+        // 状态栏项点击响应：宿主路由调本方法，
+        // 通过 host_call("ui.panel.show") 让底部 dock 显示「剪贴板历史」面板
         "statusBarClick" => {
-            let count = fetch_history_count();
-            envelope_ok(serde_json::json!({
-                "clicked": true,
-                "count": count,
-                "message": format!("当前剪贴板历史 {count} 条")
-            }))
+            let req = serde_json::json!({ "id": "history" }).to_string();
+            match host_call_data("ui.panel.show", &req) {
+                Ok(d) => envelope_ok(serde_json::json!({
+                    "shown": true,
+                    "panel": "history",
+                    "data": d,
+                })),
+                Err(e) => envelope_err("PANEL_SHOW", &format!("显示面板失败: {e}")),
+            }
         }
 
         _ => envelope_err("METHOD_NOT_FOUND", &format!("未知方法: {method}")),

@@ -151,7 +151,38 @@ pub struct PluginManifest {
     /// 详细功能说明（多段文本，详情页展示）
     #[serde(default)]
     pub readme: Option<String>,
+    /// 静态声明的面板（VSCode 终端 / 输出 风格，底部 dock 区域）
+    /// 插件加载时宿主自动注册到 UiRegistry；运行时也可用 host_call("ui.panel.*") 动态增删
+    #[serde(default)]
+    pub panels: Vec<ManifestPanel>,
 }
+
+/// manifest 中静态声明的面板（VSCode 终端 / 输出 风格）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManifestPanel {
+    /// 面板 id（同 plugin 内唯一）
+    pub id: String,
+    /// tab 标题
+    pub title: String,
+    /// tab 图标（支持 $(icon-name) 语法）
+    #[serde(default)]
+    pub icon: String,
+    /// 面板内容 HTML 文件相对路径（相对插件 webui 目录）
+    /// 宿主读取 + 内联代理（同嵌入打开机制）
+    pub entry: String,
+    /// 默认高度（px），默认 280
+    #[serde(default = "default_panel_height")]
+    pub default_height: u32,
+    /// 是否允许用户关闭（隐藏到 tab 消失），默认 true
+    #[serde(default = "default_true")]
+    pub can_close: bool,
+    /// 是否允许最小化（高度收为 0，tab 保留），默认 true
+    #[serde(default = "default_true")]
+    pub can_minimize: bool,
+}
+
+fn default_panel_height() -> u32 { 280 }
+fn default_true() -> bool { true }
 
 /// 插件对外暴露的方法描述（详情页与跨插件调用文档用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -338,6 +369,41 @@ pub fn validate_manifest(raw: &serde_json::Value, host_version: &str) -> Result<
         .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
         .unwrap_or_default();
 
+    // 解析 panels：静态声明的底部 dock 面板
+    let mut panels: Vec<ManifestPanel> = Vec::new();
+    if let Some(pv) = obj.get("panels") {
+        let arr = pv.as_array()
+            .ok_or_else(|| ManifestError::new("panels 必须是数组"))?;
+        for item in arr {
+            let io = item.as_object()
+                .ok_or_else(|| ManifestError::new("panels[*] 必须是对象"))?;
+            let id = io.get("id").and_then(|v| v.as_str())
+                .ok_or_else(|| ManifestError::new("panels[*].id 缺失"))?
+                .to_string();
+            if id.is_empty() {
+                return Err(ManifestError::new("panels[*].id 不能为空"));
+            }
+            let title = io.get("title").and_then(|v| v.as_str())
+                .ok_or_else(|| ManifestError::new(format!("panels[{id}].title 缺失")))?
+                .to_string();
+            let entry = io.get("entry").and_then(|v| v.as_str())
+                .ok_or_else(|| ManifestError::new(format!("panels[{id}].entry 缺失")))?
+                .to_string();
+            if entry.contains("..") {
+                return Err(ManifestError::new(format!("panels[{id}].entry 不得包含 ..")));
+            }
+            panels.push(ManifestPanel {
+                id,
+                title,
+                icon: io.get("icon").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                entry,
+                default_height: io.get("defaultHeight").and_then(|v| v.as_i64()).unwrap_or(280) as u32,
+                can_close: io.get("canClose").and_then(|v| v.as_bool()).unwrap_or(true),
+                can_minimize: io.get("canMinimize").and_then(|v| v.as_bool()).unwrap_or(true),
+            });
+        }
+    }
+
     Ok(PluginManifest {
         id: id.to_string(),
         name: name.to_string(),
@@ -361,6 +427,7 @@ pub fn validate_manifest(raw: &serde_json::Value, host_version: &str) -> Result<
         keywords,
         categories,
         readme,
+        panels,
     })
 }
 

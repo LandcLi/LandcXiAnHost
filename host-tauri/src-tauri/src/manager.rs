@@ -305,6 +305,11 @@ impl PluginManager {
         self.host_api.ui_registry().lock().unwrap().snapshot()
     }
 
+    /// 暴露 UiRegistry 给 commands.rs 用于直接操作（panel_action 等需绕过 host_call）
+    pub fn host_api_ui_registry(&self) -> std::sync::Arc<std::sync::Mutex<crate::ui_extension::UiRegistry>> {
+        self.host_api.ui_registry()
+    }
+
     // ---------- 安装 / 卸载 ----------
 
     pub fn peek_manifest_from_zip(&self, zip_path: &str) -> Result<PluginManifest, ManifestError> {
@@ -424,6 +429,32 @@ impl PluginManager {
         let fn_invoke_ptr = loader.fn_invoke_ptr();
         self.host_api.register_plugin_handler(id, fn_invoke_ptr);
         eprintln!("[manager] 插件 {} 已注册跨插件调用路由", id);
+
+        // 静态声明的 UI 元素自动注册：
+        // - manifest.panels：底部 dock 面板（VSCode 终端 / 输出 风格）
+        // 后续阶段：sidebar / toolbar 等也在此自动注册
+        if !manifest.panels.is_empty() {
+            let registry = self.host_api.ui_registry();
+            let mut reg = registry.lock().unwrap();
+            for p in &manifest.panels {
+                use crate::ui_extension::Panel;
+                reg.panel_upsert(Panel {
+                    plugin_id: id.to_string(),
+                    panel_id: p.id.clone(),
+                    title: p.title.clone(),
+                    icon: p.icon.clone(),
+                    entry: p.entry.clone(),
+                    default_height: p.default_height,
+                    can_close: p.can_close,
+                    can_minimize: p.can_minimize,
+                    // 静态声明的面板默认隐藏（visible=false），由插件或用户操作触发显示
+                    visible: false,
+                    minimized: false,
+                    active: false,
+                });
+                eprintln!("[manager] 插件 {} 已注册面板 {}", id, p.id);
+            }
+        }
 
         self.loaders.lock().unwrap().insert(id.to_string(), loader);
         Ok(())
@@ -601,6 +632,29 @@ impl PluginManager {
         Ok(inlined)
     }
 
+    /// 生成面板 dock 的 HTML：与 get_plugin_embed_html 同样的内联机制，
+    /// 但读取的是 manifest.panels[id=panel_id].entry 文件（插件指定的 panel HTML）。
+    ///
+    /// 复用 inline_assets 函数，确保面板内的 link/script 也内联，window.host 桥注入。
+    pub fn get_plugin_panel_html(&self, plugin_id: &str, panel_id: &str) -> Result<String, String> {
+        // ensure_loaded 已经把 manifest.panels 注册到 UiRegistry，
+        // 但面板 entry 路径还需读 manifest
+        let manifest = self.get_manifest(plugin_id).map_err(|e| e.message)?;
+        let panel = manifest.panels.iter().find(|p| p.id == panel_id)
+            .ok_or_else(|| format!("插件 {plugin_id} 未声明面板 {panel_id}"))?;
+        let plugin_dir = self.installed_dir_of(plugin_id)
+            .ok_or_else(|| format!("插件未安装: {plugin_id}"))?;
+        let entry_path = plugin_dir.join(&panel.entry);
+        let html = fs::read_to_string(&entry_path)
+            .map_err(|e| format!("读取 panel entry {} 失败: {e}", entry_path.display()))?;
+        // 内联基准目录是 entry 文件所在目录
+        let base_dir = entry_path.parent()
+            .ok_or_else(|| "panel entry 无父目录".to_string())?;
+        let inlined = inline_assets(&html, base_dir, plugin_id);
+        eprintln!("[panel] 生成面板 HTML: {plugin_id}/{panel_id} 大小 {} 字节", inlined.len());
+        Ok(inlined)
+    }
+
     // ---------- 供 protocol.rs 查询 ----------
 
     pub fn is_installed(&self, id: &str) -> bool {
@@ -733,7 +787,7 @@ fn dir_size(path: &Path) -> u64 {
 /// 把 HTML 里所有 `<link href="x.css">` 和 `<script src="x.js">` 替换成内联块。
 /// 同时注入 postMessage 桥脚本，让 iframe.srcdoc 上下文里的 window.host 通过
 /// postMessage 跟父窗口（宿主外壳）通信。
-fn inline_assets(html: &str, plugin_dir: &Path, plugin_id: &str) -> String {
+pub(crate) fn inline_assets(html: &str, plugin_dir: &Path, plugin_id: &str) -> String {
     let mut out = html.to_string();
 
     // 1. 内联 <link rel="stylesheet" href="...">
