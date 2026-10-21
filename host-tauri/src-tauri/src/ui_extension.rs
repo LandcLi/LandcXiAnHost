@@ -79,16 +79,57 @@ pub struct Panel {
     pub active: bool,
 }
 
+/// 侧边栏视图入口（VSCode Explorer / Search / Git 风格）
+///
+/// 插件在宿主侧边栏注册一个视图入口，宿主以图标按钮形式展示在活动栏，
+/// 点击后切换到该视图的 iframe srcdoc 内容。
+///
+/// 与面板 dock 的差异：
+///   - 面板 dock：底部常驻，多面板 tab 切换；适合命令行/输出/通知类
+///   - 侧边栏视图：左侧常驻视图切换，单视图独占侧边栏区域；适合文件树/搜索/资源管理
+///
+/// 数据流：
+///   1. 插件 manifest 静态声明 sidebarViews 数组 → 加载时自动注册
+///   2. 或运行时 host_call("ui.sidebar.registerView", {...}) 动态注册
+///   3. 前端 polling UiState → 活动栏渲染视图入口图标
+///   4. 用户点图标 → 前端调 host_shell_sidebar_action(activateView) →
+///      UiRegistry.sidebar_activate（激活该视图 + 取消其他）
+///   5. 前端拉 host_shell_get_plugin_sidebar_view_html → iframe srcdoc 渲染
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidebarView {
+    pub plugin_id: String,
+    pub view_id: String,
+    /// 视图标题（侧边栏顶部显示）
+    pub title: String,
+    /// 活动栏图标（支持 $(icon-name) 语法）
+    pub icon: String,
+    /// 视图内容 HTML 文件相对路径（相对插件 webui 目录）
+    pub entry: String,
+    /// 徽章数字（如未读数 / 文件数），None 不显示
+    pub badge: Option<u32>,
+    /// 是否可见（活动栏图标是否显示）
+    pub visible: bool,
+    /// 当前是否激活
+    pub active: bool,
+    /// 显示顺序（按 priority 升序，活动栏从上到下）
+    pub priority: i32,
+}
+
 /// 整个 UI 扩展点注册表
-/// 后续阶段会扩展 sideBars / toolBars 字段
+/// 后续阶段会扩展 toolBars 字段
 pub struct UiRegistry {
     pub status_bar: Vec<StatusBarItem>,
     pub panels: Vec<Panel>,
+    pub sidebar_views: Vec<SidebarView>,
 }
 
 impl UiRegistry {
     pub fn new() -> Self {
-        Self { status_bar: Vec::new(), panels: Vec::new() }
+        Self {
+            status_bar: Vec::new(),
+            panels: Vec::new(),
+            sidebar_views: Vec::new(),
+        }
     }
 
     /// 创建/更新状态栏项（按 plugin_id + item_id 幂等）
@@ -135,6 +176,7 @@ impl UiRegistry {
     pub fn clear_plugin(&mut self, plugin_id: &str) {
         self.status_bar.retain(|i| i.plugin_id != plugin_id);
         self.panels.retain(|i| i.plugin_id != plugin_id);
+        self.sidebar_views.retain(|i| i.plugin_id != plugin_id);
     }
 
     // ---------- Panel ----------
@@ -252,6 +294,81 @@ impl UiRegistry {
         removed
     }
 
+    // ---------- SidebarView ----------
+
+    /// 创建/更新侧边栏视图（按 plugin_id + view_id 幂等）
+    pub fn sidebar_upsert(&mut self, view: SidebarView) {
+        if let Some(existing) = self.sidebar_views.iter_mut().find(|v| v.plugin_id == view.plugin_id && v.view_id == view.view_id) {
+            let was_active = existing.active;
+            *existing = view;
+            existing.active = was_active;
+        } else {
+            self.sidebar_views.push(view);
+        }
+    }
+
+    /// 更新部分字段（badge / title / icon / visible / priority）
+    pub fn sidebar_patch(
+        &mut self,
+        plugin_id: &str,
+        view_id: &str,
+        title: Option<String>,
+        icon: Option<String>,
+        badge: Option<Option<u32>>,
+        visible: Option<bool>,
+        priority: Option<i32>,
+    ) -> bool {
+        let Some(v) = self.sidebar_views.iter_mut().find(|v| v.plugin_id == plugin_id && v.view_id == view_id) else {
+            return false;
+        };
+        if let Some(t) = title { v.title = t; }
+        if let Some(i) = icon { v.icon = i; }
+        // badge=Some(None) 表示清空徽章，badge=Some(Some(n)) 表示设置
+        if let Some(b) = badge { v.badge = b; }
+        if let Some(vis) = visible { v.visible = vis; }
+        if let Some(p) = priority { v.priority = p; }
+        true
+    }
+
+    /// 激活侧边栏视图（取消其他视图的 active 状态）
+    pub fn sidebar_activate(&mut self, plugin_id: &str, view_id: &str) -> bool {
+        let mut found = false;
+        for v in self.sidebar_views.iter_mut() {
+            if v.plugin_id == plugin_id && v.view_id == view_id && v.visible {
+                v.active = true;
+                found = true;
+            } else {
+                v.active = false;
+            }
+        }
+        found
+    }
+
+    /// 取消激活（关闭侧边栏视图）
+    pub fn sidebar_deactivate(&mut self, plugin_id: &str, view_id: &str) -> bool {
+        for v in self.sidebar_views.iter_mut() {
+            if v.plugin_id == plugin_id && v.view_id == view_id {
+                v.active = false;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 删除侧边栏视图
+    pub fn sidebar_remove(&mut self, plugin_id: &str, view_id: &str) -> bool {
+        let before = self.sidebar_views.len();
+        self.sidebar_views.retain(|v| !(v.plugin_id == plugin_id && v.view_id == view_id));
+        let removed = self.sidebar_views.len() < before;
+        if removed && !self.sidebar_views.iter().any(|v| v.active) {
+            // 自动激活下一个可见视图
+            if let Some(next) = self.sidebar_views.iter_mut().find(|v| v.visible) {
+                next.active = true;
+            }
+        }
+        removed
+    }
+
     /// 状态栏快照（按 alignment 分组 + priority 降序排序）
     pub fn status_bar_snapshot(&self) -> StatusBarSnapshot {
         let mut left: Vec<StatusBarItem> = Vec::new();
@@ -287,25 +404,51 @@ pub struct PanelSnapshot {
     pub has_minimized: bool,
 }
 
+/// 给前端的 SidebarView 快照（按 priority 升序排序，visible 过滤）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SidebarSnapshot {
+    pub views: Vec<SidebarView>,
+    /// 当前激活的视图（plugin_id, view_id）
+    pub active: Option<(String, String)>,
+}
+
 /// 给前端的完整 UI 快照
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiState {
     pub status_bar: StatusBarSnapshot,
     pub panels: PanelSnapshot,
+    pub sidebar: SidebarSnapshot,
 }
 
 impl UiRegistry {
     pub fn snapshot(&self) -> UiState {
-        let visible: Vec<Panel> = self.panels.iter()
+        let panels_visible: Vec<Panel> = self.panels.iter()
             .filter(|p| p.visible)
             .cloned()
             .collect();
-        let active = visible.iter().find(|p| p.active)
+        let panel_active = panels_visible.iter().find(|p| p.active)
             .map(|p| (p.plugin_id.clone(), p.panel_id.clone()));
-        let has_minimized = visible.iter().any(|p| p.minimized);
+        let panel_has_minimized = panels_visible.iter().any(|p| p.minimized);
+
+        let mut sidebar_visible: Vec<SidebarView> = self.sidebar_views.iter()
+            .filter(|v| v.visible)
+            .cloned()
+            .collect();
+        sidebar_visible.sort_by(|a, b| a.priority.cmp(&b.priority));
+        let sidebar_active = sidebar_visible.iter().find(|v| v.active)
+            .map(|v| (v.plugin_id.clone(), v.view_id.clone()));
+
         UiState {
             status_bar: self.status_bar_snapshot(),
-            panels: PanelSnapshot { panels: visible, active, has_minimized },
+            panels: PanelSnapshot {
+                panels: panels_visible,
+                active: panel_active,
+                has_minimized: panel_has_minimized,
+            },
+            sidebar: SidebarSnapshot {
+                views: sidebar_visible,
+                active: sidebar_active,
+            },
         }
     }
 }

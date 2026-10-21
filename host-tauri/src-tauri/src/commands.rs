@@ -136,6 +136,38 @@ pub fn host_shell_panel_action(
     Ok(ok)
 }
 
+// ---------- 侧边栏视图 ----------
+
+/// 取侧边栏视图的 srcdoc HTML（用户切视图时调用）
+#[tauri::command]
+pub fn host_shell_get_plugin_sidebar_view_html(
+    plugin_id: String,
+    view_id: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<String, String> {
+    state.lock().unwrap().get_plugin_sidebar_view_html(&plugin_id, &view_id)
+}
+
+/// 侧边栏视图的 UI 操作：activateView / deactivateView
+/// 由前端发起（用户点活动栏图标），路由到 UiRegistry
+#[tauri::command]
+pub fn host_shell_sidebar_action(
+    plugin_id: String,
+    view_id: String,
+    action: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<bool, String> {
+    let mgr = state.lock().unwrap();
+    let registry_arc = mgr.host_api_ui_registry();
+    let mut reg = registry_arc.lock().unwrap();
+    let ok = match action.as_str() {
+        "activateView" => reg.sidebar_activate(&plugin_id, &view_id),
+        "deactivateView" => reg.sidebar_deactivate(&plugin_id, &view_id),
+        _ => false,
+    };
+    Ok(ok)
+}
+
 #[derive(Debug, Serialize)]
 pub struct InstallResult {
     pub installed: bool,

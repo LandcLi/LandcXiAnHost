@@ -747,3 +747,155 @@ body {
   color: var(--text-tertiary);
   background: var(--bg-secondary);
 }
+
+/* ===== 侧边栏视图（VSCode Explorer / Search 风格） ===== */
+.sidebar-activity {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-primary);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.sidebar-activity-section {
+  font-size: 10px;
+  color: var(--text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 0 12px 6px;
+  font-weight: 500;
+}
+.sidebar-activity-icons {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 4px;
+}
+.activity-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  width: 100%;
+  height: 42px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background 0.12s, color 0.12s;
+}
+.activity-icon:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+}
+.activity-icon.active {
+  background: rgba(79, 107, 255, 0.15);
+  color: var(--accent-blue);
+  border-left: 2px solid var(--accent-blue);
+  border-radius: 0 6px 6px 0;
+  padding-left: 2px;
+}
+.activity-icon-glyph {
+  font-size: 18px;
+  line-height: 1;
+}
+.activity-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  background: var(--accent-blue);
+  color: #fff;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+}
+
+/* main 区有侧边栏视图激活时改为水平布局 */
+.main.has-sidebar-view {
+  flex-direction: row;
+}
+.main-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.sidebar-view-pane {
+  flex: 0 0 320px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-primary);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  min-width: 0;
+}
+.sidebar-view-header {
+  flex: 0 0 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  height: 32px;
+  background: var(--bg-tertiary);
+  border-bottom: 1px solid var(--border-primary);
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  font-weight: 600;
+}
+.sidebar-view-icon {
+  font-size: 13px;
+}
+.sidebar-view-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-view-close {
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 16px;
+  padding: 0 6px;
+  border-radius: 3px;
+  line-height: 1;
+}
+.sidebar-view-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+.sidebar-view-content {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  background: #fff;
+}
+.sidebar-view-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+}
+.sidebar-view-loading {
+  position: absolute;
+  top: 0; left: 0; right: 0; bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  background: var(--bg-secondary);
+}

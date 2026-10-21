@@ -12,7 +12,7 @@
 //   4. 缓冲区模式同 plugin_invoke：out 不够返回所需字节数，宿主不扩容（由插件自己重试或报错）。
 
 use crate::manifest::Permissions;
-use crate::ui_extension::{Panel, StatusBarItem, UiRegistry};
+use crate::ui_extension::{Panel, SidebarView, StatusBarItem, UiRegistry};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -562,7 +562,12 @@ impl HostApi {
     /// host_call("ui.panel.minimize", {id})       ← 收起高度
     /// host_call("ui.panel.remove", {id})
     ///
-    /// op 形如 "statusBar.create" / "panel.show"
+    /// host_call("ui.sidebar.registerView", {id, title, icon, entry, priority})
+    /// host_call("ui.sidebar.updateView", {id, title?, icon?, badge?, visible?, priority?})
+    /// host_call("ui.sidebar.activateView", {id})  ← 激活该视图（取消其他）
+    /// host_call("ui.sidebar.removeView", {id})
+    ///
+    /// op 形如 "statusBar.create" / "panel.show" / "sidebar.activateView"
     /// 分割 op 第二层 → component + action
     fn ui_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
         // 解析二级 op：op = "statusBar.create" → (component="statusBar", action="create")
@@ -574,6 +579,7 @@ impl HostApi {
         match component {
             "statusBar" => self.ui_status_bar_op(plugin_id, action, params),
             "panel" => self.ui_panel_op(plugin_id, action, params),
+            "sidebar" => self.ui_sidebar_op(plugin_id, action, params),
             _ => Err(HostError::new("UNKNOWN_UI_COMPONENT", format!("未知 UI 组件: {component}"))),
         }
     }
@@ -675,6 +681,62 @@ impl HostApi {
                 Ok(serde_json::json!({ "removed": removed, "id": panel_id }))
             }
             _ => Err(HostError::new("UNKNOWN_OP", format!("未知 ui.panel 操作: {action}"))),
+        }
+    }
+
+    /// 处理 ui.sidebar.* 操作
+    fn ui_sidebar_op(&self, plugin_id: &str, action: &str, params: Value) -> Result<Value, HostError> {
+        let view_id = params.get("id").and_then(|v| v.as_str())
+            .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 id（视图 id，同 plugin 内唯一）"))?
+            .to_string();
+        let mut reg = self.ui_registry.lock().unwrap();
+
+        match action {
+            "registerView" => {
+                let view = SidebarView {
+                    plugin_id: plugin_id.to_string(),
+                    view_id: view_id.clone(),
+                    title: params.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    icon: params.get("icon").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    entry: params.get("entry").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    badge: params.get("badge").and_then(|v| v.as_i64()).map(|n| n as u32),
+                    visible: params.get("visible").and_then(|v| v.as_bool()).unwrap_or(true),
+                    active: false,
+                    priority: params.get("priority").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                };
+                reg.sidebar_upsert(view);
+                Ok(serde_json::json!({ "registered": true, "id": view_id }))
+            }
+            "updateView" => {
+                // badge 字段特殊处理：null 表示清空，number 表示设置
+                let badge_field = params.get("badge");
+                let badge: Option<Option<u32>> = if badge_field.is_none() {
+                    None
+                } else if badge_field.unwrap().is_null() {
+                    Some(None)
+                } else {
+                    Some(badge_field.unwrap().as_i64().map(|n| n as u32))
+                };
+                let updated = reg.sidebar_patch(
+                    plugin_id,
+                    &view_id,
+                    params.get("title").and_then(|v| v.as_str()).map(String::from),
+                    params.get("icon").and_then(|v| v.as_str()).map(String::from),
+                    badge,
+                    params.get("visible").and_then(|v| v.as_bool()),
+                    params.get("priority").and_then(|v| v.as_i64()).map(|n| n as i32),
+                );
+                Ok(serde_json::json!({ "updated": updated, "id": view_id }))
+            }
+            "activateView" => {
+                let ok = reg.sidebar_activate(plugin_id, &view_id);
+                Ok(serde_json::json!({ "activated": ok, "id": view_id }))
+            }
+            "removeView" => {
+                let removed = reg.sidebar_remove(plugin_id, &view_id);
+                Ok(serde_json::json!({ "removed": removed, "id": view_id }))
+            }
+            _ => Err(HostError::new("UNKNOWN_OP", format!("未知 ui.sidebar 操作: {action}"))),
         }
     }
 }

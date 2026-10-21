@@ -155,6 +155,10 @@ pub struct PluginManifest {
     /// 插件加载时宿主自动注册到 UiRegistry；运行时也可用 host_call("ui.panel.*") 动态增删
     #[serde(default)]
     pub panels: Vec<ManifestPanel>,
+    /// 静态声明的侧边栏视图（VSCode Explorer / Search 风格，左侧活动栏入口）
+    /// 插件加载时宿主自动注册到 UiRegistry；运行时也可用 host_call("ui.sidebar.*") 动态增删
+    #[serde(default)]
+    pub sidebar_views: Vec<ManifestSidebarView>,
 }
 
 /// manifest 中静态声明的面板（VSCode 终端 / 输出 风格）
@@ -183,6 +187,23 @@ pub struct ManifestPanel {
 
 fn default_panel_height() -> u32 { 280 }
 fn default_true() -> bool { true }
+
+/// manifest 中静态声明的侧边栏视图（VSCode Explorer / Search 风格）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManifestSidebarView {
+    /// 视图 id（同 plugin 内唯一）
+    pub id: String,
+    /// 视图标题（侧边栏顶部显示）
+    pub title: String,
+    /// 活动栏图标（支持 $(icon-name) 语法）
+    #[serde(default)]
+    pub icon: String,
+    /// 视图内容 HTML 文件相对路径（相对插件 webui 目录）
+    pub entry: String,
+    /// 显示顺序（活动栏从上到下，priority 越小越靠上）
+    #[serde(default)]
+    pub priority: i32,
+}
 
 /// 插件对外暴露的方法描述（详情页与跨插件调用文档用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,6 +425,39 @@ pub fn validate_manifest(raw: &serde_json::Value, host_version: &str) -> Result<
         }
     }
 
+    // 解析 sidebarViews：静态声明的左侧栏视图入口
+    let mut sidebar_views: Vec<ManifestSidebarView> = Vec::new();
+    if let Some(sv) = obj.get("sidebarViews") {
+        let arr = sv.as_array()
+            .ok_or_else(|| ManifestError::new("sidebarViews 必须是数组"))?;
+        for item in arr {
+            let io = item.as_object()
+                .ok_or_else(|| ManifestError::new("sidebarViews[*] 必须是对象"))?;
+            let id = io.get("id").and_then(|v| v.as_str())
+                .ok_or_else(|| ManifestError::new("sidebarViews[*].id 缺失"))?
+                .to_string();
+            if id.is_empty() {
+                return Err(ManifestError::new("sidebarViews[*].id 不能为空"));
+            }
+            let title = io.get("title").and_then(|v| v.as_str())
+                .ok_or_else(|| ManifestError::new(format!("sidebarViews[{id}].title 缺失")))?
+                .to_string();
+            let entry = io.get("entry").and_then(|v| v.as_str())
+                .ok_or_else(|| ManifestError::new(format!("sidebarViews[{id}].entry 缺失")))?
+                .to_string();
+            if entry.contains("..") {
+                return Err(ManifestError::new(format!("sidebarViews[{id}].entry 不得包含 ..")));
+            }
+            sidebar_views.push(ManifestSidebarView {
+                id,
+                title,
+                icon: io.get("icon").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                entry,
+                priority: io.get("priority").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            });
+        }
+    }
+
     Ok(PluginManifest {
         id: id.to_string(),
         name: name.to_string(),
@@ -428,6 +482,7 @@ pub fn validate_manifest(raw: &serde_json::Value, host_version: &str) -> Result<
         categories,
         readme,
         panels,
+        sidebar_views,
     })
 }
 

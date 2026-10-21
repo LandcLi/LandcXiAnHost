@@ -121,9 +121,28 @@ export interface PanelSnapshot {
   hasMinimized: boolean
 }
 
+// 侧边栏视图入口
+export interface SidebarView {
+  pluginId: string
+  viewId: string
+  title: string
+  icon: string
+  entry: string
+  badge: number | null
+  visible: boolean
+  active: boolean
+  priority: number
+}
+
+export interface SidebarSnapshot {
+  views: SidebarView[]
+  active: [string, string] | null
+}
+
 export interface UiState {
   statusBar: StatusBarSnapshot
   panels: PanelSnapshot
+  sidebar: SidebarSnapshot
 }
 
 export interface HostInfo {
@@ -151,6 +170,10 @@ export const api = {
     invoke('host_shell_get_plugin_panel_html', { pluginId, panelId }),
   panelAction: (pluginId: string, panelId: string, action: 'activate' | 'hide' | 'minimize'): Promise<boolean> =>
     invoke('host_shell_panel_action', { pluginId, panelId, action }),
+  getSidebarViewHtml: (pluginId: string, viewId: string): Promise<string> =>
+    invoke('host_shell_get_plugin_sidebar_view_html', { pluginId, viewId }),
+  sidebarAction: (pluginId: string, viewId: string, action: 'activateView' | 'deactivateView'): Promise<boolean> =>
+    invoke('host_shell_sidebar_action', { pluginId, viewId, action }),
   installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
   uninstallPlugin: (id: string): Promise<boolean> => invoke('host_shell_uninstall_plugin', { id })

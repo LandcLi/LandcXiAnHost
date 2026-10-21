@@ -41,6 +41,8 @@ fn main() {
             commands::host_shell_status_bar_click,
             commands::host_shell_get_plugin_panel_html,
             commands::host_shell_panel_action,
+            commands::host_shell_get_plugin_sidebar_view_html,
+            commands::host_shell_sidebar_action,
             commands::host_shell_install_plugin_zip,
             commands::host_shell_open_plugin,
             commands::host_shell_get_plugin_embed_html,

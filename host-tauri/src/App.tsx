@@ -11,7 +11,8 @@ import {
   type DependentInfo,
   type UiState,
   type StatusBarItem,
-  type Panel
+  type Panel,
+  type SidebarView
 } from './api'
 import './styles.css'
 
@@ -249,11 +250,14 @@ export default function App() {
             <div className="nav-item active">▸ 插件详情</div>
           )}
         </nav>
+        <SidebarActivity uiState={uiState} />
         <div className="sidebar-footer">插件化工具箱宿主</div>
       </aside>
 
       <div className="main-wrap">
-        <main className="main">
+        <main className={`main ${uiState?.sidebar.active ? 'has-sidebar-view' : ''}`}>
+          {uiState?.sidebar.active && <SidebarViewPane uiState={uiState} />}
+          <div className="main-content">
           {view.mode === 'list' && (
             <>
               <div className="topbar">
@@ -390,6 +394,7 @@ export default function App() {
               </div>
             </>
           )}
+          </div>
         </main>
 
         <PanelDock uiState={uiState} />
@@ -544,6 +549,110 @@ function renderIcon(icon: string): React.ReactNode {
     return <span>{ICON_MAP[m[1]] || '▸'}</span>
   }
   return <span>{icon}</span>
+}
+
+// ===== 活动栏插件视图入口（UI 扩展点 - 阶段3） =====
+// VSCode 风格：sidebar 下方展示插件注册的视图入口图标
+// 点击切换激活 → main 区左侧出现 SidebarViewPane 显示视图内容
+function SidebarActivity({ uiState }: { uiState: UiState | null }) {
+  const views = uiState?.sidebar.views ?? []
+  const activeKey = uiState?.sidebar.active
+  if (views.length === 0) return null
+
+  const handleClick = async (v: SidebarView) => {
+    const key = `${v.pluginId}/${v.viewId}`
+    const isActive = activeKey && activeKey[0] === v.pluginId && activeKey[1] === v.viewId
+    if (isActive) {
+      // 再次点击激活的视图 → 取消激活（关闭侧边栏视图区）
+      await api.sidebarAction(v.pluginId, v.viewId, 'deactivateView')
+    } else {
+      await api.sidebarAction(v.pluginId, v.viewId, 'activateView')
+    }
+  }
+
+  return (
+    <div className="sidebar-activity">
+      <div className="sidebar-activity-section">插件视图</div>
+      <div className="sidebar-activity-icons">
+        {views.map(v => {
+          const key = `${v.pluginId}/${v.viewId}`
+          const isActive = activeKey && activeKey[0] === v.pluginId && activeKey[1] === v.viewId
+          return (
+            <button
+              key={key}
+              className={`activity-icon ${isActive ? 'active' : ''}`}
+              title={v.title}
+              onClick={() => handleClick(v)}
+            >
+              <span className="activity-icon-glyph">{renderIcon(v.icon) || '▸'}</span>
+              {v.badge !== null && v.badge !== undefined && v.badge > 0 && (
+                <span className="activity-badge">{v.badge > 99 ? '99+' : v.badge}</span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// ===== 侧边栏视图内容区（在 main 内左侧渲染） =====
+function SidebarViewPane({ uiState }: { uiState: UiState | null }) {
+  const views = uiState?.sidebar.views ?? []
+  const activeKey = uiState?.sidebar.active
+  const activeView = activeKey
+    ? views.find(v => v.pluginId === activeKey[0] && v.viewId === activeKey[1]) ?? null
+    : null
+
+  const [viewHtml, setViewHtml] = useState<Record<string, string>>({})
+  const [loadingKey, setLoadingKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!activeView) return
+    const key = `${activeView.pluginId}/${activeView.viewId}`
+    if (viewHtml[key] || loadingKey === key) return
+    setLoadingKey(key)
+    api.getSidebarViewHtml(activeView.pluginId, activeView.viewId)
+      .then(html => setViewHtml(prev => ({ ...prev, [key]: html })))
+      .catch(err => console.error('侧边栏视图 HTML 加载失败:', err))
+      .finally(() => setLoadingKey(null))
+  }, [activeView, viewHtml, loadingKey])
+
+  if (!activeView) return null
+
+  const key = `${activeView.pluginId}/${activeView.viewId}`
+  const html = viewHtml[key]
+
+  return (
+    <aside className="sidebar-view-pane">
+      <header className="sidebar-view-header">
+        <span className="sidebar-view-icon">{renderIcon(activeView.icon) || '▸'}</span>
+        <span className="sidebar-view-title">{activeView.title}</span>
+        <button
+          className="sidebar-view-close"
+          title="关闭"
+          onClick={() => api.sidebarAction(activeView.pluginId, activeView.viewId, 'deactivateView')}
+        >
+          ×
+        </button>
+      </header>
+      <div className="sidebar-view-content">
+        {loadingKey === key && !html ? (
+          <div className="sidebar-view-loading">加载中…</div>
+        ) : html ? (
+          <iframe
+            key={key}
+            srcDoc={html}
+            className="sidebar-view-iframe"
+            title={activeView.title}
+            sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+          />
+        ) : (
+          <div className="sidebar-view-loading">视图 HTML 准备中…</div>
+        )}
+      </div>
+    </aside>
+  )
 }
 
 // ===== 状态栏组件（UI 扩展点 - 阶段1） =====

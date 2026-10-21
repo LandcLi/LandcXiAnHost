@@ -10,7 +10,8 @@
   "permissions": {
     "kv": ["own"],
     "fs": ["own_data_dir"],
-    "plugin": ["landc.demo-echo"]
+    "plugin": ["landc.demo-echo"],
+    "ui": ["own"]
   },
   "dependencies": {
     "landc.demo-echo": "^0.2.0"
@@ -21,6 +22,15 @@
     "win32": "native/demo_deps_core.dll"
   },
   "capabilities": {},
+  "sidebarViews": [
+    {
+      "id": "deps-info",
+      "title": "依赖信息",
+      "icon": "$(plug)",
+      "entry": "webui/sidebar-deps.html",
+      "priority": 10
+    }
+  ],
   "exports": [
     {
       "name": "hostInfo",

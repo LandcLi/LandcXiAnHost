@@ -432,8 +432,10 @@ impl PluginManager {
 
         // 静态声明的 UI 元素自动注册：
         // - manifest.panels：底部 dock 面板（VSCode 终端 / 输出 风格）
-        // 后续阶段：sidebar / toolbar 等也在此自动注册
-        if !manifest.panels.is_empty() {
+        // - manifest.sidebar_views：左侧活动栏视图入口（VSCode Explorer 风格）
+        // 后续阶段：toolbar 等也在此自动注册
+        let need_register = !manifest.panels.is_empty() || !manifest.sidebar_views.is_empty();
+        if need_register {
             let registry = self.host_api.ui_registry();
             let mut reg = registry.lock().unwrap();
             for p in &manifest.panels {
@@ -453,6 +455,22 @@ impl PluginManager {
                     active: false,
                 });
                 eprintln!("[manager] 插件 {} 已注册面板 {}", id, p.id);
+            }
+            for v in &manifest.sidebar_views {
+                use crate::ui_extension::SidebarView;
+                reg.sidebar_upsert(SidebarView {
+                    plugin_id: id.to_string(),
+                    view_id: v.id.clone(),
+                    title: v.title.clone(),
+                    icon: v.icon.clone(),
+                    entry: v.entry.clone(),
+                    badge: None,
+                    // 侧边栏视图默认可见（活动栏图标显示），但未激活
+                    visible: true,
+                    active: false,
+                    priority: v.priority,
+                });
+                eprintln!("[manager] 插件 {} 已注册侧边栏视图 {}", id, v.id);
             }
         }
 
@@ -652,6 +670,23 @@ impl PluginManager {
             .ok_or_else(|| "panel entry 无父目录".to_string())?;
         let inlined = inline_assets(&html, base_dir, plugin_id);
         eprintln!("[panel] 生成面板 HTML: {plugin_id}/{panel_id} 大小 {} 字节", inlined.len());
+        Ok(inlined)
+    }
+
+    /// 生成侧边栏视图的 HTML：与面板/嵌入同机制，复用 inline_assets。
+    pub fn get_plugin_sidebar_view_html(&self, plugin_id: &str, view_id: &str) -> Result<String, String> {
+        let manifest = self.get_manifest(plugin_id).map_err(|e| e.message)?;
+        let view = manifest.sidebar_views.iter().find(|v| v.id == view_id)
+            .ok_or_else(|| format!("插件 {plugin_id} 未声明侧边栏视图 {view_id}"))?;
+        let plugin_dir = self.installed_dir_of(plugin_id)
+            .ok_or_else(|| format!("插件未安装: {plugin_id}"))?;
+        let entry_path = plugin_dir.join(&view.entry);
+        let html = fs::read_to_string(&entry_path)
+            .map_err(|e| format!("读取 sidebar entry {} 失败: {e}", entry_path.display()))?;
+        let base_dir = entry_path.parent()
+            .ok_or_else(|| "sidebar entry 无父目录".to_string())?;
+        let inlined = inline_assets(&html, base_dir, plugin_id);
+        eprintln!("[sidebar] 生成视图 HTML: {plugin_id}/{view_id} 大小 {} 字节", inlined.len());
         Ok(inlined)
     }
 
