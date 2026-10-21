@@ -196,6 +196,9 @@ fn monitor_loop() {
                     }).to_string();
                     let _ = host_call_data("db.exec", &upd_params);
                     eprintln!("[clipboard-history] iter={iter} INSERT 被 UNIQUE 挡住，改走 UPDATE 上浮");
+                } else {
+                    // 新增条目成功，更新宿主状态栏项文本
+                    update_status_bar_count();
                 }
             }
             Err(e) => {
@@ -244,6 +247,54 @@ fn classify(text: &str) -> &'static str {
         return "code";
     }
     "text"
+}
+
+// ---------- UI 扩展点：状态栏 ----------
+
+/// 在宿主状态栏左侧注册一个常驻项「剪贴板: N 条」
+/// 点击时宿主路由调 plugin_invoke("statusBarClick", {})
+const SB_ITEM_ID: &str = "item-count";
+
+fn register_status_bar() {
+    let count = fetch_history_count();
+    let text = format!("$(clipboard) 剪贴板: {} 条", count);
+    let params = serde_json::json!({
+        "id": SB_ITEM_ID,
+        "alignment": "left",
+        "priority": 10,
+        "text": text,
+        "tooltip": "点击查看剪贴板历史（landc.clipboard-history）",
+        "command": "statusBarClick",
+        "color": "default",
+        "visible": true
+    }).to_string();
+    match host_call("ui.statusBar.create", &params) {
+        Ok(_) => eprintln!("[clipboard-history] 状态栏项已注册：{SB_ITEM_ID}"),
+        Err(e) => eprintln!("[clipboard-history] 注册状态栏失败: {e}"),
+    }
+}
+
+/// 后台监听到新条目时调，更新状态栏文本
+fn update_status_bar_count() {
+    let count = fetch_history_count();
+    let text = format!("$(clipboard) 剪贴板: {} 条", count);
+    let params = serde_json::json!({
+        "id": SB_ITEM_ID,
+        "text": text
+    }).to_string();
+    let _ = host_call("ui.statusBar.update", &params);
+}
+
+/// 查 history 表行数
+fn fetch_history_count() -> i64 {
+    let req = serde_json::json!({ "sql": "SELECT COUNT(*) as n FROM history", "args": [] }).to_string();
+    match host_call_data("db.query", &req) {
+        Ok(d) => d.get("rows").and_then(|r| r.get(0))
+            .and_then(|row| row.get("n"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0),
+        Err(_) => 0,
+    }
 }
 
 // ---------- 自动建表 ----------
@@ -512,6 +563,17 @@ fn route(method: &str, params: &str) -> String {
             }
         }
 
+        // 状态栏项点击响应：宿主路由调本方法，返回当前 count
+        // 后续阶段2接入底部面板后，这里改为「切到面板并聚焦」
+        "statusBarClick" => {
+            let count = fetch_history_count();
+            envelope_ok(serde_json::json!({
+                "clicked": true,
+                "count": count,
+                "message": format!("当前剪贴板历史 {count} 条")
+            }))
+        }
+
         _ => envelope_err("METHOD_NOT_FOUND", &format!("未知方法: {method}")),
     }
 }
@@ -571,6 +633,10 @@ pub extern "C" fn plugin_init_v3(
         eprintln!("[clipboard-history] 启动后台监听线程（500ms 轮询）");
         spawn_monitor();
     }
+
+    // 注册宿主 UI 扩展点：状态栏项「剪贴板: N 条」
+    register_status_bar();
+
     0
 }
 

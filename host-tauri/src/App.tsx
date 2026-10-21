@@ -8,7 +8,9 @@ import {
   type Permissions,
   type ExportMethod,
   type DependencyInfo,
-  type DependentInfo
+  type DependentInfo,
+  type UiState,
+  type StatusBarItem
 } from './api'
 import './styles.css'
 
@@ -70,6 +72,7 @@ export default function App() {
   const [embedLoading, setEmbedLoading] = useState(false)
   const [detail, setDetail] = useState<PluginDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
+  const [uiState, setUiState] = useState<UiState | null>(null)
   const [message, setMessage] = useState<{ text: string; kind: 'info' | 'error' | 'success' } | null>(null)
   const [view, setView] = useState<View>({ mode: 'list' })
 
@@ -79,6 +82,30 @@ export default function App() {
   }, [])
 
   useEffect(() => { refresh() }, [refresh])
+
+  // UI 扩展点 polling：1.5s 拉一次，状态栏项动态更新
+  useEffect(() => {
+    let active = true
+    const poll = async () => {
+      try {
+        const s = await api.getUiState()
+        if (active) setUiState(s)
+      } catch (e) {
+        // 静默忽略（命令未注册时不报错）
+      }
+    }
+    poll()
+    const id = window.setInterval(poll, 1500)
+    return () => { active = false; window.clearInterval(id) }
+  }, [])
+
+  const handleStatusBarClick = useCallback(async (item: StatusBarItem) => {
+    try {
+      await api.statusItemClick(item.pluginId, item.itemId)
+    } catch (e) {
+      setMessage({ text: `状态栏项调用失败: ${e}`, kind: 'error' })
+    }
+  }, [])
 
   // 嵌入模式 message 桥接：iframe 内的 window.host 通过 postMessage 发请求
   useEffect(() => {
@@ -224,146 +251,224 @@ export default function App() {
         <div className="sidebar-footer">插件化工具箱宿主</div>
       </aside>
 
-      <main className="main">
-        {view.mode === 'list' && (
-          <>
-            <div className="topbar">
-              <h2>插件管理</h2>
-              <div className="topbar-actions">
-                <button className="btn btn-primary" onClick={handleInstall} disabled={loading}>
-                  {loading ? '安装中…' : '+ 从 zip 安装'}
-                </button>
-                <button className="btn" onClick={refresh}>刷新</button>
-              </div>
-            </div>
-
-            <div className="content">
-              {message && (
-                <div className={`alert alert-${message.kind}`}>{message.text}</div>
-              )}
-
-              {plugins.length === 0 ? (
-                <div className="empty-state">
-                  <div className="empty-state-icon">
-                    <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2">
-                      <rect x="3" y="3" width="7" height="7" rx="1.5" />
-                      <rect x="14" y="3" width="7" height="7" rx="1.5" />
-                      <rect x="3" y="14" width="7" height="7" rx="1.5" />
-                      <rect x="14" y="14" width="7" height="7" rx="1.5" />
-                    </svg>
-                  </div>
-                  <p>还没有安装插件</p>
-                  <p className="hint">点击右上角「从 zip 安装」按钮选择插件包</p>
+      <div className="main-wrap">
+        <main className="main">
+          {view.mode === 'list' && (
+            <>
+              <div className="topbar">
+                <h2>插件管理</h2>
+                <div className="topbar-actions">
+                  <button className="btn btn-primary" onClick={handleInstall} disabled={loading}>
+                    {loading ? '安装中…' : '+ 从 zip 安装'}
+                  </button>
+                  <button className="btn" onClick={refresh}>刷新</button>
                 </div>
-              ) : (
-                <div className="plugin-grid">
-                  {plugins.map((p) => (
-                    <div key={p.manifest.id} className="plugin-card">
-                      <div className="plugin-card-header">
-                        <h3>{p.manifest.name}</h3>
-                        <span className="plugin-version">v{p.manifest.version}</span>
-                        {p.loaded && <span className="badge badge-loaded">已加载</span>}
-                        {p.running && <span className="badge badge-running">运行中</span>}
-                      </div>
-                      <p className="plugin-desc">{p.manifest.description || '（无描述）'}</p>
-                      <div className="plugin-meta">
-                        <span>{p.manifest.id}</span>
-                      </div>
-                      <div className="plugin-card-actions">
-                        <button className="btn btn-primary" onClick={() => handleEmbed(p.manifest.id, p.manifest.name)} disabled={embedLoading}>
-                          {embedLoading ? '加载中…' : '嵌入打开'}
-                        </button>
-                        <button className="btn" onClick={() => handleOpenWindow(p.manifest.id)}>
-                          独立窗口
-                        </button>
-                        <button className="btn" onClick={() => handleShowDetail(p.manifest.id)}>
-                          详情
-                        </button>
-                        <button className="btn btn-danger" onClick={() => handleUninstall(p.manifest.id)}>
-                          卸载
-                        </button>
-                      </div>
+              </div>
+
+              <div className="content">
+                {message && (
+                  <div className={`alert alert-${message.kind}`}>{message.text}</div>
+                )}
+
+                {plugins.length === 0 ? (
+                  <div className="empty-state">
+                    <div className="empty-state-icon">
+                      <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.2">
+                        <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                        <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                        <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                        <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                      </svg>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </>
-        )}
-
-        {view.mode === 'embed' && (
-          <>
-            <div className="topbar">
-              <div className="topbar-title-row">
-                <button className="btn topbar-back" onClick={() => setView({ mode: 'list' })}>
-                  ← 返回
-                </button>
-                <h2>{view.pluginName}</h2>
-                <span className="plugin-version-inline">{view.pluginId}</span>
-              </div>
-            </div>
-            <div className="content embed-content">
-              <iframe
-                key={view.pluginId}
-                srcDoc={view.html}
-                className="embed-iframe"
-                title={view.pluginName}
-                sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
-              />
-            </div>
-          </>
-        )}
-
-        {view.mode === 'detail' && (
-          <>
-            <div className="topbar">
-              <div className="topbar-title-row">
-                <button className="btn topbar-back" onClick={() => { setView({ mode: 'list' }); setDetail(null) }}>
-                  ← 返回
-                </button>
-                <h2>
-                  {detail ? detail.manifest.name : '加载中…'}
-                </h2>
-                {detail && (
-                  <span className="plugin-version-inline">v{detail.manifest.version}</span>
+                    <p>还没有安装插件</p>
+                    <p className="hint">点击右上角「从 zip 安装」按钮选择插件包</p>
+                  </div>
+                ) : (
+                  <div className="plugin-grid">
+                    {plugins.map((p) => (
+                      <div key={p.manifest.id} className="plugin-card">
+                        <div className="plugin-card-header">
+                          <h3>{p.manifest.name}</h3>
+                          <span className="plugin-version">v{p.manifest.version}</span>
+                          {p.loaded && <span className="badge badge-loaded">已加载</span>}
+                          {p.running && <span className="badge badge-running">运行中</span>}
+                        </div>
+                        <p className="plugin-desc">{p.manifest.description || '（无描述）'}</p>
+                        <div className="plugin-meta">
+                          <span>{p.manifest.id}</span>
+                        </div>
+                        <div className="plugin-card-actions">
+                          <button className="btn btn-primary" onClick={() => handleEmbed(p.manifest.id, p.manifest.name)} disabled={embedLoading}>
+                            {embedLoading ? '加载中…' : '嵌入打开'}
+                          </button>
+                          <button className="btn" onClick={() => handleOpenWindow(p.manifest.id)}>
+                            独立窗口
+                          </button>
+                          <button className="btn" onClick={() => handleShowDetail(p.manifest.id)}>
+                            详情
+                          </button>
+                          <button className="btn btn-danger" onClick={() => handleUninstall(p.manifest.id)}>
+                            卸载
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
-              {detail && (
-                <div className="topbar-actions">
-                  <button className="btn btn-primary" onClick={() => handleEmbed(detail.manifest.id, detail.manifest.name)} disabled={embedLoading}>
-                    {embedLoading ? '加载中…' : '嵌入打开'}
+            </>
+          )}
+
+          {view.mode === 'embed' && (
+            <>
+              <div className="topbar">
+                <div className="topbar-title-row">
+                  <button className="btn topbar-back" onClick={() => setView({ mode: 'list' })}>
+                    ← 返回
                   </button>
-                  <button className="btn" onClick={() => handleOpenWindow(detail.manifest.id)}>
-                    独立窗口
-                  </button>
-                  <button className="btn btn-danger" onClick={() => handleUninstall(detail.manifest.id)}>
-                    卸载
-                  </button>
+                  <h2>{view.pluginName}</h2>
+                  <span className="plugin-version-inline">{view.pluginId}</span>
                 </div>
-              )}
-            </div>
-            <div className="content detail-content">
-              {message && (
-                <div className={`alert alert-${message.kind}`}>{message.text}</div>
-              )}
-
-              {detailLoading && (
-                <div className="detail-loading">加载详情中…</div>
-              )}
-
-              {!detailLoading && detail && (
-                <PluginDetailView
-                  detail={detail}
-                  onEmbed={() => handleEmbed(detail.manifest.id, detail.manifest.name)}
-                  onOpenWindow={() => handleOpenWindow(detail.manifest.id)}
+              </div>
+              <div className="content embed-content">
+                <iframe
+                  key={view.pluginId}
+                  srcDoc={view.html}
+                  className="embed-iframe"
+                  title={view.pluginName}
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
                 />
-              )}
-            </div>
-          </>
-        )}
-      </main>
+              </div>
+            </>
+          )}
+
+          {view.mode === 'detail' && (
+            <>
+              <div className="topbar">
+                <div className="topbar-title-row">
+                  <button className="btn topbar-back" onClick={() => { setView({ mode: 'list' }); setDetail(null) }}>
+                    ← 返回
+                  </button>
+                  <h2>
+                    {detail ? detail.manifest.name : '加载中…'}
+                  </h2>
+                  {detail && (
+                    <span className="plugin-version-inline">v{detail.manifest.version}</span>
+                  )}
+                </div>
+                {detail && (
+                  <div className="topbar-actions">
+                    <button className="btn btn-primary" onClick={() => handleEmbed(detail.manifest.id, detail.manifest.name)} disabled={embedLoading}>
+                      {embedLoading ? '加载中…' : '嵌入打开'}
+                    </button>
+                    <button className="btn" onClick={() => handleOpenWindow(detail.manifest.id)}>
+                      独立窗口
+                    </button>
+                    <button className="btn btn-danger" onClick={() => handleUninstall(detail.manifest.id)}>
+                      卸载
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="content detail-content">
+                {message && (
+                  <div className={`alert alert-${message.kind}`}>{message.text}</div>
+                )}
+
+                {detailLoading && (
+                  <div className="detail-loading">加载详情中…</div>
+                )}
+
+                {!detailLoading && detail && (
+                  <PluginDetailView
+                    detail={detail}
+                    onEmbed={() => handleEmbed(detail.manifest.id, detail.manifest.name)}
+                    onOpenWindow={() => handleOpenWindow(detail.manifest.id)}
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </main>
+
+        <StatusBar uiState={uiState} onItemClick={handleStatusBarClick} />
+      </div>
     </div>
   )
+}
+
+// ===== 状态栏组件（UI 扩展点 - 阶段1） =====
+// VSCode 风格底部状态栏：左/右两区，插件通过 host_call("ui.statusBar.create") 注册
+function StatusBar({
+  uiState,
+  onItemClick
+}: {
+  uiState: UiState | null
+  onItemClick: (item: StatusBarItem) => void
+}) {
+  const left = uiState?.statusBar.left ?? []
+  const right = uiState?.statusBar.right ?? []
+  if (left.length === 0 && right.length === 0) return null
+
+  return (
+    <footer className="status-bar">
+      <div className="status-bar-left">
+        {left.map((item) => (
+          <span
+            key={`${item.pluginId}/${item.itemId}`}
+            className={`status-bar-item color-${item.color || 'default'}`}
+            title={item.tooltip || ''}
+            onClick={() => onItemClick(item)}
+            role="button"
+          >
+            {renderStatusBarText(item.text)}
+          </span>
+        ))}
+      </div>
+      <div className="status-bar-right">
+        {right.map((item) => (
+          <span
+            key={`${item.pluginId}/${item.itemId}`}
+            className={`status-bar-item color-${item.color || 'default'}`}
+            title={item.tooltip || ''}
+            onClick={() => onItemClick(item)}
+            role="button"
+          >
+            {renderStatusBarText(item.text)}
+          </span>
+        ))}
+      </div>
+    </footer>
+  )
+}
+
+/// 状态栏文本支持简单图标语法 "$(icon-name)" 前缀
+/// 阶段1 用 emoji/unicode 字符；阶段3 接入正式图标库
+function renderStatusBarText(text: string): React.ReactNode {
+  // 支持 "$(clipboard) 文本" 形式 → 图标 + 文本
+  const m = text.match(/^\$\(([a-z-]+)\)\s*(.*)$/)
+  if (m) {
+    const icon = ICON_MAP[m[1]] || '•'
+    return (
+      <>
+        <span className="sb-icon">{icon}</span>
+        <span className="sb-text">{m[2]}</span>
+      </>
+    )
+  }
+  return text
+}
+
+const ICON_MAP: Record<string, string> = {
+  'clipboard': '📋',
+  'check': '✓',
+  'info': 'ℹ',
+  'warning': '⚠',
+  'error': '✗',
+  'git-branch': '⌥',
+  'terminal': '>',
+  'files': '☰',
+  'plug': '⚡',
 }
 
 // ===== 详情页子组件 =====

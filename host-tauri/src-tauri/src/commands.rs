@@ -57,6 +57,50 @@ pub fn host_shell_get_plugin_detail(
     state.lock().unwrap().get_detail(&id).map_err(|e| e.message)
 }
 
+// ---------- UI 扩展点 ----------
+
+#[tauri::command]
+pub fn host_shell_get_ui_state(state: State<'_, Mutex<PluginManager>>) -> crate::ui_extension::UiState {
+    state.lock().unwrap().get_ui_state()
+}
+
+/// 用户点击状态栏项：路由到 plugin_invoke(plugin_id, command, {})
+/// command 字段是插件 create 时声明的 method 名
+#[tauri::command]
+pub fn host_shell_status_bar_click(
+    plugin_id: String,
+    item_id: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> crate::loader::InvokeEnvelope {
+    let mgr = state.lock().unwrap();
+    // 先查该插件注册的状态栏项，拿到 command 方法名
+    let registry = mgr.get_ui_state();
+    let item = registry.status_bar.left.iter().chain(registry.status_bar.right.iter())
+        .find(|i| i.plugin_id == plugin_id && i.item_id == item_id);
+    let Some(item) = item else {
+        return crate::loader::InvokeEnvelope {
+            ok: false,
+            data: None,
+            error: Some(crate::loader::InvokeError {
+                code: "ITEM_NOT_FOUND".into(),
+                message: format!("状态栏项不存在: {plugin_id}/{item_id}"),
+            }),
+        };
+    };
+    let command = item.command.clone();
+    if command.is_empty() {
+        return crate::loader::InvokeEnvelope {
+            ok: false, data: None,
+            error: Some(crate::loader::InvokeError {
+                code: "NO_COMMAND".into(),
+                message: "状态栏项未声明 command".into(),
+            }),
+        };
+    }
+    // 在同一 manager 锁内调 invoke（invoke 内部的 loaders / host_api 锁互不冲突）
+    mgr.invoke(&plugin_id, &command, serde_json::json!({ "source": "statusBar", "itemId": item_id }))
+}
+
 #[derive(Debug, Serialize)]
 pub struct InstallResult {
     pub installed: bool,

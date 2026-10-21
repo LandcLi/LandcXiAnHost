@@ -100,6 +100,14 @@ body {
 }
 
 /* ===== 主内容区 ===== */
+.main-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-width: 0;
+}
+
 .main {
   flex: 1;
   display: flex;
@@ -561,4 +569,77 @@ body {
   color: var(--text-tertiary);
   padding: 6px 0;
   font-style: italic;
+}
+
+/* ===== 状态栏（UI 扩展点 - 阶段1） ===== */
+/* VSCode 风格底部状态栏：左/右两区，深色背景 + 浅色文字 */
+.status-bar {
+  flex-shrink: 0;
+  height: 26px;
+  background: var(--bg-sidebar);
+  color: var(--text-on-dark);
+  display: flex;
+  justify-content: space-between;
+  align-items: stretch;
+  font-size: 12px;
+  user-select: none;
+  border-top: 1px solid var(--border-dark);
+}
+.status-bar-left,
+.status-bar-right {
+  display: flex;
+  align-items: stretch;
+  padding: 0 4px;
+}
+.status-bar-right {
+  margin-left: auto;
+}
+.status-bar-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  cursor: pointer;
+  transition: background 0.12s;
+  white-space: nowrap;
+  line-height: 26px;
+}
+.status-bar-item:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+.status-bar-item:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+.status-bar-item .sb-icon {
+  font-size: 11px;
+  opacity: 0.85;
+}
+.status-bar-item .sb-text {
+  font-size: 12px;
+}
+
+/* 颜色风格（VSCode 风格状态栏背景色变化） */
+.status-bar-item.color-default {
+  color: var(--text-on-dark);
+}
+.status-bar-item.color-info {
+  background: rgba(79, 107, 255, 0.85);
+  color: #fff;
+}
+.status-bar-item.color-info:hover {
+  background: rgba(79, 107, 255, 1);
+}
+.status-bar-item.color-warning {
+  background: rgba(245, 158, 11, 0.85);
+  color: #fff;
+}
+.status-bar-item.color-warning:hover {
+  background: rgba(245, 158, 11, 1);
+}
+.status-bar-item.color-error {
+  background: rgba(220, 38, 38, 0.85);
+  color: #fff;
+}
+.status-bar-item.color-error:hover {
+  background: rgba(220, 38, 38, 1);
 }

@@ -12,6 +12,7 @@
 //   4. 缓冲区模式同 plugin_invoke：out 不够返回所需字节数，宿主不扩容（由插件自己重试或报错）。
 
 use crate::manifest::Permissions;
+use crate::ui_extension::{StatusBarItem, UiRegistry};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -130,6 +131,9 @@ pub struct HostApi {
     /// 跨插件调用路由表：plugin_id → PluginHandler（含 fn_invoke 函数指针 + 独立 buffer）
     /// PluginManager 加载插件时 register_plugin_handler 注册，卸载时 unregister_plugin_handler 注销
     plugin_handlers: Mutex<HashMap<String, Arc<PluginHandler>>>,
+    /// UI 扩展点注册表：插件通过 host_call("ui.<component>.<action>") 注册的常驻 UI 元素
+    /// 前端通过 host_shell_get_ui_state polling 拉取 snapshot
+    ui_registry: Arc<Mutex<UiRegistry>>,
 }
 
 impl HostApi {
@@ -146,7 +150,13 @@ impl HostApi {
             kv_cache: Mutex::new(HashMap::new()),
             audit_log_path: audit_log,
             plugin_handlers: Mutex::new(HashMap::new()),
+            ui_registry: Arc::new(Mutex::new(UiRegistry::new())),
         }
+    }
+
+    /// 暴露 ui_registry 给 PluginManager 用于 deactivate 清理 + 前端 polling
+    pub fn ui_registry(&self) -> Arc<Mutex<UiRegistry>> {
+        self.ui_registry.clone()
     }
 
     /// 注册跨插件调用句柄（PluginManager.ensure_loaded 成功后调）
@@ -186,6 +196,7 @@ impl HostApi {
             "notify" => self.notify_op(params_val),
             "kv" => self.kv_op(plugin_id, op, params_val),
             "plugin" => self.plugin_op(plugin_id, op, params_val, perms),
+            "ui" => self.ui_op(plugin_id, op, params_val),
             _ => Err(HostError::new("UNKNOWN_NS", format!("未知命名空间: {ns}"))),
         }
     }
@@ -536,6 +547,69 @@ impl HostApi {
                 Ok(result)
             }
             _ => Err(HostError::new("UNKNOWN_OP", format!("未知 plugin 操作: {op}"))),
+        }
+    }
+
+    // ---------- UI 扩展点（状态栏 / 面板 / 侧边栏 / 工具栏）----------
+    /// host_call("ui.statusBar.create", {id, alignment, priority, text, tooltip, command, color, visible})
+    /// host_call("ui.statusBar.update", {id, text?, tooltip?, color?, visible?, priority?, alignment?})
+    /// host_call("ui.statusBar.remove", {id})
+    ///
+    /// op 形如 "statusBar.create" / "statusBar.update" / "statusBar.remove"
+    /// 分割 op 第二层 → component + action
+    fn ui_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
+        // 解析二级 op：op = "statusBar.create" → (component="statusBar", action="create")
+        let (component, action) = match op.split_once('.') {
+            Some((c, a)) => (c, a),
+            None => return Err(HostError::new("BAD_OP", format!("ui op 缺二级分割: {op}"))),
+        };
+
+        match component {
+            "statusBar" => self.ui_status_bar_op(plugin_id, action, params),
+            _ => Err(HostError::new("UNKNOWN_UI_COMPONENT", format!("未知 UI 组件: {component}"))),
+        }
+    }
+
+    fn ui_status_bar_op(&self, plugin_id: &str, action: &str, params: Value) -> Result<Value, HostError> {
+        let item_id = params.get("id").and_then(|v| v.as_str())
+            .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 id（状态栏项 id，同 plugin 内唯一）"))?
+            .to_string();
+        let mut reg = self.ui_registry.lock().unwrap();
+
+        match action {
+            "create" => {
+                let item = StatusBarItem {
+                    plugin_id: plugin_id.to_string(),
+                    item_id: item_id.clone(),
+                    alignment: params.get("alignment").and_then(|v| v.as_str()).unwrap_or("left").to_string(),
+                    priority: params.get("priority").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    text: params.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    tooltip: params.get("tooltip").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    command: params.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    color: params.get("color").and_then(|v| v.as_str()).unwrap_or("default").to_string(),
+                    visible: params.get("visible").and_then(|v| v.as_bool()).unwrap_or(true),
+                };
+                reg.status_bar_upsert(item);
+                Ok(serde_json::json!({ "created": true, "id": item_id }))
+            }
+            "update" => {
+                let updated = reg.status_bar_patch(
+                    plugin_id,
+                    &item_id,
+                    params.get("text").and_then(|v| v.as_str()).map(String::from),
+                    params.get("tooltip").and_then(|v| v.as_str()).map(String::from),
+                    params.get("color").and_then(|v| v.as_str()).map(String::from),
+                    params.get("visible").and_then(|v| v.as_bool()),
+                    params.get("priority").and_then(|v| v.as_i64()).map(|n| n as i32),
+                    params.get("alignment").and_then(|v| v.as_str()).map(String::from),
+                );
+                Ok(serde_json::json!({ "updated": updated, "id": item_id }))
+            }
+            "remove" => {
+                let removed = reg.status_bar_remove(plugin_id, &item_id);
+                Ok(serde_json::json!({ "removed": removed, "id": item_id }))
+            }
+            _ => Err(HostError::new("UNKNOWN_OP", format!("未知 ui.statusBar 操作: {action}"))),
         }
     }
 }

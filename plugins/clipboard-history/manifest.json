@@ -11,7 +11,8 @@
     "db": ["own"],
     "clipboard": ["read", "write"],
     "kv": ["own"],
-    "notify": ["show"]
+    "notify": ["show"],
+    "ui": ["own"]
   },
   "platforms": ["win32"],
   "entry": "webui/index.html",

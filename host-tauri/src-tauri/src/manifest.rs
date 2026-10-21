@@ -35,11 +35,17 @@ pub struct Permissions {
     /// host_call("plugin.call", {id:"landc.crypto", ...}) 时校验
     #[serde(default)]
     pub plugin: Vec<String>,
+    /// UI 扩展点权限：插件可在宿主 UI 上注册元素（状态栏/面板/侧边栏/工具栏）
+    /// - ["own"]  本插件命名空间内（推荐，最常用）
+    /// - ["*"]    任意位置（一般不需要）
+    /// - 显式列表 ["statusBar","panel"] 限定可注册的 UI 组件类型
+    #[serde(default)]
+    pub ui: Vec<String>,
 }
 
 impl Permissions {
     /// 检查命名空间下的某操作是否被授权
-    /// ns: "db"/"fs"/"http"/"clipboard"/"notify"/"kv"/"plugin"
+    /// ns: "db"/"fs"/"http"/"clipboard"/"notify"/"kv"/"plugin"/"ui"
     /// op: 操作名（如 "query"）或资源标识（如域名、路径、目标插件 id）
     pub fn allows(&self, ns: &str, op: &str) -> bool {
         let list = match ns {
@@ -50,6 +56,7 @@ impl Permissions {
             "notify" => &self.notify,
             "kv" => &self.kv,
             "plugin" => &self.plugin,
+            "ui" => &self.ui,
             _ => return false,
         };
         if list.is_empty() {
@@ -63,10 +70,10 @@ impl Permissions {
         if list.iter().any(|p| p == "*") {
             return true;
         }
-        // plugin 命名空间特殊：plugin 列表存的是目标插件 ID（如 "landc.crypto"），
-        // op 是动作名（如 "call"）或目标 id——只要 plugin 列表非空，op 这一层就放行，
-        // 具体 target_id 校验在 host_api::plugin_op 里做
-        if ns == "plugin" {
+        // plugin / ui 命名空间特殊：列表存的是目标 id（plugin）或组件类型（ui），
+        // 但允许任意子操作——只要列表非空，op 这一层就放行，
+        // 具体 target_id / 组件类型校验在 _op 里做（plugin_op / ui_op）
+        if ns == "plugin" || ns == "ui" {
             return true;
         }
         // 显式匹配（含 glob 风格 *.github.com）
@@ -76,7 +83,7 @@ impl Permissions {
     pub fn is_empty(&self) -> bool {
         self.db.is_empty() && self.fs.is_empty() && self.http.is_empty()
             && self.clipboard.is_empty() && self.notify.is_empty() && self.kv.is_empty()
-            && self.plugin.is_empty()
+            && self.plugin.is_empty() && self.ui.is_empty()
     }
 }
 

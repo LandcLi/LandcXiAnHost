@@ -300,6 +300,11 @@ impl PluginManager {
         })
     }
 
+    /// 给前端 polling 的 UI 扩展点快照（状态栏左右项等）
+    pub fn get_ui_state(&self) -> crate::ui_extension::UiState {
+        self.host_api.ui_registry().lock().unwrap().snapshot()
+    }
+
     // ---------- 安装 / 卸载 ----------
 
     pub fn peek_manifest_from_zip(&self, zip_path: &str) -> Result<PluginManifest, ManifestError> {
@@ -438,6 +443,8 @@ impl PluginManager {
     fn deactivate_force(&self, id: &str) {
         // 先注销跨插件路由（防止 plugin.call 还能命中已 dispose 的 dll）
         self.host_api.unregister_plugin_handler(id);
+        // 清理插件在宿主 UI 上注册的所有元素（状态栏项等）
+        self.host_api.ui_registry().lock().unwrap().clear_plugin(id);
         if let Some(mut loader) = self.loaders.lock().unwrap().remove(id) {
             loader.dispose();
         }

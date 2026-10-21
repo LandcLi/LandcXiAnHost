@@ -9,6 +9,7 @@ mod loader;
 mod manager;
 mod manifest;
 mod protocol;
+mod ui_extension;
 
 use std::sync::Mutex;
 use tauri::Manager;
@@ -36,6 +37,8 @@ fn main() {
             commands::host_get_host_info,
             commands::host_shell_get_plugins,
             commands::host_shell_get_plugin_detail,
+            commands::host_shell_get_ui_state,
+            commands::host_shell_status_bar_click,
             commands::host_shell_install_plugin_zip,
             commands::host_shell_open_plugin,
             commands::host_shell_get_plugin_embed_html,

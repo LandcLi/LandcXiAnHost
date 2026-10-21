@@ -82,6 +82,28 @@ export interface PluginDetail {
   hostVersion: string
 }
 
+// ===== UI 扩展点（v3.1） =====
+export interface StatusBarItem {
+  pluginId: string
+  itemId: string
+  alignment: 'left' | 'right'
+  priority: number
+  text: string
+  tooltip: string
+  command: string
+  color: 'default' | 'info' | 'warning' | 'error' | string
+  visible: boolean
+}
+
+export interface StatusBarSnapshot {
+  left: StatusBarItem[]
+  right: StatusBarItem[]
+}
+
+export interface UiState {
+  statusBar: StatusBarSnapshot
+}
+
 export interface HostInfo {
   version: string
   platform: string
@@ -100,6 +122,9 @@ export const api = {
   getPlugins: (): Promise<PluginSummary[]> => invoke('host_shell_get_plugins'),
   getPluginDetail: (id: string): Promise<PluginDetail> =>
     invoke('host_shell_get_plugin_detail', { id }),
+  getUiState: (): Promise<UiState> => invoke('host_shell_get_ui_state'),
+  statusItemClick: (pluginId: string, itemId: string): Promise<unknown> =>
+    invoke('host_shell_status_bar_click', { pluginId, itemId }),
   installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
   uninstallPlugin: (id: string): Promise<boolean> => invoke('host_shell_uninstall_plugin', { id })
