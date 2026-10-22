@@ -20,6 +20,7 @@
     "win32": "native/clipboard_history.dll"
   },
   "capabilities": {},
+  "autoLoad": true,
   "panels": [
     {
       "id": "history",

@@ -58,6 +58,21 @@ pub fn host_shell_get_plugin_detail(
     state.lock().unwrap().get_detail(&id).map_err(|e| e.message)
 }
 
+/// 详情页切换「启动时自动加载」开关：
+///   auto_load: Option<bool>——true / false / null（回到 manifest 默认）
+/// 立即生效（true → 加载；false → 卸载）+ 持久化到 plugin-prefs.json
+/// 返回切换后该插件是否仍处于已加载状态
+#[tauri::command]
+pub fn host_shell_set_plugin_autoload(
+    id: String,
+    auto_load: Option<bool>,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<bool, String> {
+    let mgr = state.lock().unwrap();
+    mgr.apply_autoload_change(&id, auto_load)
+        .map_err(|e| format!("切换 autoLoad 失败: {e}"))
+}
+
 // ---------- UI 扩展点 ----------
 
 #[tauri::command]

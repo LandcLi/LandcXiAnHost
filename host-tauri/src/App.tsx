@@ -806,6 +806,28 @@ function PluginDetailView({
     ? []
     : listPermissions(perms)
 
+  // autoLoad 状态：detail.effectiveAutoLoad 是当前生效值（user_override ?? manifest.autoLoad）
+  // detail.userAutoLoad !== null 表示用户已覆盖
+  const [autoLoadOn, setAutoLoadOn] = useState<boolean>(detail.effectiveAutoLoad)
+  const [autoLoadSaving, setAutoLoadSaving] = useState(false)
+  const [autoLoadMsg, setAutoLoadMsg] = useState<string | null>(null)
+
+  // 切换 autoLoad：写 prefs + 立即生效（true→加载；false→卸载）
+  const toggleAutoLoad = useCallback(async (next: boolean) => {
+    setAutoLoadSaving(true)
+    setAutoLoadMsg(null)
+    try {
+      await api.setPluginAutoload(m.id, next)
+      setAutoLoadOn(next)
+      setAutoLoadMsg(next ? '已开启，插件立即加载' : '已关闭，插件立即卸载')
+    } catch (e) {
+      setAutoLoadMsg(`切换失败: ${e}`)
+    } finally {
+      setAutoLoadSaving(false)
+      setTimeout(() => setAutoLoadMsg(null), 3000)
+    }
+  }, [m.id])
+
   return (
     <div className="detail-root">
       {/* 概述卡片 */}
@@ -845,6 +867,49 @@ function PluginDetailView({
           {(m.keywords.length > 0) && (
             <KV label="关键词" value={m.keywords.join(', ')} />
           )}
+        </div>
+      </section>
+
+      {/* 自动加载配置（启动即加载 vs 按需加载） */}
+      <section className="detail-section">
+        <div className="detail-section-title">
+          启动加载策略
+          <span className="detail-section-subtitle">
+            决定宿主启动时是否自动加载本插件
+          </span>
+        </div>
+        <div className="detail-autoload">
+          <div className="detail-autoload-row">
+            <label className="toggle-switch">
+              <input
+                type="checkbox"
+                checked={autoLoadOn}
+                disabled={autoLoadSaving}
+                onChange={(e) => toggleAutoLoad(e.target.checked)}
+              />
+              <span className="toggle-slider"></span>
+            </label>
+            <div className="detail-autoload-text">
+              <div className="detail-autoload-title">
+                {autoLoadOn ? '启动时自动加载' : '按需加载（手动触发）'}
+              </div>
+              <div className="detail-autoload-hint">
+                插件默认值：{m.autoLoad ? '自动加载' : '按需加载'}
+                {detail.userAutoLoad !== null && (
+                  <span className="detail-autoload-override">
+                    （已用户覆盖：{detail.userAutoLoad ? '开' : '关'}）
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+          {autoLoadMsg && (
+            <div className="detail-autoload-msg">{autoLoadMsg}</div>
+          )}
+          <p className="detail-autoload-note">
+            关闭后插件仍可手动打开（嵌入打开 / 独立窗口）时按需加载，
+            不影响功能，仅影响启动速度和内存占用。
+          </p>
         </div>
       </section>
 

@@ -44,6 +44,9 @@ export interface PluginManifest {
   keywords: string[]
   categories: string[]
   readme: string | null
+  // 插件作者声明的「建议启动时自动加载」默认值（保守默认 false）
+  // 用户可在详情页覆盖此值（plugin-prefs.json 优先级最高）
+  autoLoad: boolean
 }
 
 export interface PluginSummary {
@@ -80,6 +83,10 @@ export interface PluginDetail {
   dependents: DependentInfo[]
   dataSize: number
   hostVersion: string
+  /// 用户覆盖的 autoLoad 值（null 表示未覆盖，用 manifest.autoLoad）
+  userAutoLoad: boolean | null
+  /// 当前生效的 autoLoad 值（= userAutoLoad ?? manifest.autoLoad）
+  effectiveAutoLoad: boolean
 }
 
 // ===== UI 扩展点（v3.1） =====
@@ -197,5 +204,8 @@ export const api = {
     invoke('host_shell_toolbar_click', { pluginId, buttonId }),
   installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
-  uninstallPlugin: (id: string): Promise<boolean> => invoke('host_shell_uninstall_plugin', { id })
+  uninstallPlugin: (id: string): Promise<boolean> => invoke('host_shell_uninstall_plugin', { id }),
+  /// 切换「启动时自动加载」开关：null 表示清除覆盖回到 manifest 默认值
+  setPluginAutoload: (id: string, autoLoad: boolean | null): Promise<boolean> =>
+    invoke('host_shell_set_plugin_autoload', { id, autoLoad })
 }

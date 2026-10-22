@@ -161,6 +161,13 @@ pub struct PluginManifest {
     /// 插件加载时宿主自动注册到 UiRegistry；运行时也可用 host_call("ui.sidebar.*") 动态增删
     #[serde(default)]
     pub sidebar_views: Vec<ManifestSidebarView>,
+    /// 插件作者声明的「建议启动时自动加载」默认值（initial value）
+    /// - true:  建议宿主启动即加载（如状态栏项、后台监听类需要常驻的插件）
+    /// - false: 建议按需加载（用户主动打开窗口/调 invoke 时才加载）
+    /// 未声明时默认 false（保守策略，避免 VSCode 那种"装越多越卡"）
+    /// 用户可在详情页覆盖此值（写入 plugin-prefs.json，优先级高于本字段）
+    #[serde(default)]
+    pub auto_load: bool,
 }
 
 /// manifest 中静态声明的面板（VSCode 终端 / 输出 风格）
@@ -464,6 +471,10 @@ pub fn validate_manifest(raw: &serde_json::Value, host_version: &str) -> Result<
         }
     }
 
+    // 解析 autoLoad：插件作者声明的「建议启动时自动加载」默认值
+    // 不声明 → false（保守策略，避免 VSCode 那种"装越多越卡"）
+    let auto_load = obj.get("autoLoad").and_then(|v| v.as_bool()).unwrap_or(false);
+
     Ok(PluginManifest {
         id: id.to_string(),
         name: name.to_string(),
@@ -489,6 +500,7 @@ pub fn validate_manifest(raw: &serde_json::Value, host_version: &str) -> Result<
         readme,
         panels,
         sidebar_views,
+        auto_load,
     })
 }
 

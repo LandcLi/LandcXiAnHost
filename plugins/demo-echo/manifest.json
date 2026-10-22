@@ -19,6 +19,7 @@
     "win32": "native/github_core.dll"
   },
   "capabilities": {},
+  "autoLoad": false,
   "exports": [
     {
       "name": "echo",

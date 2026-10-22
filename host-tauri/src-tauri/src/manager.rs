@@ -160,15 +160,35 @@ pub struct PluginDetail {
     pub data_size: u64,
     /// 宿主版本（用于详情页展示 minHostVersion 比对）
     pub host_version: String,
+    /// 用户覆盖的「启动时自动加载」值（None 表示未覆盖，用 manifest.auto_load）
+    pub user_auto_load: Option<bool>,
+    /// 当前实际生效的「启动时自动加载」值（= user_auto_load ?? manifest.auto_load）
+    pub effective_auto_load: bool,
 }
 
 pub struct PluginManager {
     app: AppHandle,
     plugins_root: PathBuf,
     data_root: PathBuf,
+    /// 用户级插件偏好存储路径（<appDataDir>/plugin-prefs.json）
+    /// 结构：{ "<plugin_id>": { "autoLoad": bool|null }, ... }
+    /// autoLoad=null 表示未覆盖（用插件 manifest 的默认值）
+    prefs_path: PathBuf,
+    /// 内存缓存：prefs 解析后的 Map（首次访问懒加载）
+    prefs_cache: Mutex<Option<HashMap<String, PluginPrefs>>>,
     loaders: Mutex<HashMap<String, PluginLoader>>,
     /// ABI v3 资源代管器：插件访问 DB/FS/HTTP/Clipboard 的唯一入口
     host_api: Arc<HostApi>,
+}
+
+/// 用户对单个插件的偏好覆盖（每个字段 Option，None 表示未覆盖用 manifest 默认）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginPrefs {
+    /// 用户覆盖的「启动时自动加载」值
+    /// Some(true/false) → 用此值；None → 用 manifest.auto_load
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_load: Option<bool>,
 }
 
 impl PluginManager {
@@ -179,6 +199,7 @@ impl PluginManager {
             .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("landc-xian-host"));
         let plugins_root = data_dir.join("plugins");
         let data_root = data_dir.join("plugin-data");
+        let prefs_path = data_dir.join("plugin-prefs.json");
         let _ = fs::create_dir_all(&plugins_root);
         let _ = fs::create_dir_all(&data_root);
         let host_api = Arc::new(HostApi::new(data_dir.clone()));
@@ -186,6 +207,8 @@ impl PluginManager {
             app,
             plugins_root,
             data_root,
+            prefs_path,
+            prefs_cache: Mutex::new(None),
             loaders: Mutex::new(HashMap::new()),
             host_api,
         }
@@ -291,6 +314,10 @@ impl PluginManager {
         // 数据目录大小
         let data_size = dir_size(&self.data_dir_of(id));
 
+        // 用户覆盖的 autoLoad 值 + 当前生效值
+        let user_auto_load = self.get_user_autoload(id);
+        let effective_auto_load = self.get_effective_autoload(id);
+
         Ok(PluginDetail {
             manifest,
             installed_path,
@@ -301,6 +328,8 @@ impl PluginManager {
             dependents,
             data_size,
             host_version,
+            user_auto_load,
+            effective_auto_load,
         })
     }
 
@@ -312,6 +341,81 @@ impl PluginManager {
     /// 暴露 UiRegistry 给 commands.rs 用于直接操作（panel_action 等需绕过 host_call）
     pub fn host_api_ui_registry(&self) -> std::sync::Arc<std::sync::Mutex<crate::ui_extension::UiRegistry>> {
         self.host_api.ui_registry()
+    }
+
+    // ---------- 用户级插件偏好（plugin-prefs.json）----------
+
+    /// 懒加载 prefs：首次访问从磁盘读，后续走内存缓存
+    /// 缓存 Mutex<Option<Map>>，None 表示未加载，Some(map) 表示已加载
+    fn ensure_prefs_loaded(&self) {
+        let mut cache = self.prefs_cache.lock().unwrap();
+        if cache.is_some() { return; }
+        let map: HashMap<String, PluginPrefs> = match fs::read_to_string(&self.prefs_path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Err(_) => HashMap::new(),
+        };
+        *cache = Some(map);
+    }
+
+    /// 读取用户对该插件的 autoLoad 覆盖值
+    /// 返回 None 表示未覆盖（应使用 manifest.auto_load）
+    pub fn get_user_autoload(&self, id: &str) -> Option<bool> {
+        self.ensure_prefs_loaded();
+        let cache = self.prefs_cache.lock().unwrap();
+        cache.as_ref()
+            .and_then(|m| m.get(id))
+            .and_then(|p| p.auto_load)
+    }
+
+    /// 计算当前生效的 autoLoad 值：user_override ?? manifest.auto_load
+    /// 启动加载决策、详情页 effective 值展示都用此方法
+    pub fn get_effective_autoload(&self, id: &str) -> bool {
+        let manifest_auto = self.get_manifest(id).map(|m| m.auto_load).unwrap_or(false);
+        self.get_user_autoload(id).unwrap_or(manifest_auto)
+    }
+
+    /// 设置用户对该插件的 autoLoad 覆盖值并持久化
+    /// value=None 表示清除覆盖（回到 manifest 默认）
+    /// 调用方负责立即生效（true → ensure_loaded；false → deactivate_force）
+    pub fn set_user_autoload(&self, id: &str, value: Option<bool>) {
+        self.ensure_prefs_loaded();
+        let mut cache = self.prefs_cache.lock().unwrap();
+        let map = cache.get_or_insert_with(HashMap::new);
+        match map.get_mut(id) {
+            Some(p) => { p.auto_load = value; }
+            None => {
+                map.insert(id.to_string(), PluginPrefs { auto_load: value });
+            }
+        }
+        // 持久化到磁盘
+        let json = serde_json::to_string_pretty(map).unwrap_or_else(|_| "{}".to_string());
+        let _ = fs::write(&self.prefs_path, json);
+        eprintln!("[manager] 用户偏好已保存：{} autoLoad={:?}", id, value);
+    }
+
+    /// 详情页切换 autoLoad 开关时调：写 prefs + 立即生效
+    /// value=true  → ensure_loaded（加载并执行 plugin_init_v3）
+    /// value=false → deactivate_force（卸载 + 清理 UiRegistry 元素）
+    /// value=None → 计算回 manifest 默认值后按上述生效
+    /// 返回 Ok(loaded_after) 表示生效后该插件是否仍处于已加载状态
+    pub fn apply_autoload_change(&self, id: &str, value: Option<bool>) -> Result<bool, String> {
+        // 先写入 prefs
+        self.set_user_autoload(id, value);
+        // 计算生效值
+        let effective = value.unwrap_or_else(|| {
+            self.get_manifest(id).map(|m| m.auto_load).unwrap_or(false)
+        });
+        if effective {
+            // 需要 loaded：若已 loaded 直接返回 true，否则 ensure_loaded
+            if self.loaders.lock().unwrap().contains_key(id) {
+                return Ok(true);
+            }
+            self.ensure_loaded(id).map(|_| true)
+        } else {
+            // 需要 unloaded：deactivate_force 清理
+            self.deactivate_force(id);
+            Ok(false)
+        }
     }
 
     // ---------- 安装 / 卸载 ----------
@@ -482,49 +586,82 @@ impl PluginManager {
         Ok(())
     }
 
-    /// 启动时自动加载所有已安装插件：
+    /// 启动时自动加载配置为 autoLoad=true 的插件：
     ///   1. 扫描 plugins 目录，收集所有校验通过的 manifest
-    ///   2. deps::topological_sort 算出加载顺序（依赖项在前）
-    ///   3. 按序 ensure_loaded（失败只记日志不阻塞后续）
+    ///   2. 按用户偏好（plugin-prefs.json）覆盖 + manifest.auto_load 默认值
+    ///      计算每个插件的 effective_auto_load（user_override ?? manifest.auto_load ?? false）
+    ///   3. deps::topological_sort 算出加载顺序（依赖项在前）
+    ///   4. 按序 ensure_loaded（失败只记日志不阻塞后续）
+    ///   5. autoLoad=false 的插件不加载，保留在「已安装但未加载」状态
+    ///      用户从详情页打开窗口/调 invoke 时会按需 ensure_loaded
     ///
-    /// 这样 manifest 静态声明的 panels / sidebar_views 自动注册到 UiRegistry，
-    /// plugin_init_v3 注册的 statusBar / toolbar 按钮也会立即可见，
-    /// 实现类似 VSCode 启动即激活所有已安装扩展的体验。
+    /// 设计目标：避免 VSCode 那种"一打开所有扩展都激活"导致越用越卡。
+    /// 插件作者在 manifest 声明 autoLoad 控制初始行为（保守默认 false），
+    /// 用户可在详情页覆盖此值（plugin-prefs.json 优先级最高）。
     ///
-    /// 返回值：(成功数, 失败数, 失败详情列表)——失败详情是 (plugin_id, error_msg)
-    pub fn load_all_installed(&self) -> (usize, usize, Vec<(String, String)>) {
+    /// 返回值：(成功数, 失败数, 跳过数, 失败详情列表)
+    pub fn load_auto_activated(&self) -> (usize, usize, usize, Vec<(String, String)>) {
         let manifests = self.collect_all_manifests();
         if manifests.is_empty() {
             eprintln!("[manager] 启动自动加载：无已安装插件");
-            return (0, 0, Vec::new());
+            return (0, 0, 0, Vec::new());
         }
 
-        // 校验依赖完整性（缺依赖 / 版本不符 / 循环）
+        // 计算每个插件的 effective_auto_load（user_override ?? manifest.auto_load）
+        let mut autoload_set: HashMap<String, bool> = HashMap::new();
+        for (id, m) in &manifests {
+            let user_override = self.get_user_autoload(id);
+            let effective = user_override.unwrap_or(m.auto_load);
+            autoload_set.insert(id.clone(), effective);
+            eprintln!(
+                "[manager] autoLoad 决策：{} manifest={} user={:?} effective={}",
+                id, m.auto_load, user_override, effective
+            );
+        }
+
+        // 只对 effective=true 的做拓扑排序（但被依赖的插件即便 effective=false 也得加载——
+        // 因为加载 demo-deps(true) 时会递归 ensure_loaded 它依赖的 demo-echo）
+        // 这里直接对全部 manifest 做拓扑排序，按序 ensure_loaded 时再按 effective 决定
         if let Err(errs) = crate::deps::validate_dependencies(&manifests) {
             for e in &errs {
                 eprintln!("[manager] 依赖校验失败：{} ({})", e.message, e.code);
             }
-            // 不立即 return：依赖校验失败的也尝试加载，单独 failed
         }
 
         let order = match crate::deps::topological_sort(&manifests) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!("[manager] 拓扑排序失败：{} ({})", e.message, e.code);
-                // fallback：直接按字典序加载（依赖关系会在 ensure_loaded 内递归处理）
                 let mut ids: Vec<String> = manifests.keys().cloned().collect();
                 ids.sort();
                 ids
             }
         };
 
-        eprintln!("[manager] 启动自动加载顺序：{:?}", order);
+        // 过滤：只保留 effective=true 的插件进入加载列表
+        // （ensure_loaded 内部递归加载依赖项时会自动加载 effective=false 的依赖）
+        let to_load: Vec<String> = order.iter()
+            .filter(|id| *autoload_set.get(*id).unwrap_or(&false))
+            .cloned()
+            .collect();
+
+        eprintln!(
+            "[manager] 启动自动加载列表（effective=true）：{:?}",
+            to_load
+        );
 
         let mut ok_count = 0usize;
         let mut fail_count = 0usize;
+        let mut skip_count = 0usize;
         let mut failures: Vec<(String, String)> = Vec::new();
 
         for id in &order {
+            let effective = *autoload_set.get(id).unwrap_or(&false);
+            if !effective {
+                skip_count += 1;
+                eprintln!("[manager] 跳过（autoLoad=false）：{}", id);
+                continue;
+            }
             match self.ensure_loaded(id) {
                 Ok(()) => {
                     ok_count += 1;
@@ -539,10 +676,10 @@ impl PluginManager {
         }
 
         eprintln!(
-            "[manager] 启动自动加载完成：成功 {}，失败 {}",
-            ok_count, fail_count
+            "[manager] 启动自动加载完成：成功 {}，失败 {}，跳过 {}",
+            ok_count, fail_count, skip_count
         );
-        (ok_count, fail_count, failures)
+        (ok_count, fail_count, skip_count, failures)
     }
 
     fn deactivate(&self, id: &str) {
