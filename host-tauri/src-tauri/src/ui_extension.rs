@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 /// 状态栏项（VSCode 风格）
 /// 一行一字符 / 短文本，左/右两区，按 priority 排序（越大越靠近中心）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatusBarItem {
     /// 注册者插件 id（宿主填充，插件 create 时无需传）
     pub plugin_id: String,
@@ -55,6 +56,7 @@ pub struct StatusBarItem {
 ///   4. 用户点 tab → 前端调 host_shell_get_plugin_panel_html 取 srcdoc → 切 iframe
 ///   5. 用户点关闭/最小化 → 前端调 host_shell_panel_action → 路由 plugin_invoke
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Panel {
     pub plugin_id: String,
     pub panel_id: String,
@@ -96,6 +98,7 @@ pub struct Panel {
 ///      UiRegistry.sidebar_activate（激活该视图 + 取消其他）
 ///   5. 前端拉 host_shell_get_plugin_sidebar_view_html → iframe srcdoc 渲染
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SidebarView {
     pub plugin_id: String,
     pub view_id: String,
@@ -129,6 +132,7 @@ pub struct SidebarView {
 ///   2. 前端 polling UiState → 顶部工具栏渲染按钮
 ///   3. 用户点按钮 → 前端调 host_shell_toolbar_click → plugin_invoke(command)
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolbarButton {
     pub plugin_id: String,
     pub button_id: String,
@@ -466,13 +470,14 @@ impl UiRegistry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatusBarSnapshot {
     pub left: Vec<StatusBarItem>,
     pub right: Vec<StatusBarItem>,
 }
 
-/// 给前端的 Panel 快照（只暴露 visible 的，按注册顺序）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PanelSnapshot {
     pub panels: Vec<Panel>,
     /// 当前激活的 panel（plugin_id, panel_id）
@@ -483,6 +488,7 @@ pub struct PanelSnapshot {
 
 /// 给前端的 SidebarView 快照（按 priority 升序排序，visible 过滤）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SidebarSnapshot {
     pub views: Vec<SidebarView>,
     /// 当前激活的视图（plugin_id, view_id）
@@ -491,6 +497,7 @@ pub struct SidebarSnapshot {
 
 /// 给前端的工具栏按钮快照（按 alignment 分组 + priority 降序排序）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolbarSnapshot {
     pub left: Vec<ToolbarButton>,
     pub right: Vec<ToolbarButton>,
@@ -498,6 +505,7 @@ pub struct ToolbarSnapshot {
 
 /// 给前端的完整 UI 快照
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UiState {
     pub status_bar: StatusBarSnapshot,
     pub panels: PanelSnapshot,

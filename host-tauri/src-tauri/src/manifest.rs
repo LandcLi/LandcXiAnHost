@@ -17,6 +17,7 @@ pub const HOST_ABI: u32 = 3;
 /// - "own" / "own_data_dir" — 限定在自己命名空间（数据目录/plugin.db）
 /// - 显式条目（如 "https://api.github.com" / "read" / "write"）— 白名单
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct Permissions {
     #[serde(default)]
     pub db: Vec<String>,
@@ -105,6 +106,7 @@ fn match_glob(pattern: &str, value: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PluginManifest {
     pub id: String,
     pub name: String,
@@ -163,6 +165,7 @@ pub struct PluginManifest {
 
 /// manifest 中静态声明的面板（VSCode 终端 / 输出 风格）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ManifestPanel {
     /// 面板 id（同 plugin 内唯一）
     pub id: String,
@@ -190,6 +193,7 @@ fn default_true() -> bool { true }
 
 /// manifest 中静态声明的侧边栏视图（VSCode Explorer / Search 风格）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ManifestSidebarView {
     /// 视图 id（同 plugin 内唯一）
     pub id: String,
@@ -207,6 +211,7 @@ pub struct ManifestSidebarView {
 
 /// 插件对外暴露的方法描述（详情页与跨插件调用文档用）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExportMethod {
     /// 方法名（invoke 路由的 method）
     pub name: String,
@@ -226,6 +231,7 @@ fn default_abi() -> u32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct ManifestCapabilities {
     #[serde(default)]
     pub settings_page: Option<String>,

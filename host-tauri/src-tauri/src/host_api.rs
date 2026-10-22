@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 
 /// 宿主错误（与 InvokeError 风格一致）
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostError {
     pub code: String,
     pub message: String,

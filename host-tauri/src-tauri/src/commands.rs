@@ -9,6 +9,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostInfo {
     pub version: String,
     pub platform: String,
@@ -206,6 +207,7 @@ pub fn host_shell_toolbar_click(
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstallResult {
     pub installed: bool,
     pub id: Option<String>,

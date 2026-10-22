@@ -36,6 +36,7 @@ const INITIAL_BUF: usize = 64 * 1024;
 const MAX_BUF: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InvokeEnvelope {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,6 +46,7 @@ pub struct InvokeEnvelope {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InvokeError {
     pub code: String,
     pub message: String,

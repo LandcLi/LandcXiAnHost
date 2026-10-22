@@ -108,6 +108,7 @@ pub async fn create_plugin_window(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PluginSummary {
     pub manifest: PluginManifest,
     pub installed_path: String,
@@ -118,6 +119,7 @@ pub struct PluginSummary {
 
 /// 详情页用的依赖项解析结果
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DependencyInfo {
     /// 依赖的插件 id
     pub id: String,
@@ -131,6 +133,7 @@ pub struct DependencyInfo {
 
 /// 详情页用的「被依赖」关系（哪些插件依赖本插件）
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DependentInfo {
     /// 声明依赖的插件 id
     pub id: String,
@@ -142,6 +145,7 @@ pub struct DependentInfo {
 
 /// 详情页完整数据：manifest + 运行状态 + 依赖关系 + 数据目录大小
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PluginDetail {
     pub manifest: PluginManifest,
     pub installed_path: String,
