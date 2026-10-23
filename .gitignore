@@ -22,6 +22,8 @@ plugins/*/native/*.node
 *.log
 *.tmp
 *.bak
+# 用户测试时重定向的运行日志（不入库，保留本地）
+tmp.txt
 
 # ===== 操作系统 =====
 .DS_Store

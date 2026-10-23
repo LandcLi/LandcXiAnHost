@@ -35,10 +35,13 @@ pub fn create_plugin_window_inline(
         let _ = existing.set_focus();
         return Ok(());
     }
-    // about:blank + init script 写入完整内联 HTML（绕过 plugin:// 协议 origin 问题）
+    // plugin://localhost/<plugin_id>/ → protocol handler 读 manifest.entry 返回 webui/index.html
+    // 同源加载：HTML 中的 <link>/<script src> 也会通过 plugin:// 自动加载，无需内联
+    // init_script 只注入 window.host 桥转发逻辑（不再 document.write HTML）
+    let url_str = format!("plugin://localhost/{}/", prepared.plugin_id);
     let url = WebviewUrl::External(
-        tauri::Url::parse("about:blank")
-            .map_err(|e| format!("解析 about:blank 失败: {e}"))?,
+        tauri::Url::parse(&url_str)
+            .map_err(|e| format!("解析 {url_str} 失败: {e}"))?,
     );
     WebviewWindowBuilder::new(app, &prepared.label, url)
         .title(&prepared.title)
@@ -71,13 +74,14 @@ pub async fn create_plugin_window(
     let plugin_id = prepared.plugin_id.clone();
     let app_clone = app.clone();
 
-    eprintln!("[window] 创建独立窗口 label={} plugin_id={} url=about:blank", label, plugin_id);
+    eprintln!("[window] 创建独立窗口 label={} plugin_id={} url=plugin://localhost/{}/", label, plugin_id, plugin_id);
 
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
     let tx = std::sync::Mutex::new(Some(tx));
 
+    let url_str = format!("plugin://localhost/{}/", plugin_id);
     app.run_on_main_thread(move || {
-        let url = match tauri::Url::parse("about:blank") {
+        let url = match tauri::Url::parse(&url_str) {
             Ok(u) => u,
             Err(e) => {
                 eprintln!("[window] URL 解析失败: {e}");
@@ -783,12 +787,17 @@ impl PluginManager {
     /// 调用方在拿到 PreparedWindow 后必须先释放 state 锁，再调 create_plugin_window
     pub fn prepare_open(&self, id: &str) -> Result<PreparedWindow, String> {
         let manifest = self.get_manifest(id).map_err(|e| e.message)?;
-        // get_plugin_embed_html 内部会调 ensure_loaded，触发 monitor 启动
-        let html = self.get_plugin_embed_html(id)?;
+        // ensure_loaded 触发 plugin_init_v3，启动后台 monitor / 注册 UI 扩展点
+        if let Err(e) = self.ensure_loaded(id) {
+            eprintln!("[window] ensure_loaded 失败: {e}");
+            return Err(format!("加载插件失败: {e}"));
+        }
         let label = format!("plugin-{}", id.replace('.', "-"));
         let title = format!("{} — Landc XiAn Host", manifest.name);
-        let init_script = build_plugin_init_script(id, &html);
-        eprintln!("[window] prepare_open id={} html 大小={} 字节", id, html.len());
+        // 桥脚本只注入 window.host（直接调 __TAURI_INTERNALS__.invoke）
+        // HTML 由 WebView 通过 plugin:// 协议自动加载，无需 document.write
+        let init_script = build_plugin_bridge_script(id);
+        eprintln!("[window] prepare_open id={} (URL=plugin://localhost/{}/)", id, id);
         Ok(PreparedWindow {
             label,
             title,
@@ -911,69 +920,56 @@ impl PluginManager {
     }
 }
 
-/// 构造独立窗口的 init script：
-///   1. 注册 message 监听器，转发到 `__TAURI_INTERNALS__.invoke`
-///   2. document.write 写入完整内联 HTML（含 postMessage 桥）
+/// 构造独立窗口的桥脚本：
+///   - 独立窗口没有 iframe，插件 webui 直接调用 window.host
+///   - 桥脚本把 window.host 的方法映射到 __TAURI_INTERNALS__.invoke
+///   - HTML 由 WebView 通过 plugin:// 协议自动加载（protocol handler 读 manifest.entry）
 ///
-/// 独立窗口加载 `about:blank`，init script 注入完整 HTML 和桥转发逻辑。
-/// about:blank 继承 Tauri webview origin，`__TAURI_INTERNALS__` 一定可用。
-fn build_plugin_init_script(plugin_id: &str, html: &str) -> String {
+/// 关于 origin：plugin:// 在 Windows WebView2 上重写为 http://plugin.localhost/，
+/// 这是 Tauri webview origin，__TAURI_INTERNALS__ 一定可用。
+fn build_plugin_bridge_script(plugin_id: &str) -> String {
     let pid_json = serde_json::to_string(plugin_id).unwrap_or_else(|_| "\"\"".into());
-    let html_json = serde_json::to_string(html).unwrap_or_else(|_| "\"\"".into());
     format!(
         r#"(function() {{
-  console.log('[window] init script 启动');
-  // 1. 注册 message 转发器：iframe 内的 window.host 通过 postMessage 发请求，
-  //    这里转发到 Tauri __TAURI_INTERNALS__.invoke，再把响应 postMessage 回去
-  window.addEventListener('message', async function(e) {{
-    var d = e.data;
-    if (!d || d.__host !== 'req') return;
-    var I = window.__TAURI_INTERNALS__;
-    if (!I || typeof I.invoke !== 'function') {{
-      console.error('[window] __TAURI_INTERNALS__ 不可用，无法转发 invoke 请求');
-      if (e.source) e.source.postMessage({{ __host: 'resp', id: d.id, ok: false, error: '__TAURI_INTERNALS__ unavailable' }}, '*');
-      return;
-    }}
-    try {{
-      var result;
-      switch (d.api) {{
-        case 'plugin_invoke':
-          result = await I.invoke('plugin_invoke', {{ pluginId: d.pluginId, method: d.args.method, params: d.args.params }});
-          break;
-        case 'plugin_config_get':
-          result = await I.invoke('plugin_config_get', {{ pluginId: d.pluginId }});
-          break;
-        case 'plugin_config_set':
-          result = await I.invoke('plugin_config_set', {{ pluginId: d.pluginId, patch: d.args.patch }});
-          break;
-        case 'plugin_config_get_data_path':
-          result = await I.invoke('plugin_config_get_data_path', {{ pluginId: d.pluginId }});
-          break;
-        case 'notification_show':
-          result = await I.invoke('notification_show', {{ title: d.args.title, body: d.args.body }});
-          break;
-        case 'host_get_host_info':
-          result = await I.invoke('host_get_host_info');
-          break;
-        default:
-          throw new Error('unknown api: ' + d.api);
+  console.log('[window] bridge script 启动 pluginId={pid});
+  var I = window.__TAURI_INTERNALS__;
+  if (!I || typeof I.invoke !== 'function') {{
+    console.error('[window] __TAURI_INTERNALS__ 不可用，window.host 桥无法建立');
+    return;
+  }}
+  var pluginId = {pid};
+  window.host = {{
+    plugin: {{
+      invoke: function(method, params) {{
+        return I.invoke('plugin_invoke', {{ pluginId: pluginId, method: method, params: params }});
       }}
-      if (e.source) e.source.postMessage({{ __host: 'resp', id: d.id, ok: true, data: result }}, '*');
-    }} catch (err) {{
-      console.error('[window] invoke 失败:', err);
-      if (e.source) e.source.postMessage({{ __host: 'resp', id: d.id, ok: false, error: String(err) }}, '*');
+    }},
+    config: {{
+      get: function() {{
+        return I.invoke('plugin_config_get', {{ pluginId: pluginId }});
+      }},
+      set: function(patch) {{
+        return I.invoke('plugin_config_set', {{ pluginId: pluginId, patch: patch }});
+      }},
+      getDataPath: function() {{
+        return I.invoke('plugin_config_get_data_path', {{ pluginId: pluginId }});
+      }}
+    }},
+    app: {{
+      getHostInfo: function() {{
+        return I.invoke('host_get_host_info');
+      }}
+    }},
+    notification: {{
+      show: function(title, body) {{
+        return I.invoke('notification_show', {{ title: title, body: body }});
+      }}
     }}
-  }});
-  console.log('[window] message 转发器已注册');
-  // 2. document.write 写入完整内联 HTML
-  //    about:blank 加载时 document 为空，document.write 把 HTML 写入并触发解析
-  document.open();
-  document.write({html});
-  document.close();
-  console.log('[window] HTML 已写入');
+  }};
+  console.log('[window] window.host 桥已就绪 pluginId=' + pluginId);
 }})();
 "#,
-        html = html_json
+        pid = pid_json
     )
 }
 
