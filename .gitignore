@@ -10,6 +10,8 @@ target/
 plugins/*/rust-core/Cargo.lock
 
 # ===== Dart / Flutter =====
+# .so 由 tooling/build-android-libs.sh 生成，不进库
+host-mobile/app/android/app/src/main/jniLibs/
 .dart_tool/
 host-mobile/**/build/
 build/

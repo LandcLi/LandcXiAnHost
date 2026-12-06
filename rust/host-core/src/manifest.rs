@@ -86,6 +86,22 @@ impl Permissions {
             && self.clipboard.is_empty() && self.notify.is_empty() && self.kv.is_empty()
             && self.plugin.is_empty() && self.ui.is_empty()
     }
+
+    /// UI 扩展点的**组件级**校验。
+    ///
+    /// 为什么不能只用 `allows("ui", "panel.create")`：那条路径按命名空间判，
+    /// 只要 `ui` 列表非空就放行 —— 于是 `ui: ["statusBar"]` 的插件也能注册
+    /// panel / sidebar / toolbar。声明与执行必须对得上，所以单列一条：
+    ///
+    /// - `[]`            → 什么都不许注册
+    /// - `["own"]`       → 允许（注册记录本来就带 plugin_id，天然限定在自己命名空间）
+    /// - `["*"]`         → 允许
+    /// - `["statusBar"]` → 只允许该组件（按组件名精确匹配）
+    pub fn allows_ui_component(&self, component: &str) -> bool {
+        self.ui
+            .iter()
+            .any(|p| p == "*" || p == "own" || p == component)
+    }
 }
 
 /// 简单 glob：支持 * 通配符（前后缀匹配）

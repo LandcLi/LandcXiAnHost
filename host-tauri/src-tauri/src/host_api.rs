@@ -197,7 +197,7 @@ impl HostApi {
             "notify" => self.notify_op(params_val),
             "kv" => self.kv_op(plugin_id, op, params_val),
             "plugin" => self.plugin_op(plugin_id, op, params_val, perms),
-            "ui" => self.ui_op(plugin_id, op, params_val),
+            "ui" => self.ui_op(plugin_id, op, params_val, perms),
             _ => Err(HostError::new("UNKNOWN_NS", format!("未知命名空间: {ns}"))),
         }
     }
@@ -574,12 +574,27 @@ impl HostApi {
     ///
     /// op 形如 "statusBar.create" / "panel.show" / "sidebar.activateView" / "toolbar.addButton"
     /// 分割 op 第二层 → component + action
-    fn ui_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
+    fn ui_op(
+        &self,
+        plugin_id: &str,
+        op: &str,
+        params: Value,
+        perms: &Permissions,
+    ) -> Result<Value, HostError> {
         // 解析二级 op：op = "statusBar.create" → (component="statusBar", action="create")
         let (component, action) = match op.split_once('.') {
             Some((c, a)) => (c, a),
             None => return Err(HostError::new("BAD_OP", format!("ui op 缺二级分割: {op}"))),
         };
+        // 组件级校验：`ui: ["statusBar"]` 不许注册 panel。
+        // 只靠 allows("ui", op) 判不出来 —— 那条只看列表非空。
+        if !perms.allows_ui_component(component) {
+            self.audit(plugin_id, &format!("ui.{component}.{action}"), &params.to_string(), "DENIED");
+            return Err(HostError::new(
+                "PERMISSION_DENIED",
+                format!("插件未授权 ui 组件 {component}（permissions.ui = {:?}）", perms.ui),
+            ));
+        }
 
         match component {
             "statusBar" => self.ui_status_bar_op(plugin_id, action, params),
