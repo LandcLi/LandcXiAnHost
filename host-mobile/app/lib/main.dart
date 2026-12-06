@@ -1,0 +1,282 @@
+// XiAnHost 移动宿主壳 —— 目标不是「好看」，是把 D074 那套核心在真 UI 里跑一遍：
+// 打开核心 → 加载插件 → 调方法 → 插件反向调宿主 → 日志里出现这一行。
+//
+// 桌面端与移动端 UI 分开（D070）。这个页面不追求和 Tauri 版长得像，
+// 它只要能让「核心一份」这件事在屏幕上可见。
+import 'dart:convert';
+import 'dart:ffi';
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:xianhost_runtime/xianhost_runtime.dart';
+
+void main() {
+  runApp(const XianHostApp());
+}
+
+class XianHostApp extends StatelessWidget {
+  const XianHostApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'XiAnHost',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        brightness: Brightness.dark,
+        colorSchemeSeed: const Color(0xFF4A6B63),
+        scaffoldBackgroundColor: const Color(0xFF121514),
+      ),
+      home: const HostPage(),
+    );
+  }
+}
+
+class HostPage extends StatefulWidget {
+  const HostPage({super.key});
+
+  @override
+  State<HostPage> createState() => _HostPageState();
+}
+
+class _HostPageState extends State<HostPage> {
+  HostRuntime? _rt;
+  late final TextEditingController _coreCtrl;
+  late final TextEditingController _pluginCtrl;
+  final List<String> _hostCalls = [];
+  String _result = '';
+  String? _error;
+  int _abi = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _coreCtrl = TextEditingController(text: _defaultCorePath());
+    _pluginCtrl = TextEditingController(text: _defaultPluginPath());
+  }
+
+  /// 开发期默认值：优先读环境变量（`flutter run -d windows` 时从 shell 拿），
+  /// 否则用库的默认名（Android 上是 `libxianhost_core.so`，由 jniLibs 提供）。
+  String _defaultCorePath() {
+    final fromEnv = Platform.environment['XIANHOST_CORE'];
+    if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
+    return HostRuntime.defaultLibraryName();
+  }
+
+  String _defaultPluginPath() {
+    final fromEnv = Platform.environment['XIANHOST_PLUGIN'];
+    if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
+    if (Platform.isAndroid) return 'libminimal_plugin.so';
+    return 'minimal_plugin.dll';
+  }
+
+  void _openCore() {
+    try {
+      _rt?.dispose();
+      final lib = DynamicLibrary.open(_coreCtrl.text.trim());
+      final rt = HostRuntime.create(
+        library: lib,
+        onHostCall: (method, params) {
+          // 这一行就是「插件真的调到了 Dart」的证据：它只能由 Rust 插件经
+          // 函数指针回调进来，宿主自己编不出来。
+          setState(() {
+            _hostCalls.insert(0, '$method  ${jsonEncode(params)}');
+            if (_hostCalls.length > 30) _hostCalls.removeLast();
+          });
+          return <String, Object?>{'pong': true, 'host': 'flutter'};
+        },
+      );
+      setState(() {
+        _rt = rt;
+        _abi = 0;
+        _error = null;
+        _result = '核心已打开：${_coreCtrl.text.trim()}';
+      });
+    } catch (e) {
+      setState(() => _error = '打开核心失败：$e');
+    }
+  }
+
+  void _loadPlugin() {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final rc = rt.load(_pluginCtrl.text.trim());
+    setState(() {
+      if (rc == 0) {
+        _abi = rt.abi;
+        _error = null;
+        _result = '插件已加载，ABI v$_abi';
+      } else {
+        _error = '加载失败 rc=$rc  ${jsonEncode(rt.lastError())}';
+      }
+    });
+  }
+
+  void _invoke(String method) {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    try {
+      final env = rt.invoke(method, {'from': 'flutter-ui'});
+      setState(() {
+        _error = null;
+        // 大结果只显示头尾，避免 100 KB 把屏幕刷爆
+        final text = const JsonEncoder.withIndent('  ').convert(env);
+        _result = text.length > 1200
+            ? '${text.substring(0, 900)}\n…（共 ${text.length} 字符）…\n${text.substring(text.length - 200)}'
+            : text;
+      });
+    } catch (e) {
+      setState(() => _error = '$e');
+    }
+  }
+
+  @override
+  void dispose() {
+    _rt?.dispose();
+    _coreCtrl.dispose();
+    _pluginCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = _rt != null;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('XiAnHost'),
+        actions: [
+          if (_abi > 0)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 16),
+                child: Chip(
+                  label: Text('ABI v$_abi'),
+                  visualDensity: VisualDensity.compact,
+                ),
+              ),
+            ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _section('核心'),
+          _pathField(_coreCtrl, 'xianhost_core 路径', _openCore, '打开核心'),
+          const SizedBox(height: 12),
+          _section('插件'),
+          _pathField(_pluginCtrl, '插件二进制路径', _loadPlugin, '加载'),
+          const SizedBox(height: 12),
+          _section('调用'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _action('echo', ready, () => _invoke('echo')),
+              _action('host.ping', ready, () => _invoke('host.ping')),
+              _action('big（100 KB）', ready, () => _invoke('big')),
+              _action('badjson（应失败）', ready, () => _invoke('badjson')),
+            ],
+          ),
+          if (_error != null) ...[
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF3A1F1F),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(_error!, style: const TextStyle(color: Color(0xFFF0B4B4))),
+            ),
+          ],
+          if (_result.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            _section('结果'),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1A1F1D),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SelectableText(
+                _result,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              ),
+            ),
+          ],
+          if (_hostCalls.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            _section('插件 → 宿主（Dart 侧收到）'),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF16201D),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final line in _hostCalls)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text(
+                        line,
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _section(String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Text(
+          text,
+          style: const TextStyle(fontSize: 13, letterSpacing: 1.2, color: Color(0xFF8FA8A1)),
+        ),
+      );
+
+  Widget _pathField(
+    TextEditingController ctrl,
+    String label,
+    VoidCallback onTap,
+    String button,
+  ) {
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: ctrl,
+            decoration: InputDecoration(
+              labelText: label,
+              isDense: true,
+              border: const OutlineInputBorder(),
+            ),
+            style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+          ),
+        ),
+        const SizedBox(width: 8),
+        FilledButton(onPressed: onTap, child: Text(button)),
+      ],
+    );
+  }
+
+  Widget _action(String label, bool enabled, VoidCallback onTap) => OutlinedButton(
+        onPressed: enabled ? onTap : null,
+        child: Text(label),
+      );
+}
