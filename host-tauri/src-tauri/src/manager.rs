@@ -8,7 +8,7 @@
 
 use crate::host_api::HostApi;
 use crate::loader::{InvokeEnvelope, PluginLoader};
-use crate::manifest::{current_platform, validate_manifest, ManifestError, PluginManifest};
+use host_core::manifest::{current_platform, validate_manifest, ManifestError, PluginManifest};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -291,7 +291,7 @@ impl PluginManager {
             .map(|(dep_id, constraint)| {
                 let installed_version = all.get(dep_id).map(|m| m.version.clone());
                 let satisfied = match &installed_version {
-                    Some(v) => crate::manifest::semver_match(constraint, v),
+                    Some(v) => host_core::manifest::semver_match(constraint, v),
                     None => false,
                 };
                 DependencyInfo {
@@ -626,13 +626,13 @@ impl PluginManager {
         // 只对 effective=true 的做拓扑排序（但被依赖的插件即便 effective=false 也得加载——
         // 因为加载 demo-deps(true) 时会递归 ensure_loaded 它依赖的 demo-echo）
         // 这里直接对全部 manifest 做拓扑排序，按序 ensure_loaded 时再按 effective 决定
-        if let Err(errs) = crate::deps::validate_dependencies(&manifests) {
+        if let Err(errs) = host_core::deps::validate_dependencies(&manifests) {
             for e in &errs {
                 eprintln!("[manager] 依赖校验失败：{} ({})", e.message, e.code);
             }
         }
 
-        let order = match crate::deps::topological_sort(&manifests) {
+        let order = match host_core::deps::topological_sort(&manifests) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!("[manager] 拓扑排序失败：{} ({})", e.message, e.code);
@@ -726,7 +726,7 @@ impl PluginManager {
     }
 
     /// 扫描 plugins 目录，读取所有已安装插件的 manifest（失败时跳过）
-    pub fn collect_all_manifests(&self) -> HashMap<String, crate::manifest::PluginManifest> {
+    pub fn collect_all_manifests(&self) -> HashMap<String, host_core::manifest::PluginManifest> {
         let mut result = HashMap::new();
         let Ok(entries) = fs::read_dir(&self.plugins_root) else { return result };
         for entry in entries.flatten() {

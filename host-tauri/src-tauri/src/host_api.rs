@@ -11,7 +11,7 @@
 //   3. 响应统一用 InvokeEnvelope 格式：成功 {"ok":true,"data":...}，失败 {"ok":false,"error":{code,message}}。
 //   4. 缓冲区模式同 plugin_invoke：out 不够返回所需字节数，宿主不扩容（由插件自己重试或报错）。
 
-use crate::manifest::Permissions;
+use host_core::manifest::Permissions;
 use crate::ui_extension::{Panel, SidebarView, StatusBarItem, ToolbarButton, UiRegistry};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;

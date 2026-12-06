@@ -1,0 +1,79 @@
+/// 与 `xianhost_core` 的裸绑定。
+///
+/// 这一层刻意只做签名映射，不做任何逻辑：任何在这里出现的 if/else
+/// 都会变成「桌面核心行为」的第二份描述。
+library;
+
+import 'dart:ffi';
+
+import 'package:ffi/ffi.dart';
+
+/// ABI v3 的 `host_call` 签名。与 `host-core/src/plugin.rs` 的 `HostCallFn`
+/// 与 `host-tauri/src/host_api.rs` 的 `HostCallFn` 必须逐字一致。
+typedef NativeHostCall = IntPtr Function(
+  Pointer<Void> ctx,
+  Pointer<Utf8> method,
+  Pointer<Utf8> params,
+  Pointer<Uint8> out,
+  IntPtr outLen,
+);
+
+typedef _RuntimeNewNative = Pointer<Void> Function(Pointer<Void> call, Pointer<Void> ctx);
+typedef _RuntimeNew = Pointer<Void> Function(Pointer<Void> call, Pointer<Void> ctx);
+
+typedef _LoadNative = Uint32 Function(
+  Pointer<Void> rt,
+  Pointer<Utf8> path,
+  Pointer<Utf8> dataDir,
+  Pointer<Utf8> config,
+);
+typedef _Load = int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Utf8>);
+
+typedef _InvokeNative = IntPtr Function(
+  Pointer<Void> rt,
+  Pointer<Utf8> method,
+  Pointer<Utf8> params,
+  Pointer<Uint8> out,
+  IntPtr outLen,
+);
+typedef _Invoke = int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int);
+
+typedef _LastErrorNative = IntPtr Function(Pointer<Void> rt, Pointer<Uint8> out, IntPtr outLen);
+typedef _LastError = int Function(Pointer<Void>, Pointer<Uint8>, int);
+
+typedef _AbiNative = Uint32 Function(Pointer<Void> rt);
+typedef _Abi = int Function(Pointer<Void>);
+
+typedef _Void1Native = Void Function(Pointer<Void> rt);
+typedef _Void1 = void Function(Pointer<Void>);
+
+/// 导出面的 Dart 侧镜像。字段名与 Rust 的 `xianhost_*` 一一对应。
+class CoreBinding {
+  CoreBinding(DynamicLibrary lib)
+      : runtimeNew = lib.lookupFunction<_RuntimeNewNative, _RuntimeNew>('xianhost_runtime_new'),
+        runtimeFree = lib.lookupFunction<_Void1Native, _Void1>('xianhost_runtime_free'),
+        load = lib.lookupFunction<_LoadNative, _Load>('xianhost_load'),
+        invoke = lib.lookupFunction<_InvokeNative, _Invoke>('xianhost_invoke'),
+        lastError = lib.lookupFunction<_LastErrorNative, _LastError>('xianhost_last_error'),
+        abi = lib.lookupFunction<_AbiNative, _Abi>('xianhost_abi'),
+        unload = lib.lookupFunction<_Void1Native, _Void1>('xianhost_unload');
+
+  final _RuntimeNew runtimeNew;
+  final _Void1 runtimeFree;
+  final _Load load;
+  final _Invoke invoke;
+  final _LastError lastError;
+  final _Abi abi;
+  final _Void1 unload;
+
+  /// 导出面快照：缺一个就在加载期炸，而不是等某条路径走到才发现。
+  static const expectedSymbols = <String>[
+    'xianhost_runtime_new',
+    'xianhost_runtime_free',
+    'xianhost_load',
+    'xianhost_invoke',
+    'xianhost_last_error',
+    'xianhost_abi',
+    'xianhost_unload',
+  ];
+}

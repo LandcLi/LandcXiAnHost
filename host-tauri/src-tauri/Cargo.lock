@@ -1681,6 +1681,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-core"
+version = "0.1.0"
+dependencies = [
+ "libloading 0.8.9",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2163,6 +2172,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "dirs 5.0.1",
+ "host-core",
  "http",
  "libloading 0.8.9",
  "rusqlite",

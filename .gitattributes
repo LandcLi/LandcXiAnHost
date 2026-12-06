@@ -1,0 +1,3 @@
+# 这份仓库在 Windows 上开发、在 Linux/macOS 上也要能跑脚本。
+# core.autocrlf=true 会把 .sh 存成 CRLF，到 Linux 上就是 bad interpreter。
+*.sh text eol=lf

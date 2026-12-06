@@ -3,11 +3,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
-mod deps;
 mod host_api;
 mod loader;
 mod manager;
-mod manifest;
 mod protocol;
 mod ui_extension;
 

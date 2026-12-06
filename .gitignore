@@ -9,6 +9,11 @@ target/
 # 插件 rust-core 是 lib crate，不 commit Cargo.lock；宿主 host-tauri/src-tauri/Cargo.lock 保留
 plugins/*/rust-core/Cargo.lock
 
+# ===== Dart / Flutter =====
+.dart_tool/
+host-mobile/**/build/
+build/
+
 # ===== Tauri =====
 host-tauri/src-tauri/gen/
 

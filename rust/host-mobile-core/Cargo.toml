@@ -1,0 +1,13 @@
+[package]
+name = "xianhost-core"
+version = "0.1.0"
+edition = "2021"
+description = "把 host-core 包成 C ABI，供 Flutter/Dart 通过 dart:ffi 加载"
+
+[lib]
+name = "xianhost_core"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+host-core = { path = "../host-core" }
+serde_json = "1"

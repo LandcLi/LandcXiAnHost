@@ -1,0 +1,10 @@
+[package]
+name = "host-core"
+version = "0.1.0"
+edition = "2021"
+description = "XiAnHost 宿主的共享核心：manifest 校验、依赖图、插件加载与调用"
+
+[dependencies]
+libloading = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

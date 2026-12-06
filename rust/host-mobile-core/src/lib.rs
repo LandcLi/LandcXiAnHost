@@ -1,0 +1,241 @@
+//! 移动宿主的 C ABI 门面。
+//!
+//! 这一层只做三件事：把 Dart 的裸指针收成 `Runtime`、把 `host-core` 的
+//! `Result`/信封转成缓冲区协议、把 panic 拦在边界内。
+//!
+//! **它不含任何宿主业务逻辑。** manifest 校验、依赖图、加载、缓冲区扩容
+//! 全在 `host-core` 里 —— 与桌面宿主是同一份。这里多写一行，就是多一处
+//! 「桌面能跑、移动跑不了」的漂移点。
+//!
+//! 导出面（Dart 侧逐字对应）：
+//!
+//! ```text
+//!   Runtime* xianhost_runtime_new(HostCallFn call, void* ctx)   // call 可为 NULL
+//!   void     xianhost_runtime_free(Runtime*)
+//!   uint32_t xianhost_load(Runtime*, const char* path, const char* data_dir, const char* config)
+//!   size_t   xianhost_invoke(Runtime*, const char* method, const char* params, char* out, size_t out_len)
+//!   size_t   xianhost_last_error(Runtime*, char* out, size_t out_len)
+//!   uint32_t xianhost_abi(Runtime*)
+//!   void     xianhost_unload(Runtime*)
+//! ```
+//!
+//! `xianhost_invoke` 用与插件完全相同的缓冲区协议（够则写并返回含 NUL 字节数，
+//! 不够则只返回所需字节数）。Dart 侧因此可以只写一份「读缓冲区」的代码。
+
+use host_core::plugin::{HostBridge, HostCallFn, HostErrorCode, InvokeEnvelope, PluginInstance};
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_void};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+pub struct Runtime {
+    plugin: Option<PluginInstance>,
+    bridge: Option<HostBridge>,
+    last: Option<(u32, &'static str, String)>,
+}
+
+impl Runtime {
+    fn new_with(call: Option<HostCallFn>, ctx: *mut c_void) -> Self {
+        Self {
+            plugin: None,
+            bridge: call.map(|c| HostBridge { ctx: ctx as usize, call: c }),
+            last: None,
+        }
+    }
+}
+
+unsafe fn write_out(out: *mut c_char, out_len: usize, s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let need = bytes.len() + 1;
+    if out.is_null() || out_len < need {
+        return need;
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
+    *(out.add(bytes.len()) as *mut u8) = 0;
+    need
+}
+
+fn read_str(p: *const c_char) -> Option<String> {
+    if p.is_null() {
+        return None;
+    }
+    Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+}
+
+fn name_of(code: u32) -> &'static str {
+    match code {
+        301 => HostErrorCode::DlopenFailed.as_str(),
+        302 => HostErrorCode::MissingInit.as_str(),
+        303 => HostErrorCode::MissingSymbol.as_str(),
+        304 => HostErrorCode::InitFailed.as_str(),
+        305 => HostErrorCode::BadCString.as_str(),
+        306 => HostErrorCode::ResultTooLarge.as_str(),
+        307 => HostErrorCode::UnstableSize.as_str(),
+        308 => HostErrorCode::EmptyResult.as_str(),
+        309 => HostErrorCode::BadUtf8.as_str(),
+        310 => HostErrorCode::BadEnvelope.as_str(),
+        _ => "UNKNOWN",
+    }
+}
+
+fn err_json(code: u32, name: &str, message: &str) -> String {
+    let msg = serde_json::to_string(message).unwrap_or_else(|_| "\"<unserializable>\"".into());
+    format!(r#"{{"code":{code},"name":"{name}","message":{msg}}}"#)
+}
+
+unsafe extern "C" fn no_host_call(
+    _ctx: *mut c_void,
+    _method: *const c_char,
+    _params: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    write_out(out, out_len, r#"{"error":"no host channel"}"#)
+}
+
+/// 建一个运行时。`call` 为 NULL 时插件没有反向通道（与 ABI v2 语义一致）。
+///
+/// # Safety
+/// `call` 必须是 Dart 侧 `NativeCallable` 的有效指针，且生命周期覆盖整个 Runtime。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_runtime_new(
+    call: Option<HostCallFn>,
+    ctx: *mut c_void,
+) -> *mut Runtime {
+    Box::into_raw(Box::new(Runtime::new_with(call, ctx)))
+}
+
+/// # Safety
+/// `rt` 必须是 `xianhost_runtime_new` 的返回值且未被释放。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_runtime_free(rt: *mut Runtime) {
+    if rt.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(Box::from_raw(rt))));
+}
+
+/// 加载插件。返回 0 成功，否则是宿主错误码（3xx）。
+///
+/// # Safety
+/// 三个字符串指针须为有效的 NUL 结尾 UTF-8。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_load(
+    rt: *mut Runtime,
+    path: *const c_char,
+    data_dir: *const c_char,
+    config: *const c_char,
+) -> u32 {
+    if rt.is_null() {
+        return HostErrorCode::DlopenFailed.code();
+    }
+    let rt = &mut *rt;
+
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let path = match read_str(path) {
+            Some(p) if !p.is_empty() => p,
+            _ => return Err((HostErrorCode::DlopenFailed.code(), "path 为空".to_string())),
+        };
+        let data_dir = read_str(data_dir).unwrap_or_default();
+        let config = read_str(config).unwrap_or_else(|| "{}".to_string());
+        let bridge = rt.bridge.unwrap_or(HostBridge { ctx: 0, call: no_host_call });
+        PluginInstance::load(&path, &data_dir, &config, bridge)
+            .map_err(|e| (e.code.code(), e.message))
+    }));
+
+    match outcome {
+        Ok(Ok(p)) => {
+            rt.plugin = Some(p);
+            rt.last = None;
+            0
+        }
+        Ok(Err((code, msg))) => {
+            rt.last = Some((code, name_of(code), msg));
+            code
+        }
+        Err(_) => {
+            let code = HostErrorCode::InitFailed.code();
+            rt.last = Some((code, "PANIC", "插件加载时宿主侧 panic".into()));
+            code
+        }
+    }
+}
+
+/// 调插件方法，返回信封 JSON。缓冲区不够时返回所需字节数（同插件协议）。
+///
+/// # Safety
+/// `rt` 有效；`out` 可写 `out_len` 字节。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_invoke(
+    rt: *mut Runtime,
+    method: *const c_char,
+    params: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    if rt.is_null() {
+        return write_out(out, out_len, &serde_json::to_string(&InvokeEnvelope::err("NO_RUNTIME", "运行时为空")).unwrap_or_else(|_| "{}".into()));
+    }
+    let rt = &mut *rt;
+
+    let env = catch_unwind(AssertUnwindSafe(|| {
+        let method = read_str(method).unwrap_or_default();
+        let params_json = read_str(params).unwrap_or_else(|| "{}".to_string());
+        let params: serde_json::Value =
+            serde_json::from_str(&params_json).unwrap_or(serde_json::Value::Null);
+        match rt.plugin.as_mut() {
+            Some(p) => p.invoke(&method, params),
+            None => InvokeEnvelope::err("NOT_LOADED", "没有已加载的插件"),
+        }
+    }))
+    .unwrap_or_else(|_| InvokeEnvelope::err("HOST_PANIC", "调用插件时宿主侧 panic"));
+
+    write_out(out, out_len, &serde_json::to_string(&env).unwrap_or_else(|_| "{}".into()))
+}
+
+/// 取最近一次错误（JSON）。成功时返回 `{}`。
+///
+/// # Safety
+/// 同 `xianhost_invoke`。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_last_error(
+    rt: *mut Runtime,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    if rt.is_null() {
+        return write_out(out, out_len, "{}");
+    }
+    let rt = &*rt;
+    let s = match &rt.last {
+        Some((code, name, msg)) => err_json(*code, name, msg),
+        None => "{}".to_string(),
+    };
+    write_out(out, out_len, &s)
+}
+
+/// 已加载插件的 ABI 版本（2/3），未加载返回 0。
+///
+/// # Safety
+/// `rt` 有效。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_abi(rt: *mut Runtime) -> u32 {
+    if rt.is_null() {
+        return 0;
+    }
+    (*rt).plugin.as_ref().map(|p| p.abi).unwrap_or(0)
+}
+
+/// 卸载插件（drop 会调 plugin_dispose 并 unload 动态库）。
+///
+/// # Safety
+/// `rt` 有效。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_unload(rt: *mut Runtime) {
+    if rt.is_null() {
+        return;
+    }
+    let rt = &mut *rt;
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        rt.plugin = None;
+    }));
+}

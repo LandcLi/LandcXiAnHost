@@ -1,0 +1,14 @@
+name: xianhost_runtime
+description: XiAnHost 移动宿主的 Dart 运行时：加载 Rust 核心、把 host_call 落到 Dart。
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  ffi: ^2.1.3
+
+dev_dependencies:
+  lints: ^5.0.0
+  test: ^1.25.0

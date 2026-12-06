@@ -1,0 +1,6 @@
+[workspace]
+members = ["host-core", "minimal-plugin", "host-mobile-core"]
+resolver = "2"
+
+# 独立 workspace：不把 host-tauri 拉进来。
+# 桌面宿主用 path 依赖引 host-core，各编一份，互不影响 tauri 的 Cargo.lock。

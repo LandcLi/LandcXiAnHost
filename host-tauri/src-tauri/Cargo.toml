@@ -17,6 +17,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
+# 宿主核心（manifest/依赖图/加载与缓冲区协议），与移动宿主同一份
+host-core = { path = "../../rust/host-core" }
 serde_json = "1"
 libloading = "0.8"
 zip = "2"

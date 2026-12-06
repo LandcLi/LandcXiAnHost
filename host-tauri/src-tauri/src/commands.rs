@@ -404,7 +404,7 @@ fn show_error(app: &AppHandle, title: &str, body: &str) {
 }
 
 /// 结构化权限拼成可读字符串（用于安装确认弹窗）
-fn format_perms_summary(p: &crate::manifest::Permissions) -> String {
+fn format_perms_summary(p: &host_core::manifest::Permissions) -> String {
     let mut parts = Vec::new();
     if !p.db.is_empty() { parts.push(format!("db:{{{}}}", p.db.join(","))); }
     if !p.fs.is_empty() { parts.push(format!("fs:{{{}}}", p.fs.join(","))); }
@@ -550,7 +550,7 @@ pub fn run_e2e(app: &AppHandle) {
     let deps_id = "landc.demo-deps";
     check!("demo-deps 已安装", mgr.is_installed(deps_id));
     {
-        use crate::manifest::validate_manifest;
+        use host_core::manifest::validate_manifest;
         let manifest_path = mgr.plugin_dir(deps_id).join("manifest.json");
         let raw = std::fs::read_to_string(&manifest_path).unwrap_or_default();
         let raw_v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
@@ -567,7 +567,7 @@ pub fn run_e2e(app: &AppHandle) {
 
     // 拓扑排序：landc.demo-echo 应排在 landc.demo-deps 前
     {
-        use crate::deps::topological_sort;
+        use host_core::deps::topological_sort;
         let manifests = mgr.collect_all_manifests();
         let order = topological_sort(&manifests);
         check!("topological_sort 成功", order.is_ok());

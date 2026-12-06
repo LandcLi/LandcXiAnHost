@@ -1,0 +1,9 @@
+[package]
+name = "minimal-plugin"
+version = "0.1.0"
+edition = "2021"
+description = "最小 ABI v3 插件：只导出 3 个符号，用来验宿主而不牵扯业务"
+
+[lib]
+name = "minimal_plugin"
+crate-type = ["cdylib"]
