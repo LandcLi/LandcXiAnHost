@@ -424,83 +424,42 @@ impl PluginManager {
 
     // ---------- 安装 / 卸载 ----------
 
+    /// 只看包里要什么权限，不落地任何文件。
+    ///
+    /// 顺序很重要：先问「要什么权限」再弹确认框。先解压再问，等于已经在
+    /// 磁盘上摊开了一个用户还没同意的插件。
     pub fn peek_manifest_from_zip(&self, zip_path: &str) -> Result<PluginManifest, ManifestError> {
-        let tmp = std::env::temp_dir().join(format!("xian-peek-{}", current_ts()));
-        let _ = fs::create_dir_all(&tmp);
-        if let Err(e) = extract_zip(zip_path, &tmp) {
-            let _ = fs::remove_dir_all(&tmp);
-            return Err(ManifestError::new(format!("解压失败: {e}")));
-        }
-        let result = self.read_manifest_from_dir(&tmp);
-        let _ = fs::remove_dir_all(&tmp);
-        result
+        host_core::install::read_manifest_from_zip(Path::new(zip_path))
+            .map_err(|e| ManifestError::new(e.to_string()))
     }
 
     pub fn install_from_zip(&self, zip_path: &str) -> Result<PluginManifest, ManifestError> {
-        let tmp = std::env::temp_dir().join(format!("xian-install-{}", current_ts()));
-        let _ = fs::create_dir_all(&tmp);
-        if let Err(e) = extract_zip(zip_path, &tmp) {
-            let _ = fs::remove_dir_all(&tmp);
-            return Err(ManifestError::new(format!("解压失败: {e}")));
-        }
-
-        let manifest = self.read_manifest_from_dir(&tmp)?;
-        let id = manifest.id.clone();
-
-        // 覆盖安装：关窗 + 强制释放旧加载器（绕过依赖保护，因为即将重新加载）
+        // 先 peek 出 id：覆盖安装要先关窗 + 放掉旧加载器，
+        // 否则 Windows 上那份 .dll 还开着，替换会失败。
+        let peeked = self.peek_manifest_from_zip(zip_path)?;
+        let id = peeked.id.clone();
         self.close_windows(&id);
         self.deactivate_force(&id);
 
-        let target = self.plugin_dir(&id);
-        let _ = fs::remove_dir_all(&target);
-        let _ = fs::create_dir_all(&target);
-
-        // 找到 manifest 所在目录，整体复制
-        let source_dir = self.locate_manifest_dir(&tmp).unwrap_or(tmp.clone());
-        copy_dir(&source_dir, &target).map_err(|e| ManifestError::new(format!("复制失败: {e}")))?;
-
-        // 校验二进制存在
-        let platform = current_platform();
-        let bin_rel = manifest.binary.get(platform).cloned().unwrap_or_default();
-        if !target.join(&bin_rel).exists() {
-            let _ = fs::remove_dir_all(&target);
-            return Err(ManifestError::new(format!("插件包缺少当前平台二进制: {bin_rel}")));
-        }
-
-        let _ = fs::remove_dir_all(&tmp);
-        Ok(manifest)
+        // 落盘交给 core —— 与移动端是**同一份**实现：先校验全部条目名，
+        // 再解到 .tmp-*，最后整体换名。桌面这套原来是自己的 extract + copy，
+        // 两份实现迟早给出两种行为。
+        host_core::install::install_zip(Path::new(zip_path), &self.plugins_root)
+            .map(|got| got.manifest)
+            .map_err(|e| ManifestError::new(e.to_string()))
     }
 
     pub fn uninstall(&self, id: &str, purge_data: bool) {
         self.close_windows(id);
         self.deactivate_force(id);
-        let _ = fs::remove_dir_all(self.plugin_dir(id));
+        // 目录删除走 core：id 是不可信输入（它来自前端 invoke 参数），
+        // 直接 `plugins_root.join(id)` 会让 `..` 删到 plugins 目录外面去。
+        if let Err(e) = host_core::install::uninstall(&self.plugins_root, id) {
+            eprintln!("[uninstall] {id}: {e}");
+        }
         if purge_data {
             let _ = fs::remove_dir_all(self.data_dir_of(id));
         }
-    }
-
-    fn read_manifest_from_dir(&self, dir: &Path) -> Result<PluginManifest, ManifestError> {
-        let manifest_path = self.locate_manifest_dir(dir)
-            .map(|d| d.join("manifest.json"))
-            .ok_or_else(|| ManifestError::new("zip 中找不到 manifest.json（支持根目录或一级子目录）"))?;
-        let text = fs::read_to_string(&manifest_path).map_err(|e| ManifestError::new(format!("读取 manifest 失败: {e}")))?;
-        let raw: serde_json::Value = serde_json::from_str(&text).map_err(|e| ManifestError::new(format!("manifest 非法 JSON: {e}")))?;
-        validate_manifest(&raw, &self.host_version())
-    }
-
-    fn locate_manifest_dir(&self, dir: &Path) -> Option<PathBuf> {
-        if dir.join("manifest.json").exists() {
-            return Some(dir.to_path_buf());
-        }
-        let Ok(entries) = fs::read_dir(dir) else { return None };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() && p.join("manifest.json").exists() {
-                return Some(p);
-            }
-        }
-        None
     }
 
     // ---------- 加载 / 调用 ----------
@@ -974,33 +933,6 @@ fn build_plugin_bridge_script(plugin_id: &str) -> String {
 }
 
 // ---------- 工具函数 ----------
-
-fn current_ts() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
-fn extract_zip(zip_path: &str, out_dir: &Path) -> Result<(), String> {
-    let file = fs::File::open(zip_path).map_err(|e| format!("打开 zip 失败: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("读取 zip 失败: {e}"))?;
-    archive.extract(out_dir).map_err(|e| format!("解压失败: {e}"))?;
-    Ok(())
-}
-
-fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
-    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(src).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if from.is_dir() {
-            copy_dir(&from, &to)?;
-        } else {
-            fs::copy(&from, &to).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
 
 /// 递归计算目录大小（字节）。失败时返回 0，不抛错。
 fn dir_size(path: &Path) -> u64 {

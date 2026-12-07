@@ -28,7 +28,7 @@ bash tooling/build-apk.sh           # 交叉编译 .so → 打 APK → 断言包
 或分开跑：
 
 ```bash
-cd rust && cargo build && cargo test                 # 53 条（闭环 7 / manifest 13 / 闸门 13 / C ABI 6 / 安装与生命周期 14）
+cd rust && cargo build && cargo test                 # 55 条（闭环 7 / manifest 13 / 闸门 13 / C ABI 6 / 安装与生命周期 16）
 cd host-mobile/runtime && dart pub get && dart test   # 22 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期
 ```
 

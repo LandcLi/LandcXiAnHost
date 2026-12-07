@@ -33,7 +33,11 @@ pub struct InstalledPlugin {
     pub dir: PathBuf,
     /// 当前平台的那份二进制，已确认存在
     pub binary: PathBuf,
+    /// 原始文本（给需要原样转存的调用方，比如移动端 C ABI 要回传给 Dart）
     pub manifest_json: String,
+    /// 校验过的结构体。带着它，调用方不必再解析一遍文本
+    /// （解析两遍就是两处可能失败的地方）。
+    pub manifest: PluginManifest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,6 +218,7 @@ pub fn install_zip(zip_path: &Path, plugins_root: &Path) -> Result<InstalledPlug
         dir: final_dir,
         binary: bin_abs,
         manifest_json,
+        manifest,
     })
 }
 
@@ -418,4 +423,45 @@ pub fn clean_residue(plugins_root: &Path) -> Result<Vec<String>, InstallError> {
     }
     removed.sort();
     Ok(removed)
+}
+
+/// 只读 zip 里的 manifest，不落地任何文件。
+///
+/// 桌面宿主用它「先看看这个包要什么权限」再弹确认框 —— 那个顺序很重要：
+/// 先解压再问，等于已经在磁盘上摊开了一个用户还没同意的插件。
+pub fn read_manifest_from_zip(zip_path: &Path) -> Result<PluginManifest, InstallError> {
+    let file = fs::File::open(zip_path)
+        .map_err(|e| InstallError::Io(format!("打开 {zip_path:?}: {e}")))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| InstallError::BadPackage(format!("不是合法 zip: {e}")))?;
+
+    let mut names: Vec<(usize, String)> = Vec::new();
+    for i in 0..archive.len() {
+        let f = archive
+            .by_index(i)
+            .map_err(|e| InstallError::BadPackage(format!("读第 {i} 个条目: {e}")))?;
+        if f.is_dir() {
+            continue;
+        }
+        let raw = f.name().to_string();
+        safe_rel(&raw)?;
+        names.push((i, raw));
+    }
+    let prefix = common_prefix(&names);
+    let idx = names
+        .iter()
+        .find(|(_, raw)| raw.strip_prefix(prefix.as_str()).unwrap_or(raw) == "manifest.json")
+        .map(|(i, _)| *i)
+        .ok_or_else(|| InstallError::BadPackage("包里没有 manifest.json".into()))?;
+
+    let mut text = String::new();
+    archive
+        .by_index(idx)
+        .map_err(|e| InstallError::BadPackage(format!("读 manifest: {e}")))?
+        .read_to_string(&mut text)
+        .map_err(|e| InstallError::BadPackage(format!("manifest 不是 UTF-8: {e}")))?;
+
+    let raw: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| InstallError::ManifestRejected(format!("不是合法 JSON: {e}")))?;
+    validate_manifest(&raw, "0.1.0").map_err(|e| InstallError::ManifestRejected(e.message))
 }

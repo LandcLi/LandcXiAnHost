@@ -459,3 +459,54 @@ fn 清残留只删中间目录不碰插件() {
     assert_eq!(list_installed(plugins).unwrap().len(), 1);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn 只读包的_manifest_不落地任何文件() {
+    use host_core::install::read_manifest_from_zip;
+    let root = tmpdir("peek");
+    let zip = root.join("demo.zip");
+    let bytes = plugin_bytes();
+    make_zip(
+        &zip,
+        &[("manifest.json", manifest(r#"{"fs":["own"]}"#).as_bytes()), (bin_name().as_str(), &bytes)],
+    );
+
+    let m = read_manifest_from_zip(&zip).expect("能读出 manifest");
+    assert_eq!(m.id, "landc.demo-echo");
+    assert_eq!(m.version, "0.1.2");
+    assert_eq!(m.permissions.fs, vec!["own".to_string()]);
+
+    // 关键：peek 只读，目录里除了那个 zip 不该多出任何东西
+    let names: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["demo.zip".to_string()], "peek 不该落地: {names:?}");
+
+    // 坏包的判定与安装一致（同一套净化与校验）
+    let evil = root.join("evil.zip");
+    make_zip(
+        &evil,
+        &[("manifest.json", manifest("{}").as_bytes()), ("../x", b"1")],
+    );
+    let e = read_manifest_from_zip(&evil).unwrap_err();
+    assert!(matches!(e, InstallError::UnsafeEntry(_)), "{e:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 返回值里带着校验过的结构体() {
+    // 带着结构体是为了别让调用方再解析一遍文本：解析两遍就多一处失败点，
+    // 而且两遍之间文件可能已经被换掉。
+    let root = tmpdir("struct");
+    let zip = root.join("demo.zip");
+    let bytes = plugin_bytes();
+    make_zip(
+        &zip,
+        &[("manifest.json", manifest("{}").as_bytes()), (bin_name().as_str(), &bytes)],
+    );
+    let got = install_zip(&zip, &root.join("plugins")).expect("装上");
+    assert_eq!(got.manifest.id, got.id);
+    assert_eq!(got.manifest.version, got.version);
+    let _ = std::fs::remove_dir_all(&root);
+}

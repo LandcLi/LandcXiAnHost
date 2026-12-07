@@ -21,7 +21,6 @@ serde = { version = "1", features = ["derive"] }
 host-core = { path = "../../rust/host-core" }
 serde_json = "1"
 libloading = "0.8"
-zip = "2"
 dirs = "5"
 http = "1"
 url = "2"
