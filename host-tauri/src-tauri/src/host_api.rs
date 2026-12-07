@@ -298,10 +298,17 @@ impl HostApi {
             return Err(HostError::new("PATH_FORBIDDEN", "路径不得包含 .."));
         }
         let abs = data_dir.join(rel);
-        // canonicalize data_dir 防符号链接逃逸
+        // canonicalize 防符号链接逃逸。
+        //
+        // **两边都要去掉 Windows 的 `\\?\` 前缀再比。** 目标文件往往还不存在
+        // （写新文件就是这种情况），`canonicalize` 失败后只能回落到未规范化的
+        // `abs`；而 `data_dir` 是存在的、规范化后带 `\\?\` 前缀 —— 两个路径
+        // 一个带前缀一个不带，`starts_with` 永远为假，于是「写新文件」100% 报
+        // PATH_FORBIDDEN，而「写已存在的文件」正常。这个不对称只有真跑一次
+        // 才看得见（本仓库的 e2e 就是这么抓到的）。
         let canon_data = data_dir.canonicalize().unwrap_or_else(|_| data_dir.clone());
         let canon_abs = abs.canonicalize().unwrap_or_else(|_| abs.clone());
-        if !canon_abs.starts_with(&canon_data) {
+        if !host_core::path::is_within(&canon_data, &canon_abs) {
             return Err(HostError::new("PATH_FORBIDDEN", "path 超出插件数据目录"));
         }
         Ok(abs)

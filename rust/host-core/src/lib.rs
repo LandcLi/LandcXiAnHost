@@ -21,6 +21,7 @@ pub mod deps;
 pub mod grant;
 pub mod install;
 pub mod manifest;
+pub mod path;
 pub mod perm;
 pub mod plugin;
 
