@@ -529,6 +529,73 @@ void main() {
     expect(rt.installAndLoad(_zipPlugin(root), plugins), HostRuntime.codeNotGranted);
   });
 
+  test('撤销授权会把已加载的实例放掉（不靠调用方记得 unload）', () {
+    final root = Directory.systemTemp.createTempSync('xh-grant-revoke-live');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    final id = ins['id'] as String;
+
+    expect(rt.grant(plugins, id, allow: true)['state'], 'granted');
+    expect(rt.installAndLoad(_zipPlugin(root), plugins), 0, reason: '${rt.lastError()}');
+
+    // 前提：确实加载了、确实调得动。没有这两条，下面的「被拒」
+    // 也可能是它从来没跑起来过 —— 那种绿是假的。
+    expect(rt.abi, 3);
+    expect(rt.invoke('echo', {'message': 'before'})['ok'], true);
+
+    // 撤销：**只调 grant，故意不手动 unload()**（界面也不再手动调了）。
+    final g = rt.grant(plugins, id, allow: false);
+    expect(g['ok'], true, reason: '$g');
+    expect(g['state'], 'denied');
+    // 用 abi 判「实例还在不在」：`pluginId` 读的是 manifest，`unload()` 之后
+    // 它照样报这个 id —— 拿它当「已加载」会把没装看成装着。
+    expect(rt.abi, 0, reason: '撤销后内存里不该还留着这份实例');
+
+    final after = rt.invoke('echo', {'message': 'after'});
+    expect(after['ok'], false,
+        reason: '记录说已拒绝，却还能调 —— 界面显示撤销了，事实是它还在跑: $after');
+
+    // 正对照：重新同意后又跑得起来。少了这条，「被拒」也可能是插件坏了。
+    expect(rt.grant(plugins, id, allow: true)['state'], 'granted');
+    expect(rt.loadInstalled(plugins, id), 0, reason: '${rt.lastError()}');
+    expect(rt.invoke('echo', {'message': 'again'})['ok'], true);
+  });
+
+  test('撤销授权不会顺手杀掉别的插件', () {
+    final root = Directory.systemTemp.createTempSync('xh-grant-revoke-other');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    final id = ins['id'] as String;
+
+    expect(rt.grant(plugins, id, allow: true)['state'], 'granted');
+    expect(rt.installAndLoad(_zipPlugin(root), plugins), 0, reason: '${rt.lastError()}');
+
+    // 对一个**根本没装**的 id 说不：已加载的那个不能被牵连。
+    // 这条防的是「撤销谁都是 unload() 一下」那种写法 —— 运行时一次只装一个插件，
+    // 无脑 unload 会把当前这个也停掉，而调用方只会觉得「撤销别的插件，这个坏了」。
+    final other = rt.grant(plugins, 'landc.not-installed', allow: false);
+    expect(other['ok'], false, reason: '不存在的插件不该被写进记录: $other');
+    expect(rt.abi, 3, reason: '撤销别的插件把当前这个停掉了');
+    expect(rt.invoke('echo', {'message': 'still'})['ok'], true);
+  });
+
   test('授权：升级改了权限就重新变 needed，并指出新增项', () {
     final root = Directory.systemTemp.createTempSync('xh-grant-upgrade');
     final plugins = '${root.path}${Platform.pathSeparator}plugins';

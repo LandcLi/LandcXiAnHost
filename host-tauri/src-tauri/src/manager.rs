@@ -487,12 +487,26 @@ impl PluginManager {
     }
 
     /// 记录用户的决定（同意/拒绝）并返回记录之后的状态。
+    ///
+    /// **拒绝 = 不许跑，所以这里必须顺手把已加载的那份放掉。**
+    /// 只落盘不卸载是不够的：`ensure_loaded` 在「已经在 loaders 里」时直接
+    /// 返回 Ok，于是记录写着「已拒绝」、插件仍在内存里响应 invoke ——
+    /// 界面显示「已撤销」而它还在跑，这是最坏的那种不一致。
+    ///
+    /// 顺序是「先停实例，再落盘」：万一写盘失败，代价是「用户得再点一次」，
+    /// 而不是「记录说拒绝了、它还在跑」。
+    ///
+    /// 放在这个方法里而不是各个调用点：调用点现在有两个（命令、e2e），
+    /// 以后还会有更多；把顺序写在调用方，迟早有一处忘掉。
     pub fn decide_consent(
         &self,
         id: &str,
         allow: bool,
     ) -> Result<host_core::grant::Consent, ManifestError> {
         let m = self.get_manifest(id)?;
+        if !allow {
+            self.deactivate_force(id);
+        }
         let mut store = self.grants();
         if allow {
             store.grant(&m);
@@ -733,6 +747,15 @@ impl PluginManager {
     /// （两端同一份）。这里原来还有个 `deactivate` + `check_unload_safe`，
     /// 只在「依赖者已加载」时才拦，而且根本没被调用 —— 零引用的假保护
     /// 比没有保护更坏，所以删掉而不是修好。
+    /// 这个插件的 dll 现在是不是在内存里。
+    ///
+    /// 与 `running` 的区别：`running` 问的是「插件自己说在跑吗」（要调进去），
+    /// 这个只看宿主有没有持有加载器 —— 「撤销授权后实例真的被放掉了」这类断言
+    /// 只能用它，因为一调 `running` 就等于又把插件调起来了。
+    pub fn is_loaded(&self, id: &str) -> bool {
+        self.loaders.lock().unwrap().contains_key(id)
+    }
+
     pub(crate) fn deactivate_force(&self, id: &str) {
         // 先注销跨插件路由（防止 plugin.call 还能命中已 dispose 的 dll）
         self.host_api.unregister_plugin_handler(id);

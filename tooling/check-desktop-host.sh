@@ -24,18 +24,26 @@ if [ -n "${LANDC_TOOLCHAIN_ENV:-}" ] && [ -f "$LANDC_TOOLCHAIN_ENV" ]; then
   set -u
 fi
 
-echo "== 1/2 Rust 核心：全量测试（含 path 沙箱边界） =="
+echo "== 1/3 Rust 核心：全量测试（含 path 沙箱边界） =="
 (cd "$REPO/rust" && cargo test --workspace)
 
-echo "== 2/2 桌面无头自测：26 条断言 =="
+# **必须先构建。** 这一段原来是「找到 exe 就直接跑」，于是改完源码跑脚本，
+# 跑的是上一次留下的二进制，输出照样 26/26 全绿 —— 与 D058「变异后仍在测
+# 变异体」是同一个错误：验证动作和被测对象不是同一份。构建失败就结束，
+# 不给「旧二进制替新源码作证」留口子；也不提供 --no-build 这种开关。
+echo "== 2/3 构建桌面二进制 =="
+(cd "$REPO/host-tauri/src-tauri" && cargo build)
+
+echo "== 3/3 桌面无头自测：32 条断言 =="
 # 夹具二进制由 e2e 自己从 rust/target/debug 取（XIANHOST_FIXTURE_DLL 可覆盖），
 # 不依赖仓库里的 plugins/ —— 那个目录在 24e4928 里被删掉了（宿主仓库不承载插件源码）。
 BIN="$REPO/host-tauri/src-tauri/target/debug/landc-xian-host.exe"
 [ -x "$BIN" ] || BIN="$REPO/host-tauri/src-tauri/target/debug/landc-xian-host"
 if [ ! -x "$BIN" ]; then
-  echo "先构建一次：cd host-tauri/src-tauri && cargo build" >&2
+  echo "刚构建完却找不到二进制：$BIN" >&2
   exit 1
 fi
+echo "被测二进制：$BIN（$(ls -l --time-style=+%Y-%m-%dT%H:%M "$BIN" | awk '{print $6, $5" B"}')）"
 # e2e 默认按相对路径找夹具，所以从 src-tauri 目录跑
 (cd "$REPO/host-tauri/src-tauri" && "$BIN" --e2e)
 

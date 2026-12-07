@@ -262,13 +262,11 @@ pub fn host_shell_install_plugin_zip(
     };
 
     // 权限确认
-    // 权限展示：优先旧格式（迁移前的原始数组），无则用新结构化权限拼字
+    // 权限展示：优先旧格式（迁移前的原始数组），无则用 core 的摘要
     let perms = if !manifest.legacy_permissions.is_empty() {
         manifest.legacy_permissions.join("、")
-    } else if manifest.permissions.is_empty() {
-        "（无）".to_string()
     } else {
-        format_perms_summary(&manifest.permissions)
+        manifest.permissions.summary()
     };
     let detail = format!(
         "插件 ID：{}\n版本：v{}\n所需权限：{}\n来源：{}",
@@ -367,11 +365,8 @@ pub fn host_shell_set_plugin_consent(
     state: State<'_, Mutex<PluginManager>>,
 ) -> Result<ConsentResult, String> {
     let mgr = state.lock().unwrap();
-    // 拒绝时要把已经加载的那份放掉：用户的意思是不许跑，不能留着一个
-    // 之前加载好的实例继续在后台响应 invoke。
-    if !allow {
-        mgr.deactivate_force(&id);
-    }
+    // 「拒绝就停实例」这条在 `decide_consent` 里面做 —— 这里只转交决定。
+    // 放在命令里的话，第二个调用方（`--e2e`、以后的 CLI）就会漏掉它。
     mgr.decide_consent(&id, allow)
         .map(|c| consent_to_result(&id, c))
         .map_err(|e| e.message)
@@ -502,18 +497,6 @@ fn show_error(app: &AppHandle, title: &str, body: &str) {
         .title(title)
         .kind(MessageDialogKind::Error)
         .blocking_show();
-}
-
-/// 结构化权限拼成可读字符串（用于安装确认弹窗）
-fn format_perms_summary(p: &host_core::manifest::Permissions) -> String {
-    let mut parts = Vec::new();
-    if !p.db.is_empty() { parts.push(format!("db:{{{}}}", p.db.join(","))); }
-    if !p.fs.is_empty() { parts.push(format!("fs:{{{}}}", p.fs.join(","))); }
-    if !p.http.is_empty() { parts.push(format!("http:{{{}}}", p.http.join(","))); }
-    if !p.clipboard.is_empty() { parts.push(format!("clipboard:{{{}}}", p.clipboard.join(","))); }
-    if !p.notify.is_empty() { parts.push(format!("notify:{{{}}}", p.notify.join(","))); }
-    if !p.kv.is_empty() { parts.push(format!("kv:{{{}}}", p.kv.join(","))); }
-    if parts.is_empty() { "（无）".to_string() } else { parts.join("、") }
 }
 
 // ---------- 端到端自测（--e2e） ----------
@@ -754,6 +737,44 @@ pub fn run_e2e(mgr: &PluginManager) -> bool {
     );
     let r = mgr.invoke(&plugin_id, "ping", serde_json::json!({}));
     check!("ping ok=true（core.ping 无需声明）", r.ok);
+
+    // ---- 4b. 撤销授权：记录要写，**实例也要停** ----
+    // 这几条钉的是「拒绝 = 不许跑」落在哪一层。只落盘不停实例的话，
+    // 界面显示「已撤销」而插件还在内存里响应 invoke —— 状态与事实相反，
+    // 而且从外面看不出来（`ensure_loaded` 见已加载就直接 Ok）。
+    match mgr.decide_consent(&plugin_id, false) {
+        Ok(c) => check!(
+            "撤销后状态变 denied",
+            matches!(c, host_core::grant::Consent::Denied { .. })
+        ),
+        Err(e) => check!(format!("撤销授权失败: {}", e.message), false),
+    }
+    check!(
+        "撤销后实例真的被放掉了（不是只写了记录）",
+        !mgr.is_loaded(&plugin_id)
+    );
+    let after_revoke = mgr.invoke(&plugin_id, "echo", serde_json::json!({ "message": "x" }));
+    check!("撤销后 invoke 被拒", !after_revoke.ok);
+    check!(
+        "撤销后的拒绝理由是「曾被拒绝」",
+        after_revoke
+            .error
+            .as_ref()
+            .map(|e| e.message.contains("曾被拒绝"))
+            .unwrap_or(false)
+    );
+
+    // 正对照：再同意一次必须能恢复。没有这一条，上面「被拒」也可能是
+    // 插件在这之前就已经坏了（比如卸载残留），而断言照样绿。
+    match mgr.decide_consent(&plugin_id, true) {
+        Ok(c) => check!(
+            "重新同意后状态回到 granted",
+            matches!(c, host_core::grant::Consent::Granted)
+        ),
+        Err(e) => check!(format!("重新同意失败: {}", e.message), false),
+    }
+    let resumed = mgr.invoke(&plugin_id, "echo", serde_json::json!({ "message": "again" }));
+    check!("重新同意后 invoke 又能跑（正对照）", resumed.ok);
 
     // ---- 5. host_call 反向链路 + 闸门的两个方向 ----
     // 夹具的 `relay:` 把宿主信封**原样嵌进** `data.host`，外层恒 ok=true。

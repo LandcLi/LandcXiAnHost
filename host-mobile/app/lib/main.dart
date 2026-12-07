@@ -270,8 +270,9 @@ class _HostPageState extends State<HostPage> {
     });
   }
 
-  /// 撤销授权：留住插件、收回许可。拒绝的那份要先从内存里放掉 ——
-  /// 用户的意思是不许跑，不能留一个已加载的实例继续响应调用。
+  /// 撤销授权：留住插件、收回许可。
+  /// 已加载的实例由 `rt.grant(allow: false)` 自己放掉 —— 这里不再手动
+  /// `unload()`：那个顺序写在界面里，换一个调用方就会漏。
   void _revokeConsent(String id) {
     final rt = _rt;
     if (rt == null) {
@@ -284,7 +285,6 @@ class _HostPageState extends State<HostPage> {
       setState(() => _error = '撤销失败 code=${g['code']}  ${g['message']}');
       return;
     }
-    rt.unload();
     setState(() {
       _abi = 0;
       _consent = rt.consent(root, id);

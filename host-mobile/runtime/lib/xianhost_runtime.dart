@@ -307,8 +307,18 @@ class HostRuntime {
 
   /// 记录用户的决定。`allow: false` 同样要记 —— 否则下次启动会再问一遍，
   /// 而「用户已经说过不给」和「还没问过」是两件事。
+  ///
+  /// **`allow: false` 会先把已加载的那份放掉。** 只写记录不够：`loadInstalled`
+  /// 见「已经在内存里」就不会再问授权，于是记录写着「已拒绝」、插件仍在响应
+  /// invoke —— 界面说撤销了，事实是它还在跑。这条规则原来写在界面里
+  /// （`_revokeConsent` 手动 `unload()`），第二个调用方一定会忘，所以收进这里。
+  ///
+  /// 只有当前装着的**正是这个 id** 时才放：运行时装的是别的插件时不能顺手杀掉它。
   Map<String, Object?> grant(String pluginsRoot, String id, {required bool allow}) {
     _ensureAlive();
+    if (!allow && _isThisOneLoaded(id)) {
+      unload();
+    }
     final r = pluginsRoot.toNativeUtf8();
     final i = id.toNativeUtf8();
     try {
@@ -317,6 +327,16 @@ class HostRuntime {
       malloc.free(r);
       malloc.free(i);
     }
+  }
+
+  /// 现在内存里装着的，是不是这个 id。
+  ///
+  /// 两个条件都要：`abi != 0` 说明**确实有实例**（`pluginId` 读的是 manifest，
+  /// `unload()` 之后 manifest 还在，只看 id 会把「没装」当成「装着」）；
+  /// id 相等说明装的就是它（运行时装的是别的插件时，撤销这个 id 不能顺手杀掉那个）。
+  bool _isThisOneLoaded(String id) {
+    final cur = pluginId['id'];
+    return abi != 0 && cur == id;
   }
 
   /// 全部授权记录（设置页「我同意过什么」）。返回 `{ok, grants:[...], loadError}`。

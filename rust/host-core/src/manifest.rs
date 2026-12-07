@@ -94,6 +94,45 @@ impl Permissions {
             && self.plugin.is_empty() && self.ui.is_empty()
     }
 
+    /// 权限分组视图：`[("fs", ["read","write"]), ...]`，**只含非空组**，
+    /// 顺序固定（与 `perm::NAMESPACES` 一致）。
+    ///
+    /// 为什么不各宿主自己 `if !p.fs.is_empty()` 拼字符串：那样每多一个命名空间
+    /// 就要改 N 处，而漏改**没有任何信号** —— 桌面装插件的确认框就曾漏掉 `ui`，
+    /// 对着一个要往宿主界面上挂状态栏的插件显示「所需权限：（无）」。
+    /// 一份实现在 core 里，测试才能对着 `perm::NAMESPACES` 逐项穷举。
+    pub fn groups(&self) -> Vec<(&'static str, &Vec<String>)> {
+        let all: [(&'static str, &Vec<String>); 8] = [
+            ("db", &self.db),
+            ("fs", &self.fs),
+            ("http", &self.http),
+            ("clipboard", &self.clipboard),
+            ("notify", &self.notify),
+            ("kv", &self.kv),
+            ("plugin", &self.plugin),
+            ("ui", &self.ui),
+        ];
+        all.into_iter().filter(|(_, v)| !v.is_empty()).collect()
+    }
+
+    /// 给人看的一句话权限摘要（桌面安装确认框、日志、界面提示共用）。
+    ///
+    /// 形如 `fs:{read,write}、ui:{statusBar}`；一条都没有时返回「（无）」。
+    /// 措辞不属于界面：这里只负责「声明了哪些」，要不要翻译成
+    /// 「文件系统：只读」是界面的自由。
+    pub fn summary(&self) -> String {
+        let parts: Vec<String> = self
+            .groups()
+            .into_iter()
+            .map(|(ns, items)| format!("{ns}:{{{}}}", items.join(",")))
+            .collect();
+        if parts.is_empty() {
+            "（无）".to_string()
+        } else {
+            parts.join("、")
+        }
+    }
+
     /// UI 扩展点的**组件级**校验。
     ///
     /// 为什么不能只用 `allows("ui", "panel.create")`：那条路径按命名空间判，

@@ -10,6 +10,7 @@ import {
   type DependencyInfo,
   type DependentInfo,
   type UiState,
+  type ConsentState,
   type StatusBarItem,
   type Panel,
   type SidebarView,
@@ -31,6 +32,13 @@ const NS_LABELS: Record<string, string> = {
   notify: '通知',
   kv: '键值存储',
   plugin: '跨插件调用'
+}
+
+// 授权状态标签（后端 state 是字符串，未知值原样显示，不吞）
+const CONSENT_LABELS: Record<string, string> = {
+  granted: '已授权',
+  denied: '已拒绝',
+  needed: '需要确认'
 }
 
 // 权限标签中文说明（own / own_data_dir / * 等特殊值）
@@ -212,6 +220,17 @@ export default function App() {
       setDetailLoading(false)
     }
   }
+
+  // 授权变了之后重取详情：撤销授权会连带 unload，「运行状态」和「已加载」徽标
+  // 都过期了。这里**不切 view、不置 detailLoading** —— 只换数据，
+  // 否则用户点一下「撤销」整页先闪成「加载详情中…」。
+  const reloadDetail = useCallback(async (id: string) => {
+    try {
+      setDetail(await api.getPluginDetail(id))
+    } catch {
+      // 取不到就留着旧数据：授权动作本身已经成功了，不该因为它报错
+    }
+  }, [])
 
   const handleUninstall = async (id: string) => {
     setMessage(null)
@@ -399,6 +418,7 @@ export default function App() {
                     detail={detail}
                     onEmbed={() => handleEmbed(detail.manifest.id, detail.manifest.name)}
                     onOpenWindow={() => handleOpenWindow(detail.manifest.id)}
+                    onConsentChanged={() => reloadDetail(detail.manifest.id)}
                   />
                 )}
               </div>
@@ -789,11 +809,13 @@ const ICON_MAP: Record<string, string> = {
 function PluginDetailView({
   detail,
   onEmbed,
-  onOpenWindow
+  onOpenWindow,
+  onConsentChanged
 }: {
   detail: PluginDetail
   onEmbed: () => void
   onOpenWindow: () => void
+  onConsentChanged: () => void
 }) {
   const m = detail.manifest
 
@@ -827,6 +849,42 @@ function PluginDetailView({
       setTimeout(() => setAutoLoadMsg(null), 3000)
     }
   }, [m.id])
+
+  // ===== 授权 =====
+  // 授权状态是**独立于 detail 的一次查询**：它由 grants.json 决定，而
+  // detail 只描述磁盘上的 manifest。权限被改过之后两者会不一致，正是我们要显示的。
+  const [consent, setConsent] = useState<ConsentState | null>(null)
+  const [consentSaving, setConsentSaving] = useState(false)
+  const [consentMsg, setConsentMsg] = useState<string | null>(null)
+
+  const loadConsent = useCallback(async () => {
+    try {
+      setConsent(await api.getPluginConsent(m.id))
+    } catch (e) {
+      setConsentMsg(`读取授权状态失败: ${e}`)
+    }
+  }, [m.id])
+
+  useEffect(() => { loadConsent() }, [loadConsent])
+
+  const decideConsent = async (allow: boolean) => {
+    setConsentSaving(true)
+    setConsentMsg(null)
+    try {
+      const next = await api.setPluginConsent(m.id, allow)
+      setConsent(next)
+      setConsentMsg(
+        allow
+          ? '已记录同意。之后只有这份权限声明继续有效时才放行；权限一旦变动会重新问你。'
+          : '已撤销授权：在你的同意之前它不会被装载（已加载的那份已经放掉）。'
+      )
+      onConsentChanged()
+    } catch (e) {
+      setConsentMsg(`操作失败: ${e}`)
+    } finally {
+      setConsentSaving(false)
+    }
+  }
 
   return (
     <div className="detail-root">
@@ -911,6 +969,75 @@ function PluginDetailView({
             不影响功能，仅影响启动速度和内存占用。
           </p>
         </div>
+      </section>
+
+      {/* 授权：这份许可绑定权限指纹，不是版本号 */}
+      <section className="detail-section">
+        <div className="detail-section-title">
+          授权
+          <span className="detail-section-subtitle">
+            记的是「你同意的是哪一组权限」——权限变一条就要重新确认，改版本号不算
+          </span>
+        </div>
+        {!consent ? (
+          <div className="detail-empty">{consentMsg ?? '读取授权状态…'}</div>
+        ) : (
+          <div className="consent-box">
+            <div className="consent-row">
+              <span className={`consent-badge consent-${consent.state}`}>
+                {CONSENT_LABELS[consent.state] ?? consent.state}
+              </span>
+              <div className="consent-text">
+                <div className="consent-title">{consent.message}</div>
+                {consent.state === 'needed' && (consent.added.length > 0 || consent.removed.length > 0) && (
+                  <div className="consent-diff">
+                    {consent.added.length > 0 && (
+                      <div className="consent-diff-line">
+                        <span className="consent-diff-tag consent-diff-add">新增</span>
+                        {consent.added.map((p, i) => (
+                          <code key={i} className="consent-pill">{p}</code>
+                        ))}
+                      </div>
+                    )}
+                    {consent.removed.length > 0 && (
+                      <div className="consent-diff-line">
+                        <span className="consent-diff-tag consent-diff-del">移除</span>
+                        {consent.removed.map((p, i) => (
+                          <code key={i} className="consent-pill">{p}</code>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {consent.state === 'denied' && consent.decidedAtUnix > 0 && (
+                  <div className="consent-when">
+                    拒绝于 {new Date(consent.decidedAtUnix * 1000).toLocaleString()}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="consent-actions">
+              {consent.state === 'granted' ? (
+                <button
+                  className="btn btn-danger"
+                  disabled={consentSaving}
+                  onClick={() => decideConsent(false)}
+                >
+                  {consentSaving ? '处理中…' : '撤销授权'}
+                </button>
+              ) : (
+                <button
+                  className="btn btn-primary"
+                  disabled={consentSaving}
+                  onClick={() => decideConsent(true)}
+                >
+                  {consentSaving ? '处理中…' : '同意这些权限'}
+                </button>
+              )}
+            </div>
+            {consentMsg && <div className="consent-note">{consentMsg}</div>}
+          </div>
+        )}
       </section>
 
       {/* 运行状态 */}

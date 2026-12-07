@@ -184,6 +184,23 @@ export interface InstallResult {
   message?: string
 }
 
+/**
+ * 授权状态（与 Rust 的 ConsentResult 对齐）。
+ *
+ * `state` 是字符串而不是联合枚举的反面：后端故意用字符串，前端也只做分支渲染，
+ * 所以这里按 `'granted' | 'denied' | 'needed'` 声明、渲染时留一个兜底分支。
+ */
+export interface ConsentState {
+  state: 'granted' | 'denied' | 'needed'
+  /** `needed` 时是「这次比上次多要了什么」（形如 fs:write），首次询问是全量 */
+  added: string[]
+  /** `needed` 时是「这次不再要什么」 */
+  removed: string[]
+  decidedAtUnix: number
+  /** 后端拼好的一句话，界面直接显示，避免两端各写一套措辞 */
+  message: string
+}
+
 export const api = {
   getHostInfo: (): Promise<HostInfo> => invoke('host_get_host_info'),
   getPlugins: (): Promise<PluginSummary[]> => invoke('host_shell_get_plugins'),
@@ -204,7 +221,18 @@ export const api = {
     invoke('host_shell_toolbar_click', { pluginId, buttonId }),
   installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
-  uninstallPlugin: (id: string): Promise<boolean> => invoke('host_shell_uninstall_plugin', { id }),
+  /** `force=true` 才无视依赖者；默认走安全那条（有依赖者会被后端拒掉并弹错） */
+  uninstallPlugin: (id: string, force?: boolean): Promise<boolean> =>
+    invoke('host_shell_uninstall_plugin', { id, force }),
+  /** 查授权状态；`needed` 表示没记录或权限变过，必须重新问 */
+  getPluginConsent: (id: string): Promise<ConsentState> =>
+    invoke('host_shell_get_plugin_consent', { id }),
+  /**
+   * 记录用户的决定。拒绝时后端会先 `unload` —— 用户说不许跑，
+   * 就不能留着一个已加载的实例继续响应调用。
+   */
+  setPluginConsent: (id: string, allow: boolean): Promise<ConsentState> =>
+    invoke('host_shell_set_plugin_consent', { id, allow }),
   /// 切换「启动时自动加载」开关：null 表示清除覆盖回到 manifest 默认值
   setPluginAutoload: (id: string, autoLoad: boolean | null): Promise<boolean> =>
     invoke('host_shell_set_plugin_autoload', { id, autoLoad })

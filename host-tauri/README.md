@@ -70,14 +70,29 @@ manifest 拼成一个 zip，走 `install_from_zip` 装进去。它不读仓库�
 
 数据目录用临时目录，跑完删掉 —— 自测会安装、卸载、写授权，不能落在用户那套里。
 
+### 界面上的授权（插件详情页）
+装完不等于能跑：`ensure_loaded` 前面有授权闸门（D079）。所以详情页必须给出入口，
+并把人需要判断的东西摆出来 —— 否则用户只会看到「安装成功」紧接着「权限尚未授权」，无处可点。
+
+- 状态三态：已授权 / 已拒绝 / 需要确认；`needed` 时把**这次多要了什么、不再要什么**
+  列出来（首次询问就是全量）。这些字符串由后端给（`fs:write` 这种），界面只渲染。
+- 动作两个：`granted` 时只能「撤销授权」，否则只能「同意这些权限」。
+- **撤销 = 停实例**：`setPluginConsent(id, false)` → `Manager::decide_consent` 内部
+  先 `deactivate_force` 再落盘。界面**不**自己 unload —— 那条顺序写在调用方，
+  第二个调用方（`--e2e`、以后的 CLI）就会漏。
+- 权限文本（安装确认框那句「所需权限：fs:{read,write}」）由 `host_core` 的
+  `Permissions::summary()` 生成，桌面与 C ABI 共用一个实现。
+
 ### 前端独立构建
 ```bash
-pnpm build
+npm install     # 首次：仓库里没有 node_modules，也没有 package-lock
+npm run build   # 产物在 dist/（tauri dev / build 会自己调它）
+npm exec tsc -- --noEmit   # 只做类型检查，不起窗口也能验
 ```
 
 ### 打包发布
 ```bash
-pnpm tauri:build
+npm run tauri:build
 # 产物在 src-tauri/target/release/bundle/
 ```
 
