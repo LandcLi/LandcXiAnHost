@@ -145,6 +145,7 @@ manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一�
 | 卸载正在跑的那个：先停实例再删（Windows 上 DLL 映射着时删不掉）；被 314 拒绝时**不**停实例 | Android 上「`unlink` 成功但实例还活着」那条分支（Windows 上第一次尝试必失败，走不到） |
 | 升级正在跑的那个：装得进去、装完还能调（覆盖安装靠 `rename` 挪开旧目录，不是先删） | 跑的是**新二进制**这一点（夹具只有一份二进制，`pluginId` 读 manifest，证不了 dlopen 的是新文件） |
 | `fs` 在核心里：`relay:fs.write` 真的写进 `.data/<id>`，未声明的 `read` 被拒（`PERMISSION_DENIED`），`..` 被拒（`PATH_FORBIDDEN`）且外面没有落文件 | 真机上的文件权限（同一份代码，路径未验） |
+| `kv` 在核心里：`relay:kv.set` 后读得回来、值落盘到 `.data/<id>/kv.json`、没存过的键给 `null` | 真机上的持久化（同一份代码，路径未验） |
 | 重启后重新打开：`loadInstalled` 读回 manifest+binary，未授权仍 313 | |
 | 交叉编译 arm64-v8a / x86_64，19+3 个导出符号齐 | |
 | APK 里两个 ABI 都有 `.so`，`kernel_blob` 含 `relay:fs.read` 与 `xianhost_gate` | |
@@ -160,7 +161,7 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
 
 | 层 | 谁实现 | 有哪些 |
 | --- | --- | --- |
-| 核心（`host_core::hostcall`） | 两端同一份 Rust | `fs`（read/write/list/stat + 沙箱） |
+| 核心（`host_core::hostcall`） | 两端同一份 Rust | `fs`（read/write/list/stat + 沙箱）、`kv`（get/set/delete，落 `kv.json`） |
 | 注入（`HostBridge`） | 桌面 `host_api` / 移动 Dart 壳 | `db` `http` `clipboard` `notify` `kv` `ui` `plugin` `core` |
 
 移动端的 `xianhost_load` 给插件的**不是** Dart 的 `(ctx, fn)`，而是核心里那层

@@ -1,4 +1,4 @@
-//! 能在核心里直接答的 `host_call` 命名空间（目前只有 `fs`）。
+//! 能在核心里直接答的 `host_call` 命名空间：`fs` 与 `kv`。
 //!
 //! 为什么要搬进来：`fs` 是**纯 std** 的一段（读/写/列/stat + 沙箱边界），
 //! 而它原来只长在桌面壳里（`host-tauri` 的 `host_api::fs_op`）。移动端因此
@@ -154,5 +154,113 @@ impl FsHost {
             }
             _ => Err(HostCallError::new("UNKNOWN_OP", format!("未知 fs 操作: {op}"))),
         }
+    }
+}
+
+/// 插件自己的键值存储：`<data_dir>/kv.json`（一个对象）。
+///
+/// 为什么进 core：桌面原来有一份（带进程内缓存的 `kv_cache`），移动端没有 ——
+/// 于是「插件存点配置」这件事在手机上根本不可能。缓存也是坑：同一份文件、
+/// 两个宿主、两份缓存，谁先写谁后写全凭运气。这里**不做缓存**，
+/// 每次读-改-写，写用 `tmp + rename` 保住「要么旧要么新」。
+pub struct KvHost {
+    path: PathBuf,
+}
+
+impl KvHost {
+    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self {
+            path: data_dir.as_ref().join("kv.json"),
+        }
+    }
+
+    /// 读成对象。文件不存在、内容坏掉、不是对象 —— 一律当空对象。
+    ///
+    /// 「坏文件当空」是有意的：kv 里装的是插件的偏好设置，为它拒绝整个
+    /// 插件的调用不值得；但**也不能悄悄覆盖掉**，所以 `set` 会整体重写、
+    /// 坏内容在那里丢了 —— 这一点写在这里，免得以后有人以为它无损。
+    fn load(&self) -> serde_json::Map<String, Value> {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, obj: &serde_json::Map<String, Value>) -> Result<(), HostCallError> {
+        if let Some(p) = self.path.parent() {
+            std::fs::create_dir_all(p)
+                .map_err(|e| HostCallError::new("IO", format!("kv 建目录: {e}")))?;
+        }
+        let text = serde_json::to_string_pretty(&Value::Object(obj.clone()))
+            .map_err(|e| HostCallError::new("IO", format!("kv 序列化: {e}")))?;
+        // 先写临时文件再换名：直接 write 到目标，写到一半崩掉就是一个
+        // 「合法 JSON 的前半段」—— 下次读会静默回落到空对象，用户的设置没了。
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(|e| HostCallError::new("IO", format!("kv 写: {e}")))?;
+        std::fs::rename(&tmp, &self.path)
+            .map_err(|e| HostCallError::new("IO", format!("kv 换名: {e}")))?;
+        Ok(())
+    }
+
+    pub fn dispatch(&self, ns: &str, op: &str, params: &Value) -> Option<Result<Value, HostCallError>> {
+        if ns != "kv" {
+            return None;
+        }
+        Some(self.op(op, params))
+    }
+
+    fn op(&self, op: &str, params: &Value) -> Result<Value, HostCallError> {
+        let key = params
+            .get("key")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| HostCallError::new("BAD_PARAMS", "缺 key"))?
+            .to_string();
+        match op {
+            "get" => {
+                let obj = self.load();
+                Ok(json!({ "value": obj.get(&key).cloned().unwrap_or(Value::Null) }))
+            }
+            "set" => {
+                let value = params.get("value").cloned().unwrap_or(Value::Null);
+                let mut obj = self.load();
+                obj.insert(key, value);
+                self.save(&obj)?;
+                Ok(json!({ "set": true }))
+            }
+            "delete" => {
+                let mut obj = self.load();
+                let removed = obj.remove(&key).is_some();
+                if removed {
+                    self.save(&obj)?;
+                }
+                Ok(json!({ "deleted": removed }))
+            }
+            _ => Err(HostCallError::new("UNKNOWN_OP", format!("未知 kv 操作: {op}"))),
+        }
+    }
+}
+
+/// 宿主把 `host_call` 交给它时的那一个入口：`fs` / `kv` 归核心，
+/// 其余返回 `None` 由各自的壳接着做。
+///
+/// 两个结构体各自持有数据目录，但**宿主只该看到这一个类型** —— 否则
+/// 「哪些命名空间归核心」这件事会漏到每个宿主里各写一份 if。
+pub struct LocalHosts {
+    data_dir: PathBuf,
+}
+
+impl LocalHosts {
+    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+        Self {
+            data_dir: data_dir.as_ref().to_path_buf(),
+        }
+    }
+
+    pub fn dispatch(&self, ns: &str, op: &str, params: &Value) -> Option<Result<Value, HostCallError>> {
+        if let Some(r) = FsHost::new(&self.data_dir).dispatch(ns, op, params) {
+            return Some(r);
+        }
+        KvHost::new(&self.data_dir).dispatch(ns, op, params)
     }
 }

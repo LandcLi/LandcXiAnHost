@@ -9,7 +9,7 @@
 //! - `perm`：`host_call` 的权限闸门（方法级 + 参数级，两端唯一的判据）
 //! - `plugin`：dlopen + ABI v2/v3 调用 + 缓冲区协议
 //!
-//! **`host_call` 的实现分两层。** 纯 std、与平台无关的那部分（目前只有 `fs`）
+//! **`host_call` 的实现分两层。** 纯 std、与平台无关的那部分（`fs`、`kv`）
 //! 在 `hostcall` 里，两端共用一份 —— 否则「桌面有、移动没有」会长期没人发现，
 //! 因为声明了 `permissions.fs` 的插件在移动端只会拿到 `NOT_IMPLEMENTED`。
 //! 其余依赖平台/UI 的命名空间（`db`/`http`/`clipboard`/`notify`/`ui`/`plugin`）
@@ -29,6 +29,6 @@ pub mod perm;
 pub mod plugin;
 
 pub use grant::{Consent, Grant, GrantStore};
-pub use hostcall::{FsHost, HostCallError};
+pub use hostcall::{FsHost, HostCallError, KvHost, LocalHosts};
 pub use perm::{check as check_host_call, Denial, ALWAYS_ALLOWED, NAMESPACES};
 pub use plugin::{HostBridge, HostCallFn, HostErrorCode, InvokeEnvelope, InvokeError, PluginInstance};

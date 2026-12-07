@@ -48,9 +48,9 @@ echo "== 1/4 Rust 核心：编译 + 闭环测试（真 cdylib） =="
 echo "== 2/4 Dart 依赖 =="
 (cd "$REPO/host-mobile/runtime" && "$DART" pub get)
 
-echo "== 3/4 Dart 当宿主：36 条断言 =="
+echo "== 3/4 Dart 当宿主：37 条断言 =="
 # 权限闸门 / 安装 / 生命周期 / 用户授权 / 撤销即停实例 / 依赖保护 /
-# 重启重开 / 数据目录 / 卸载正在跑的那个 / 升级正在跑的那个 / fs 落在核心里
+# 重启重开 / 数据目录 / 卸载正在跑的那个 / 升级正在跑的那个 / fs 与 kv 落在核心里
 (cd "$REPO/host-mobile/runtime" && "$DART" test)
 
 echo "== 4/4 Flutter 壳：demoHostCall 的 5 条 =="

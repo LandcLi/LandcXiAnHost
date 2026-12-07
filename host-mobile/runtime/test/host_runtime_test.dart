@@ -927,6 +927,44 @@ void main() {
         reason: '拒绝之前已经把文件写出去了');
   });
 
+  test('kv 在核心里：relay:kv.set 后拿得到，且落盘到 .data/<id>/kv.json', () {
+    final root = Directory.systemTemp.createTempSync('xh-kv');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final zip = _zipPlugin(root, permsJson: '{"kv": ["own"]}');
+    final ins = rt.install(zip, plugins);
+    final id = ins['id'] as String;
+    expect(rt.grant(plugins, id, allow: true)['ok'], true);
+    expect(rt.installAndLoad(zip, plugins), 0, reason: '${rt.lastError()}');
+
+    Map<String, Object?> host(Map<String, Object?> env) =>
+        ((env['data'] as Map)['host'] as Map).cast<String, Object?>();
+
+    final w = rt.invoke('relay:kv.set', {'key': 'theme', 'value': 'dark'});
+    expect(host(w)['ok'], true, reason: '核心里该有 kv.set 了: $w');
+
+    final r = rt.invoke('relay:kv.get', {'key': 'theme'});
+    final got = (host(r)['data'] as Map)['value'];
+    expect(got, 'dark', reason: '存了却读不出来: $r');
+
+    // 落盘：不是活在内存里（换宿主/重启要还在）
+    final kvFile = File('${ins['dataDir']}${Platform.pathSeparator}kv.json');
+    expect(kvFile.existsSync(), true, reason: 'kv 没落盘');
+    expect(kvFile.readAsStringSync(), contains('dark'));
+
+    // 没存过的键：null，而不是报错（插件第一次读配置就是这个形状）
+    final miss = rt.invoke('relay:kv.get', {'key': 'nope'});
+    expect(host(miss)['ok'], true);
+    expect((host(miss)['data'] as Map)['value'], isNull);
+  });
+
   // ---------- 重启后重新打开 ----------
   //
   // 移动端原来只有「装 + 立刻加载」：应用一重启，插件还在磁盘上，却没有任何

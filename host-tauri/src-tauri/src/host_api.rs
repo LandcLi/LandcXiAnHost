@@ -126,7 +126,6 @@ pub struct HostApi {
     /// HTTP 客户端（ureq，Send+Sync，无内部状态）
     http_agent: ureq::Agent,
     /// KV 存储：每个插件一个 JSON 文件，内存缓存
-    kv_cache: Mutex<HashMap<String, Value>>,
     /// 审计日志路径
     audit_log_path: PathBuf,
     /// 跨插件调用路由表：plugin_id → PluginHandler（含 fn_invoke 函数指针 + 独立 buffer）
@@ -148,7 +147,6 @@ impl HostApi {
             app_data_dir,
             db_conns: Mutex::new(HashMap::new()),
             http_agent,
-            kv_cache: Mutex::new(HashMap::new()),
             audit_log_path: audit_log,
             plugin_handlers: Mutex::new(HashMap::new()),
             ui_registry: Arc::new(Mutex::new(UiRegistry::new())),
@@ -392,58 +390,19 @@ impl HostApi {
     }
 
     // ---------- KV ----------
+    /// `kv` 也搬进了 `host_core::hostcall`（D090）：桌面原来那份带进程内缓存
+    /// （`kv_cache`），移动端没有 —— 「插件存点配置」在手机上根本不可能。
+    /// 缓存是性能优化，但同一份文件两个宿主两份缓存就是 bug 源，先去掉。
     fn kv_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
-        let key = params.get("key").and_then(|v| v.as_str())
-            .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 key"))?;
-        let kv_path = self.app_data_dir.join("plugin-data").join(plugin_id).join("kv.json");
-
-        match op {
-            "get" => {
-                let mut cache = self.kv_cache.lock().unwrap();
-                if !cache.contains_key(plugin_id) {
-                    let val: Value = std::fs::read_to_string(&kv_path)
-                        .ok()
-                        .and_then(|s| serde_json::from_str(&s).ok())
-                        .unwrap_or(Value::Object(Default::default()));
-                    cache.insert(plugin_id.to_string(), val);
-                }
-                let val = cache.get(plugin_id).unwrap().get(key).cloned().unwrap_or(Value::Null);
-                Ok(serde_json::json!({ "value": val }))
-            }
-            "set" => {
-                let value = params.get("value").cloned().unwrap_or(Value::Null);
-                let mut cache = self.kv_cache.lock().unwrap();
-                let entry = cache.entry(plugin_id.to_string())
-                    .or_insert_with(|| Value::Object(Default::default()));
-                if let Some(obj) = entry.as_object_mut() {
-                    obj.insert(key.to_string(), value);
-                } else {
-                    *entry = serde_json::json!({ key: value });
-                }
-                let snapshot = entry.clone();
-                drop(cache);
-                if let Some(p) = kv_path.parent() {
-                    let _ = std::fs::create_dir_all(p);
-                }
-                std::fs::write(&kv_path, serde_json::to_string_pretty(&snapshot).unwrap_or_default())
-                    .map_err(|e| HostError::new("IO", format!("kv save: {e}")))?;
-                Ok(serde_json::json!({ "set": true }))
-            }
-            "delete" => {
-                let mut cache = self.kv_cache.lock().unwrap();
-                let removed = cache.entry(plugin_id.to_string())
-                    .or_insert_with(|| Value::Object(Default::default()))
-                    .as_object_mut()
-                    .and_then(|o| o.remove(key));
-                if let Some(entry) = cache.get(plugin_id) {
-                    let snapshot = entry.clone();
-                    drop(cache);
-                    let _ = std::fs::write(&kv_path, serde_json::to_string_pretty(&snapshot).unwrap_or_default());
-                }
-                Ok(serde_json::json!({ "deleted": removed.is_some() }))
-            }
-            _ => Err(HostError::new("UNKNOWN_OP", format!("未知 kv 操作: {op}"))),
-        }
+        host_core::hostcall::LocalHosts::new(self.plugin_data_dir(plugin_id))
+            .dispatch("kv", op, &params)
+            .unwrap_or_else(|| {
+                Err(host_core::hostcall::HostCallError::new(
+                    "UNKNOWN_NS",
+                    "kv_op 收到的不是 kv 命名空间",
+                ))
+            })
+            .map_err(|e| HostError::new(e.code, e.message))
     }
 
     // ---------- Plugin（跨插件调用）----------
