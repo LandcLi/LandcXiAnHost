@@ -281,6 +281,67 @@ fn 重装同一插件会覆盖且不留中间目录() {
 }
 
 #[test]
+fn 覆盖安装不动用户数据目录() {
+    // 这条钉的是「数据与安装目录分开」。原来移动端把安装目录当数据目录传给插件，
+    // 于是升一次级 = 整目录替换 = 插件的库和文件全没，且没有任何报错。
+    let root = tmpdir("datadir");
+    let plugins = root.join("plugins");
+    let bytes = plugin_bytes();
+
+    let v1 = root.join("v1.zip");
+    make_zip(
+        &v1,
+        &[("manifest.json", manifest("{}").as_bytes()), (bin_name().as_str(), &bytes)],
+    );
+    let a = install_zip(&v1, &plugins).expect("第一次装");
+    std::fs::create_dir_all(&a.data_dir).expect("建数据目录");
+    let marker = a.data_dir.join("state.json");
+    std::fs::write(&marker, b"{\"n\":1}").expect("写数据");
+
+    let v2 = root.join("v2.zip");
+    make_zip(
+        &v2,
+        &[("manifest.json", manifest("{}").as_bytes()), (bin_name().as_str(), &bytes)],
+    );
+    let b = install_zip(&v2, &plugins).expect("升级装");
+    assert_eq!(b.data_dir, a.data_dir, "同 id 的数据目录必须还是那一个");
+    assert!(marker.is_file(), "覆盖安装把用户数据删了");
+    assert_eq!(std::fs::read(&marker).unwrap(), b"{\"n\":1}");
+
+    // 正对照：安装目录确实换了内容（否则上面那条也可能是「什么都没做」）
+    assert!(!b.dir.join("state.json").exists(), "数据不该混进安装目录");
+    // 形状判据放在行为判据之后：位置一错，「升级后数据还在吗」这条根本走不到，
+    // 只留位置检查会得到一个「永远先红、永远说不清后果」的测试。
+    assert!(
+        !a.data_dir.starts_with(&a.dir),
+        "数据目录 {:?} 在安装目录 {:?} 里面 —— 换版本时一定会被一起删掉",
+        a.data_dir,
+        a.dir
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 数据目录不出现在插件列表里() {
+    // `.data` 若被当成插件，用户会在列表里看到一个「没有可读的 manifest.json」的
+    // 不健康条目 —— 而那是宿主自己造的目录。
+    let root = tmpdir("datahidden");
+    let plugins = root.join("plugins");
+    let zip = root.join("demo.zip");
+    make_zip(
+        &zip,
+        &[("manifest.json", manifest("{}").as_bytes()), (bin_name().as_str(), &plugin_bytes())],
+    );
+    let p = install_zip(&zip, &plugins).expect("装");
+    assert!(p.data_dir.is_dir(), "装完就该有数据目录");
+
+    let listed = host_core::install::list_installed(&plugins).expect("列");
+    assert_eq!(listed.len(), 1, "只该有一个插件，实际 {:?}", listed.iter().map(|s| &s.id).collect::<Vec<_>>());
+    assert_eq!(listed[0].id, p.id);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn manifest_指的文件不在包里就拒() {
     let root = tmpdir("missingbin");
     let zip = root.join("nobin.zip");

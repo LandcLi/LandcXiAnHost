@@ -394,8 +394,12 @@ class HostRuntime {
   /// 安装并在同一步里设好 manifest、加载二进制。返回 0 或 3xx。
   ///
   /// 这是移动端的正常路径：id / 版本 / 权限全部来自包里的 manifest，
-  /// 不让调用方手填。`dataDir` 用安装目录 —— 插件自己的目录，
-  /// 与桌面那边「按 plugin_id 分目录」的效果一致。
+  /// 不让调用方手填。
+  ///
+  /// `dataDir` 用 ABI 回的 `dataDir`（`<plugins_root>/.data/<id>`），**不是**
+  /// 安装目录。这条以前写的是「用安装目录，与桌面按 plugin_id 分目录效果一致」——
+  /// 效果并不一致：安装目录在换版本时被整目录替换，插件的数据与库会跟着消失，
+  /// 而且没有报错（插件只是失忆）。
   ///
   /// **加载前必查授权。** 首次安装一定返回 [codeNotGranted]：包里的权限用户
   /// 还没看过，宿主不能替他说同意。调用方应当先 `install` 拿到 manifest、
@@ -411,7 +415,8 @@ class HostRuntime {
     if (!_isGranted(pluginsRoot, id)) return codeNotGranted;
     final rc = setManifest(jsonEncode(r['manifest']));
     if (rc != 0) return rc;
-    return load(r['binary'] as String, dataDir: r['dir'] as String);
+    return load(r['binary'] as String,
+        dataDir: (r['dataDir'] as String?) ?? (r['dir'] as String));
   }
 
   /// 只认 `granted` 一个状态：`needed`（没问过 / 权限变了）与 `denied`

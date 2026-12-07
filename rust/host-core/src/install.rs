@@ -27,6 +27,27 @@ use crate::manifest::{validate_manifest, current_platform, PluginManifest};
 /// 别各写一份字面量 —— 改一处漏一处是这类代码最常见的事故。
 pub const MANIFEST_NAME: &str = "manifest.json";
 
+/// 插件**数据**目录名（在 `plugins_root` 下，与安装目录并列）。
+///
+/// 为什么不放在安装目录里：`install_zip` 换版本是**整目录替换**
+///（旧目录挪到 `.trash-*` 再删），数据放在里面就会随升级一起消失。
+/// 那种丢失是静默的 —— 插件只是「失忆」了，宿主这边一行报错都没有。
+/// 桌面宿主早就把数据放 `<app_data>/plugin-data/<id>`，移动端原来直接把
+/// 安装目录当数据目录传进去（两件事两种实现，D074 那一族）。
+///
+/// 点开头是**必须的**：`list_installed` 遍历 `plugins_root` 时跳过点开头的
+/// 目录（它已经跳过 `.tmp-*` / `.trash-*`），否则 `.data` 会以
+/// 「没有可读的 manifest.json」的不健康插件出现在用户的插件列表里。
+pub const DATA_DIR_NAME: &str = ".data";
+
+/// `<plugins_root>/.data/<id>` —— 这个插件的用户数据。
+///
+/// 卸载**不删**它（与桌面一致）：重装同 id 时配置与数据还在。
+/// 要清干净得显式做，这是产品决定，已记在决策里等拍板。
+pub fn data_dir(plugins_root: &Path, id: &str) -> PathBuf {
+    plugins_root.join(DATA_DIR_NAME).join(id)
+}
+
 /// 安装成功的结果。`manifest_json` 一并给出，免得调用方再读一次文件
 /// （读完到用之间文件可能已经被换掉）。
 #[derive(Debug, Clone)]
@@ -42,6 +63,9 @@ pub struct InstalledPlugin {
     /// 校验过的结构体。带着它，调用方不必再解析一遍文本
     /// （解析两遍就是两处可能失败的地方）。
     pub manifest: PluginManifest,
+    /// 用户数据目录（`<plugins_root>/.data/<id>`），与安装目录**分开**。
+    /// 覆盖安装只换安装目录，这里一个字节都不动。
+    pub data_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +248,14 @@ pub fn install_zip(zip_path: &Path, plugins_root: &Path) -> Result<InstalledPlug
         )));
     }
 
+    // 数据目录在这里建：目录不存在时插件 `plugin_init` 拿到的是一个
+    // 「存在但打不开」的路径，各家插件的反应不一样（有的直接失败）。
+    // 建在这里也顺手保证了 `.data` 的存在，不必等第一次加载。
+    let data = data_dir(plugins_root, &manifest.id);
+    if let Err(e) = fs::create_dir_all(&data) {
+        return Err(InstallError::Io(format!("建数据目录 {data:?}: {e}")));
+    }
+
     Ok(InstalledPlugin {
         id: manifest.id.clone(),
         version: manifest.version.clone(),
@@ -231,6 +263,7 @@ pub fn install_zip(zip_path: &Path, plugins_root: &Path) -> Result<InstalledPlug
         binary: bin_abs,
         manifest_json,
         manifest,
+        data_dir: data,
     })
 }
 
@@ -435,6 +468,7 @@ pub fn resolve_installed(
             binary.display()
         )));
     }
+    let data = data_dir(plugins_root, &manifest.id);
     Ok(InstalledPlugin {
         id: manifest.id.clone(),
         version: manifest.version.clone(),
@@ -442,6 +476,7 @@ pub fn resolve_installed(
         binary,
         manifest_json,
         manifest,
+        data_dir: data,
     })
 }
 

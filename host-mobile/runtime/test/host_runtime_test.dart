@@ -373,6 +373,35 @@ void main() {
     expect((env['data'] as Map)['echo']['s'], '装完就能用');
   });
 
+  test('覆盖安装不动插件数据（dataDir 与安装目录分开）', () {
+    final root = Directory.systemTemp.createTempSync('xh-datadir');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final zip = _zipPlugin(root);
+    final ins = rt.install(zip, plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    final dataDir = ins['dataDir'] as String;
+    expect(dataDir, isNotEmpty, reason: 'ABI 必须回 dataDir —— 只回 dir 的话调用方只能猜');
+    expect(dataDir, isNot(ins['dir']), reason: '数据目录不能等于安装目录（换版本会连数据一起删）');
+
+    final marker = File('$dataDir${Platform.pathSeparator}state.json');
+    marker.createSync(recursive: true);
+    marker.writeAsStringSync('{"n":1}');
+
+    // 覆盖安装（同 id、同版本也是「换一次目录」）
+    final again = rt.install(zip, plugins);
+    expect(again['ok'], true, reason: '$again');
+    expect(marker.existsSync(), true, reason: '覆盖安装把插件数据删了');
+    expect(marker.readAsStringSync(), '{"n":1}');
+  });
+
   test('包里缺二进制：安装 312，且没有半装好的目录', () {
     final root = Directory.systemTemp.createTempSync('xh-install-bad');
     addTearDown(() {

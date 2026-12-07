@@ -433,11 +433,16 @@ pub unsafe extern "C" fn xianhost_install(
     let s = match reply {
         Ok(p) => {
             // manifest_json 已经是合法 JSON，直接内嵌；其余字段逐个转义
+            // `dataDir` 与 `dir` 是**两个**位置：`dir` 是安装目录（换版本会整目录
+            // 替换），`dataDir` 是用户数据（换版本一个字节都不动）。
+            // 原来只回 `dir`，Dart 侧就拿它当 `dataDir` 传给插件 —— 升级一次
+            // 插件的库和数据全没了，而宿主这边没有任何报错。
             format!(
-                r#"{{"ok":true,"id":{},"version":{},"dir":{},"binary":{},"manifest":{}}}"#,
+                r#"{{"ok":true,"id":{},"version":{},"dir":{},"dataDir":{},"binary":{},"manifest":{}}}"#,
                 serde_json::to_string(&p.id).unwrap_or_else(|_| "\"\"".into()),
                 serde_json::to_string(&p.version).unwrap_or_else(|_| "\"\"".into()),
                 serde_json::to_string(&p.dir.to_string_lossy()).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&p.data_dir.to_string_lossy()).unwrap_or_else(|_| "\"\"".into()),
                 serde_json::to_string(&p.binary.to_string_lossy()).unwrap_or_else(|_| "\"\"".into()),
                 p.manifest_json
             )
@@ -579,7 +584,9 @@ pub unsafe extern "C" fn xianhost_load_installed(
         let bridge = rt.bridge.unwrap_or(HostBridge { ctx: 0, call: no_host_call });
         let instance = PluginInstance::load(
             &inst.binary.to_string_lossy(),
-            &inst.dir.to_string_lossy(),
+            // 数据目录与安装目录分开（见 `install::data_dir`）：这里原来传的是
+            // `inst.dir`，于是「升级 = 整目录替换 = 插件数据一起被删」。
+            &inst.data_dir.to_string_lossy(),
             "{}",
             bridge,
         )
