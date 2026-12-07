@@ -51,7 +51,19 @@ echo "== 2/4 Dart 依赖 =="
 echo "== 3/4 Dart 当宿主：37 条断言 =="
 # 权限闸门 / 安装 / 生命周期 / 用户授权 / 撤销即停实例 / 依赖保护 /
 # 重启重开 / 数据目录 / 卸载正在跑的那个 / 升级正在跑的那个 / fs 与 kv 落在核心里
-(cd "$REPO/host-mobile/runtime" && "$DART" test)
+# 同 check-desktop-host.sh：输出收进变量，不落临时文件（安全删除钩子会拒绝 rm）
+OUT="$(cd "$REPO/host-mobile/runtime" && "$DART" test 2>&1)"
+RC=$?
+printf '%s\n' "$OUT"
+[ "$RC" -eq 0 ] || exit "$RC"
+# 断言数要与脚本里写的一致（理由同 check-desktop-host.sh：没人对数字，
+# 就没人发现那套断言压根没跑）。加/删断言时把 EXPECT_DART 一起改。
+EXPECT_DART=37
+GOT_DART="$(printf '%s' "$OUT" | grep -oE '\+[0-9]+: All tests passed' | grep -oE '[0-9]+' | tail -1)"
+if [ "$GOT_DART" != "$EXPECT_DART" ]; then
+  echo "Dart 断言数与预期不一致：实际 $GOT_DART，脚本里写的是 $EXPECT_DART" >&2
+  exit 1
+fi
 
 echo "== 4/4 Flutter 壳：demoHostCall 的 5 条 =="
 # 这一步原来不存在：壳里的纯函数测试（host_call 不许对没实现的方法回成功）
@@ -60,6 +72,15 @@ if [ -z "$FLUTTER" ]; then
   echo "找不到 flutter（设 FLUTTER 或 FLUTTER_ROOT）：壳测试无法运行" >&2
   exit 1
 fi
-(cd "$REPO/host-mobile/app" && "$FLUTTER" test)
+OUT2="$(cd "$REPO/host-mobile/app" && "$FLUTTER" test 2>&1)"
+RC2=$?
+printf '%s\n' "$OUT2"
+[ "$RC2" -eq 0 ] || exit "$RC2"
+EXPECT_FLUTTER=5
+GOT_FLUTTER="$(printf '%s' "$OUT2" | grep -oE '\+[0-9]+: All tests passed' | grep -oE '[0-9]+' | tail -1)"
+if [ "$GOT_FLUTTER" != "$EXPECT_FLUTTER" ]; then
+  echo "Flutter 断言数与预期不一致：实际 $GOT_FLUTTER，脚本里写的是 $EXPECT_FLUTTER" >&2
+  exit 1
+fi
 
 echo "全部通过。注意口径：这是 Windows 上的 Dart VM / Flutter 测试，不是 Android 设备。"

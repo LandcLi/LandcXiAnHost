@@ -53,6 +53,22 @@ if [ ! -x "$BIN" ]; then
 fi
 echo "被测二进制：$BIN（$(ls -l --time-style=+%Y-%m-%dT%H:%M "$BIN" | awk '{print $6, $5" B"}')）"
 # e2e 默认按相对路径找夹具，所以从 src-tauri 目录跑
-(cd "$REPO/host-tauri/src-tauri" && "$BIN" --e2e)
+# 输出先收进变量再打印：**不用临时文件** —— 这台机器的安全删除钩子会拒绝
+# `rm` 带盘符的临时路径（`SAFE_DELETE_INVALID_PATH`），trap 清理会变成噪声。
+OUT="$(cd "$REPO/host-tauri/src-tauri" && "$BIN" --e2e 2>&1)"
+RC=$?
+printf '%s\n' "$OUT"
+[ "$RC" -eq 0 ] || exit "$RC"
+
+# **断言数要与脚本里写的一致。** 这条防的是「加了 5 条断言，README 和脚本里
+# 还写着 41」—— 历史上这里就出过 12/12 对上 0/45 的事：数字没人对，就没人
+# 发现那套断言压根没跑。改断言数时下面这行必须一起改，忘了就红。
+EXPECT="46/46"
+GOT="$(printf '%s' "$OUT" | grep -oE '[0-9]+/[0-9]+ 通过' | tail -1)"
+if [ "$GOT" != "$EXPECT 通过" ]; then
+  echo "断言数与预期不一致：实际 \"$GOT\"，脚本里写的是 \"$EXPECT\"" >&2
+  echo "—— 加/删了断言就把它改掉，并且顺手核对 host-tauri/README.md 里的数字。" >&2
+  exit 1
+fi
 
 echo "全部通过。注意口径：无头自测 ≠ 界面可用，也 ≠ 窗口里能跑。"
