@@ -6,7 +6,7 @@ D070 拍定：移动端用 Flutter，**两端 UI 分开、核心一份**。这�
 
 ```
 rust/host-core/        宿主核心：manifest 校验、依赖图、权限闸门、插件加载、缓冲区协议
-rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十四个导出）
+rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十八个导出）
 rust/minimal-plugin/   3 个符号的最小插件（测试夹具，含 relay: 透传）
 host-mobile/runtime/   Dart 侧：加载核心、把 host_call 落到 Dart（纯 Dart，可 dart test）
 host-mobile/app/       Flutter 壳：打开核心 / 设 manifest / 加载插件 / 调用 / 看日志
@@ -29,7 +29,7 @@ bash tooling/build-apk.sh           # 交叉编译 .so → 打 APK → 断言包
 
 ```bash
 cd rust && cargo build && cargo test                 # 55 条（闭环 7 / manifest 13 / 闸门 13 / C ABI 6 / 安装与生命周期 16）
-cd host-mobile/runtime && dart pub get && dart test   # 22 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期
+cd host-mobile/runtime && dart pub get && dart test   # 28 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期 + 用户授权 + 依赖保护
 ```
 
 ## 权限怎么落地的
@@ -54,6 +54,28 @@ host_core::perm::check                 ← 唯一的判据（桌面调同一个�
 失败方向一律 **fail-closed**：没 manifest → 除上面三个方法外全拒（`NO_MANIFEST`）；
 运行时没就绪 / 缓冲区协议异常 → 拒（`NO_RUNTIME` / `BAD_GATE`）。
 
+## 授权：声明不等于同意
+
+上面那三层判的是「manifest 里写了什么」，还差一句「用户答没答应」。落地在
+`host-core::grant`，桌面与移动共用一份 `grants.json`：
+
+```
+install(zip)  →  装完不加载
+      ↓
+consent(root,id)  →  {state: granted|denied|needed, added:[..], removed:[..]}
+      ↓  needed 时把 added/removed 摆给用户看
+grant(root,id,allow)  →  落盘 {pluginId, granted, permsFingerprint, declared, decidedAt}
+      ↓
+installAndLoad()  →  只认 granted，其余一律 313（codeNotGranted）
+```
+
+两条规矩：
+
+- **绑指纹，不绑版本**：权限没变的升级不重复问；任一声明增删都重问，并指出
+  具体是哪几条（`added` / `removed`）。
+- **坏记录 = 没记录**：`grants.json` 坏了、或记录里的指纹与它自己存下的权限对不上，
+  一律丢弃并报 `loadError` —— 「读不出来」不能等于「已同意」。
+
 ## 安装：一个 zip 换掉「手填路径」
 
 ```
@@ -75,13 +97,23 @@ xianhost_set_manifest(manifest) → xianhost_load(binary)   ← Dart 的 install
 
 ```
 xianhost_list(root)              → {ok, plugins:[{id,version,dir,binary,problem}]}
-xianhost_uninstall(root, id)     → {ok} / {ok:false,code:312,message}
+xianhost_uninstall(root, id)     → {ok} / {ok:false,code:312|314,message}
+xianhost_uninstall_force(root,id)→ 同上，但忽略依赖关系
 xianhost_cleanup(root)           → {ok, removed:[名字]}
 ```
 
 `problem` 非空表示这个目录**不健康**，三种情况各有各的话：没有 manifest、
 manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一致。
 第三种尤其要标出来 —— `uninstall(id)` 是按目录名找的，这种目录删不掉。
+
+**默认卸载会拒绝「还有插件依赖它」的那个（314）**，`message` 里带依赖者 id。
+判据是 `host_core::install::dependents_of`：只看磁盘上的 manifest，不看加载状态 ——
+依赖者此刻没加载，不代表下次打开时不缺东西。解析刻意宽松（只取 `dependencies`
+的键名），因为「依赖者自己不健康」不等于「它没声明过这层依赖」。
+确实要删就调 `uninstall_force`：名字里带 force 是有意的，调用点必须先承认
+「我知道会连累谁」。桌面上原本有个 `check_unload_safe` 干这事，但它只在
+「依赖者已加载」时才拦，而且调它的 `deactivate` 从没人调 —— **零引用的假保护
+比没有保护更坏**，所以整段删掉，判据搬进 core 由两端共用。
 
 `uninstall` 把 `id` 当不可信输入：`safe_rel` + 单段 + 非点开头，三道都用上。
 **这三道互相兜底，删掉任何一道另外两道仍然拦得住**，所以「单道被删」这种变异
@@ -96,11 +128,13 @@ manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一�
 | 插件反向调宿主，落到的是 Dart 实现 | **Flutter 引擎进程内的 ffi**（本机无 VS 工具链，见下） |
 | 100 KB 结果触发扩容重试 | 多插件并发加载 |
 | 加载失败的 3xx 码与 `lastError` | 真机上权限闸门的行为（同一份代码，路径未验） |
-| 权限闸门：拒绝发生在 handler 之前、拒绝理由带声明列表 | 权限的**授权流程**（用户点同意/拒绝那一层，还没有） |
+| 权限闸门：拒绝发生在 handler 之前、拒绝理由带声明列表 | **真机上的授权交互**（同一份代码，路径未验） |
 | Flutter 壳 `analyze` 干净、widget test 过 | 插件的安装/解压/目录布局（路径还是手填的） |
 | 安装：合法包装得上、装完能 dlopen、坏包零落地、zip-slip 被拦 | 安装**在真机上**的行为（同一份代码，路径未验） |
 | 生命周期：列出（含三种不健康）、卸载、清残留、穿越 id 被拒 | 卸载后**重新安装同版本**的完整回归（没验过组合路径） |
-| 交叉编译 arm64-v8a / x86_64，14+3 个导出符号齐 | |
+| 用户授权：同意/拒绝落盘、权限一变就重问、坏记录按没问过处理 | 授权记录的**撤销入口**（现在只能靠卸载连带清掉） |
+| 依赖保护：有插件依赖时拒绝卸载（314 且带依赖者 id），`_force` 才删 | |
+| 交叉编译 arm64-v8a / x86_64，18+3 个导出符号齐 | |
 | APK 里两个 ABI 都有 `.so`，`kernel_blob` 含 `relay:fs.read` 与 `xianhost_gate` | |
 
 **为什么「Flutter 引擎内」要单独一行**：`dart test` 跑的是 Dart VM，`flutter test
@@ -127,13 +161,17 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
    改成 `core.ping`，并给夹具加 `relay:<method>` 以便按需触发任意方法。
 6. **`ListView` 惰性构建会让 widget test 报 `No element`。** 加了 manifest 面板后
    默认 800 高不够，「调用」区根本没 build。测试要自己给一块大屏，别默认窗口够高。
-7. **Windows 上已 `dlopen` 的 DLL 删不掉**（`OS Error: 拒绝访问`）。临时目录清理
+7. **授权要绑「权限指纹」，不能绑版本号。** 绑版本会逼用户为每次小版本升级重新
+   确认（很快就变成闭眼点同意）；绑权限则能精确到「这次多了 `fs:write`」。
+   反过来，只看「有没有同意过」就会让升级悄悄扩权 —— 界面看起来只是一次正常升级。
+8. **Windows 上已 `dlopen` 的 DLL 删不掉**（`OS Error: 拒绝访问`）。临时目录清理
    必须先 `unload` 再删，删不掉也别让清理失败盖住断言结果。
 
 ## 还没做
 
 - 真机：`adb install app-debug.apk` → 打开核心 → 加载插件 → 看日志里出现
   `core.ping`。这一步只能由持有设备的人做。
-- 授权流程：现在权限来自 manifest 的声明，用户没有「同意/拒绝」这一步。
+- 授权的**撤销**：现在只有「卸载时连带清掉」，没有「留着插件但收回授权」的入口
+  （Rust 侧 `deny` 能做，界面没接）。
 - **升级/降级的策略**：重装同 id 是整目录替换，没有版本比较（装一个更旧的版本
   现在会成功），也没有回滚保留。这是策略问题，得先定「允许降级吗」。

@@ -51,6 +51,12 @@ class _HostPageState extends State<HostPage> {
   String _result = '';
   String? _error;
   int _abi = 0;
+  /// 刚装好、等用户决定的插件。安装与加载拆成两步就是为了中间这一步：
+  /// 权限清单得先摆出来，用户点了同意才加载。
+  String? _pendingId;
+  String? _pendingDir;
+  /// 最近一次读到的授权状态（`needed` / `granted` / `denied`）
+  Map<String, Object?>? _consent;
 
   @override
   void initState() {
@@ -121,25 +127,116 @@ class _HostPageState extends State<HostPage> {
       setState(() => _error = '填一个 .zip 路径');
       return;
     }
-    final r = rt.install(zip, _rootCtrl.text.trim());
+    final root = _rootCtrl.text.trim();
+    final r = rt.install(zip, root);
     if (r['ok'] != true) {
       setState(() => _error = '安装失败 code=${r['code']}  ${r['message']}');
       return;
     }
+    final id = r['id'] as String;
     _manifestCtrl.text = const JsonEncoder.withIndent('  ').convert(r['manifest']);
-    final rc = rt.setManifest(jsonEncode(r['manifest']));
-    final lrc = rc == 0 ? rt.load(r['binary'] as String, dataDir: r['dir'] as String) : rc;
+    // 装完**不加载**：先问用户。这一步以前是缺的 —— 桌面上有个确认框，
+    // 移动端连问都没有就直接 dlopen 了。
+    final c = rt.consent(root, id);
+    setState(() {
+      _pendingId = id;
+      _pendingDir = r['dir'] as String;
+      _consent = c;
+      _pluginCtrl.text = r['binary'] as String;
+      _error = null;
+      _result = '已安装：$id v${r['version']}\n'
+          '目录 ${r['dir']}\n'
+          '${_consentLine(c)}\n'
+          '—— 还没加载。确认权限后点「同意并加载」。';
+    });
+  }
+
+  /// 把授权状态翻成一句人话。`needed` 时把新增/移除摆出来 —— 只说
+  /// 「需要授权」的话，用户没有任何依据可以判断，只能闭眼点同意。
+  String _consentLine(Map<String, Object?> c) {
+    if (c['ok'] != true) {
+      return '授权状态读不出来（code=${c['code']}）：${c['message']}';
+    }
+    final added = (c['added'] as List?) ?? const [];
+    final removed = (c['removed'] as List?) ?? const [];
+    switch (c['state']) {
+      case 'granted':
+        return '授权：已同意（这组权限你确认过）';
+      case 'denied':
+        return '授权：已拒绝 —— 在你重新同意前不会加载';
+      default:
+        final parts = <String>[];
+        if (added.isNotEmpty) parts.add('新增 ${added.join('、')}');
+        if (removed.isNotEmpty) parts.add('移除 ${removed.join('、')}');
+        return '授权：需要你确认（${parts.isEmpty ? '权限有变化' : parts.join('；')}）';
+    }
+  }
+
+  /// 记下用户的决定。同意之后才 setManifest + load —— 顺序不能反：
+  /// 先加载再问，等于插件已经在跑了才问「可以吗」。
+  void _decideConsent(bool allow) {
+    final rt = _rt;
+    final id = _pendingId;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    if (id == null) {
+      setState(() => _error = '先装一个插件包');
+      return;
+    }
+    final root = _rootCtrl.text.trim();
+    final g = rt.grant(root, id, allow: allow);
+    if (g['ok'] != true) {
+      setState(() => _error = '记录授权失败 code=${g['code']}  ${g['message']}');
+      return;
+    }
+    if (!allow) {
+      setState(() {
+        _consent = rt.consent(root, id);
+        _error = null;
+        _result = '已拒绝：$id 不会加载。\n${_consentLine(_consent!)}';
+      });
+      return;
+    }
+    final rc = rt.setManifest(_manifestCtrl.text.trim());
+    final lrc = rc == 0
+        ? rt.load(_pluginCtrl.text.trim(), dataDir: _pendingDir ?? '')
+        : rc;
     setState(() {
       _abi = lrc == 0 ? rt.abi : 0;
-      _pluginCtrl.text = r['binary'] as String;
+      _consent = rt.consent(root, id);
       if (lrc == 0) {
         _error = null;
-        _result = '已安装并加载：${jsonEncode(rt.pluginId)}\n'
-            '目录 ${r['dir']}\n'
-            'fs.read → ${rt.allows('fs.read') ? '放行' : '拒绝'}';
+        _result = '已同意并加载：${jsonEncode(rt.pluginId)}\n'
+            'fs.read → ${rt.allows('fs.read') ? '放行' : '拒绝'}\n'
+            'clipboard.read → ${rt.allows('clipboard.read') ? '放行' : '拒绝'}';
       } else {
-        _error = '安装成功但加载失败 rc=$lrc  ${jsonEncode(rt.lastError())}';
+        _error = '已记录同意，但加载失败 rc=$lrc  ${jsonEncode(rt.lastError())}';
       }
+    });
+  }
+
+  /// 「我同意过什么」。桌面那边读的是同一个 grants.json。
+  void _showGrants() {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final r = rt.grants(_rootCtrl.text.trim());
+    setState(() {
+      if (r['ok'] != true) {
+        _error = '读授权记录失败 code=${r['code']}';
+        return;
+      }
+      _error = null;
+      final list = r['grants'] as List;
+      final loadError = r['loadError'];
+      _result = list.isEmpty
+          ? '（没有授权记录）${loadError == null ? '' : '\n记录文件有问题：$loadError'}'
+          : '${const JsonEncoder.withIndent('  ').convert(list)}'
+              '${loadError == null ? '' : '\n记录文件有问题：$loadError'}';
     });
   }
 
@@ -307,6 +404,34 @@ class _HostPageState extends State<HostPage> {
           _pathField(_rootCtrl, '安装目录', _installZip, '装到这里'),
           _pathField(_pluginCtrl, '插件二进制路径（手填）', _loadPlugin, '加载'),
           const SizedBox(height: 12),
+          _section('用户授权'),
+          // 面板只在装过/查过之后出现：没内容时摆两个按钮，用户不知道在回答什么。
+          if (_consent != null) ...[
+            Text(
+              _consentLine(_consent!),
+              style: const TextStyle(fontSize: 12, color: Color(0xFFC9D8D2)),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: ready && _pendingId != null
+                      ? () => _decideConsent(true)
+                      : null,
+                  child: const Text('同意并加载'),
+                ),
+                OutlinedButton(
+                  onPressed: ready && _pendingId != null
+                      ? () => _decideConsent(false)
+                      : null,
+                  child: const Text('拒绝'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
           _section('权限（manifest）'),
           TextField(
             controller: _manifestCtrl,
@@ -339,6 +464,10 @@ class _HostPageState extends State<HostPage> {
               OutlinedButton(
                 onPressed: ready ? _cleanResidue : null,
                 child: const Text('清残留 .tmp/.trash'),
+              ),
+              OutlinedButton(
+                onPressed: ready ? _showGrants : null,
+                child: const Text('授权记录'),
               ),
             ],
           ),

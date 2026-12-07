@@ -25,35 +25,6 @@ pub struct PreparedWindow {
     pub plugin_id: String,
 }
 
-/// 同步版本：调用方必须确保已在主线程（setup / e2e 内部调用）
-pub fn create_plugin_window_inline(
-    app: &AppHandle,
-    prepared: &PreparedWindow,
-) -> Result<(), String> {
-    if let Some(existing) = app.get_webview_window(&prepared.label) {
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return Ok(());
-    }
-    // plugin://localhost/<plugin_id>/ → protocol handler 读 manifest.entry 返回 webui/index.html
-    // 同源加载：HTML 中的 <link>/<script src> 也会通过 plugin:// 自动加载，无需内联
-    // init_script 只注入 window.host 桥转发逻辑（不再 document.write HTML）
-    let url_str = format!("plugin://localhost/{}/", prepared.plugin_id);
-    let url = WebviewUrl::External(
-        tauri::Url::parse(&url_str)
-            .map_err(|e| format!("解析 {url_str} 失败: {e}"))?,
-    );
-    WebviewWindowBuilder::new(app, &prepared.label, url)
-        .title(&prepared.title)
-        .inner_size(1024.0, 720.0)
-        .decorations(true)
-        .closable(true)
-        .initialization_script(&prepared.init_script)
-        .build()
-        .map_err(|e| format!("窗口创建失败: {e}"))?;
-    Ok(())
-}
-
 /// command 入口：async + run_on_main_thread + channel 同步等待结果
 /// 同步 command 阻塞主线程事件循环导致 run_on_main_thread 闭包无法执行，
 /// 故 async；channel 让前端拿到真实成败而非"已调度"。
@@ -462,14 +433,88 @@ impl PluginManager {
         }
     }
 
+    // ---------- 用户授权（grants.json，判定在 host-core）----------
+    //
+    // 这里只做两件事：把 core 的判定喂给调用方、把用户的决定写回磁盘。
+    // 「权限变了要不要重问」那套规则一条都不许写在载体层 —— 移动端没有这些
+    // 代码，规则写在桌面就等于手机上永远「已授权」。
+
+    pub fn grants(&self) -> host_core::grant::GrantStore {
+        host_core::grant::GrantStore::load(&self.plugins_root)
+    }
+
+    /// 当前这个插件的授权状态。插件没装/ manifest 坏了返回 Err。
+    pub fn consent_of(&self, id: &str) -> Result<host_core::grant::Consent, ManifestError> {
+        let m = self.get_manifest(id)?;
+        Ok(self.grants().consent(&m))
+    }
+
+    /// 记录用户的决定（同意/拒绝）并返回记录之后的状态。
+    pub fn decide_consent(
+        &self,
+        id: &str,
+        allow: bool,
+    ) -> Result<host_core::grant::Consent, ManifestError> {
+        let m = self.get_manifest(id)?;
+        let mut store = self.grants();
+        if allow {
+            store.grant(&m);
+        } else {
+            store.deny(&m);
+        }
+        store
+            .save(&self.plugins_root)
+            .map_err(|e| ManifestError::new(format!("保存授权记录: {e}")))?;
+        Ok(store.consent(&m))
+    }
+
+    /// 加载被拒绝时给用户看的那句话。
+    ///
+    /// 三种状态三种说法：没问过 → 去详情页确认；问过被拒 → 明确说被拒过；
+    /// 权限变了 → 把新增/移除摆出来，否则用户只会看到「又要我确认一次」。
+    fn consent_error(&self, id: &str, c: &host_core::grant::Consent) -> Option<String> {
+        use host_core::grant::Consent;
+        match c {
+            Consent::Granted => None,
+            Consent::Denied { .. } => Some(format!(
+                "插件 {id} 的权限曾被拒绝，需在插件详情页重新授权后才会加载"
+            )),
+            Consent::Needed { added, removed } => {
+                let mut why = Vec::new();
+                if !added.is_empty() {
+                    why.push(format!("新增 {}", added.join("、")));
+                }
+                if !removed.is_empty() {
+                    why.push(format!("移除 {}", removed.join("、")));
+                }
+                let detail = if why.is_empty() {
+                    String::new()
+                } else {
+                    format!("（{}）", why.join("；"))
+                };
+                Some(format!(
+                    "插件 {id} 的权限尚未授权{detail}，请在插件详情页确认后加载"
+                ))
+            }
+        }
+    }
+
     // ---------- 加载 / 调用 ----------
 
     fn ensure_loaded(&self, id: &str) -> Result<(), String> {
-        let mut loaders = self.loaders.lock().unwrap();
+        let loaders = self.loaders.lock().unwrap();
         if loaders.contains_key(id) { return Ok(()); }
         drop(loaders);
 
         let manifest = self.get_manifest(id).map_err(|e| e.message)?;
+
+        // 权限没被同意过就不加载。**闸门放在这里**：这是唯一会让插件代码
+        // 跑起来的入口（打开窗口、invoke、autoLoad、递归依赖都汇到这里），
+        // 放在「打开窗口时」的话，一次 invoke 就能绕过。
+        let consent = self.grants().consent(&manifest);
+        if let Some(msg) = self.consent_error(id, &consent) {
+            return Err(msg);
+        }
 
         // 递归加载所有依赖（先于本插件加载）
         for dep_id in manifest.dependencies.keys() {
@@ -645,18 +690,13 @@ impl PluginManager {
         (ok_count, fail_count, skip_count, failures)
     }
 
-    fn deactivate(&self, id: &str) {
-        // 卸载保护：检查是否还有插件依赖它（基于已安装的 manifest，而非已加载状态）
-        // 若仍有依赖者，拒绝卸载
-        if let Err(reason) = self.check_unload_safe(id) {
-            eprintln!("[manager] 拒绝卸载 {}: {}", id, reason);
-            return;
-        }
-        self.deactivate_force(id);
-    }
-
-    /// 强制卸载（绕过依赖保护）：覆盖安装 / uninstall 时用
-    fn deactivate_force(&self, id: &str) {
+    /// 卸载插件代码（dispose）。覆盖安装 / 卸载 / 撤销授权 时用。
+    ///
+    /// **依赖保护不在这里**：那条判据在 `host_core::install::uninstall`
+    /// （两端同一份）。这里原来还有个 `deactivate` + `check_unload_safe`，
+    /// 只在「依赖者已加载」时才拦，而且根本没被调用 —— 零引用的假保护
+    /// 比没有保护更坏，所以删掉而不是修好。
+    pub(crate) fn deactivate_force(&self, id: &str) {
         // 先注销跨插件路由（防止 plugin.call 还能命中已 dispose 的 dll）
         self.host_api.unregister_plugin_handler(id);
         // 清理插件在宿主 UI 上注册的所有元素（状态栏项等）
@@ -664,24 +704,6 @@ impl PluginManager {
         if let Some(mut loader) = self.loaders.lock().unwrap().remove(id) {
             loader.dispose();
         }
-    }
-
-    /// 检查卸载是否安全：没有任何已加载插件依赖它
-    /// 注：基于全部已安装 manifest（不仅是已加载的）做静态检查，
-    /// 因为依赖者即便未加载，下次激活时也会因依赖缺失而失败
-    fn check_unload_safe(&self, id: &str) -> Result<(), String> {
-        // 收集所有已安装插件 manifest
-        let manifests = self.collect_all_manifests();
-        for (other_id, m) in &manifests {
-            if other_id == id { continue; }
-            if m.dependencies.contains_key(id) {
-                // 该插件依赖 id：如果它已加载，禁止卸载
-                if self.loaders.lock().unwrap().contains_key(other_id) {
-                    return Err(format!("插件 {other_id} 仍依赖 {id}（已加载）"));
-                }
-            }
-        }
-        Ok(())
     }
 
     /// 扫描 plugins 目录，读取所有已安装插件的 manifest（失败时跳过）
@@ -763,13 +785,6 @@ impl PluginManager {
             init_script,
             plugin_id: id.to_string(),
         })
-    }
-
-    pub fn open(&self, id: &str) -> Result<(), String> {
-        // 保留这个方法是给 e2e 或内部调用用的（已在主线程上下文，调同步 inline 版本）
-        // command 路径走 async create_plugin_window
-        let prepared = self.prepare_open(id)?;
-        create_plugin_window_inline(&self.app, &prepared)
     }
 
     fn close_windows(&self, id: &str) {

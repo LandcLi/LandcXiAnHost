@@ -67,6 +67,15 @@ typedef _RootIdNative = IntPtr Function(
 );
 typedef _RootId = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int);
 
+typedef _RootIdAllowNative = IntPtr Function(
+  Pointer<Utf8> pluginsRoot,
+  Pointer<Utf8> id,
+  Uint32 allow,
+  Pointer<Uint8> out,
+  IntPtr outLen,
+);
+typedef _RootIdAllow = int Function(Pointer<Utf8>, Pointer<Utf8>, int, Pointer<Uint8>, int);
+
 typedef _AbiNative = Uint32 Function(Pointer<Void> rt);
 typedef _Abi = int Function(Pointer<Void>);
 
@@ -90,7 +99,12 @@ class CoreBinding {
         install = lib.lookupFunction<_InstallNative, _Install>('xianhost_install'),
         list = lib.lookupFunction<_ListNative, _List>('xianhost_list'),
         uninstall = lib.lookupFunction<_RootIdNative, _RootId>('xianhost_uninstall'),
-        cleanup = lib.lookupFunction<_ListNative, _List>('xianhost_cleanup');
+        uninstallForce =
+            lib.lookupFunction<_RootIdNative, _RootId>('xianhost_uninstall_force'),
+        cleanup = lib.lookupFunction<_ListNative, _List>('xianhost_cleanup'),
+        consent = lib.lookupFunction<_RootIdNative, _RootId>('xianhost_consent'),
+        grant = lib.lookupFunction<_RootIdAllowNative, _RootIdAllow>('xianhost_grant'),
+        grants = lib.lookupFunction<_ListNative, _List>('xianhost_grants');
 
   final _RuntimeNew runtimeNew;
   final _Void1 runtimeFree;
@@ -112,7 +126,16 @@ class CoreBinding {
   /// 已安装列表 / 卸载 / 清残留。同样不依赖 Runtime。
   final _List list;
   final _RootId uninstall;
+
+  /// 强制卸载：无视依赖关系。默认那个会拒绝「还有插件依赖它」的（314）。
+  final _RootId uninstallForce;
   final _List cleanup;
+
+  /// 用户授权：查状态 / 记录决定 / 列出记录。判定在 Rust（host-core::grant），
+  /// Dart 只负责把状态交给界面。
+  final _RootId consent;
+  final _RootIdAllow grant;
+  final _List grants;
 
   /// 导出面快照：缺一个就在加载期炸，而不是等某条路径走到才发现。
   static const expectedSymbols = <String>[
@@ -129,6 +152,10 @@ class CoreBinding {
     'xianhost_install',
     'xianhost_list',
     'xianhost_uninstall',
+    'xianhost_uninstall_force',
     'xianhost_cleanup',
+    'xianhost_consent',
+    'xianhost_grant',
+    'xianhost_grants',
   ];
 }

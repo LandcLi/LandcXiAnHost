@@ -23,7 +23,11 @@
 //!   size_t   xianhost_install(const char* zip, const char* plugins_root, char* out, size_t out_len)
 //!   size_t   xianhost_list(const char* plugins_root, char* out, size_t out_len)
 //!   size_t   xianhost_uninstall(const char* plugins_root, const char* id, char* out, size_t out_len)
+//!   size_t   xianhost_uninstall_force(const char* plugins_root, const char* id, char* out, size_t out_len)
 //!   size_t   xianhost_cleanup(const char* plugins_root, char* out, size_t out_len)
+//!   size_t   xianhost_consent(const char* plugins_root, const char* id, char* out, size_t out_len)
+//!   size_t   xianhost_grant(const char* plugins_root, const char* id, uint32_t allow, char* out, size_t out_len)
+//!   size_t   xianhost_grants(const char* plugins_root, char* out, size_t out_len)
 //! ```
 //!
 //! `xianhost_invoke` 用与插件完全相同的缓冲区协议（够则写并返回含 NUL 字节数，
@@ -519,8 +523,49 @@ pub unsafe extern "C" fn xianhost_uninstall(
         Some(s) if !s.is_empty() => s,
         _ => return write_out(out, out_len, &fail_json(312, "id 为空")),
     };
+    unsafe { uninstall_common(&root, &id_s, false, out, out_len) }
+}
+
+/// 强制卸载：**无视依赖关系**。`xianhost_uninstall` 会拒绝「还有插件依赖它」
+/// 的那个（返回 314，message 里带依赖者 id）。
+///
+/// 为什么要两个而不是一个带 force 参数：默认行为必须是安全的那个。
+/// 只提供一个 `force` 开关，调用方很容易在 for 循环里顺手传 true ——
+/// 名字分开写的时候，写 `uninstall_force` 这个动作本身就得先想一下。
+///
+/// # Safety
+/// 同 `xianhost_uninstall`。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_uninstall_force(
+    plugins_root: *const c_char,
+    id: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(312, "安装目录为空")),
+    };
+    let id_s = match read_str(id) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(312, "id 为空")),
+    };
+    unsafe { uninstall_common(&root, &id_s, true, out, out_len) }
+}
+
+unsafe fn uninstall_common(
+    root: &str,
+    id: &str,
+    force: bool,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
     let r = catch_unwind(AssertUnwindSafe(|| {
-        host_core::install::uninstall(std::path::Path::new(&root), &id_s)
+        if force {
+            host_core::install::uninstall_force(std::path::Path::new(root), id)
+        } else {
+            host_core::install::uninstall(std::path::Path::new(root), id)
+        }
     }))
     .unwrap_or_else(|_| Err(host_core::install::InstallError::Io("卸载时宿主侧 panic".into())));
     let s = match r {
@@ -558,5 +603,176 @@ pub unsafe extern "C" fn xianhost_cleanup(
         }
         Err(e) => fail_json(e.code(), &e.to_string()),
     };
+    write_out(out, out_len, &s)
+}
+
+// ---------- 用户授权（判定全在 host-core::grant）----------
+//
+// 三个导出对应「查 / 决定 / 审计」：Dart 侧没有桌面对话框那套，所以状态
+// 必须能单独查出来交给界面渲染。**判定一行都不在这里** —— 「权限变了要重问」
+// 如果写在载体层，桌面和手机会各自演化成两套规则。
+
+/// 从安装目录读一份校验过的 manifest。
+///
+/// 为什么不信调用方传进来的 manifest：授权记录的意义是「同意的是**磁盘上
+/// 这个插件**的权限」。如果允许宿主把一份改过的 manifest 传进来算同意，
+/// 那这份记录只能证明「宿主当时那么说」，不能证明插件要什么。
+fn installed_manifest(plugins_root: &str, id: &str) -> Result<PluginManifest, String> {
+    // id 会拼进路径，按不可信输入处理（与 uninstall 同一套判断）。
+    if id.is_empty() || id.starts_with('.') || id.contains('/') || id.contains('\\') {
+        return Err(format!("id 非法: {id}"));
+    }
+    let p = std::path::Path::new(plugins_root).join(id).join("manifest.json");
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("读 {p:?}: {e}"))?;
+    let raw: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("manifest 不是合法 JSON: {e}"))?;
+    validate_manifest(&raw, "0.1.0").map_err(|e| e.message)
+}
+
+fn consent_json(id: &str, version: &str, c: &host_core::grant::Consent) -> String {
+    use host_core::grant::Consent;
+    let (state, added, removed, at) = match c {
+        Consent::Granted => ("granted", Vec::new(), Vec::new(), 0u64),
+        Consent::Denied { decided_at_unix } => ("denied", Vec::new(), Vec::new(), *decided_at_unix),
+        Consent::Needed { added, removed } => ("needed", added.clone(), removed.clone(), 0u64),
+    };
+    let arr = |v: &[String]| {
+        let items: Vec<String> = v
+            .iter()
+            .map(|s| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()))
+            .collect();
+        format!("[{}]", items.join(","))
+    };
+    format!(
+        r#"{{"ok":true,"state":"{state}","pluginId":{},"version":{},"added":{},"removed":{},"decidedAtUnix":{at}}}"#,
+        serde_json::to_string(id).unwrap_or_else(|_| "\"\"".into()),
+        serde_json::to_string(version).unwrap_or_else(|_| "\"\"".into()),
+        arr(&added),
+        arr(&removed),
+    )
+}
+
+/// 查授权状态。答见 `consent_json`；读不出 manifest 返回 code 313。
+///
+/// # Safety
+/// 指针须为有效的 NUL 结尾 UTF-8；`out` 可写 `out_len` 字节。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_consent(
+    plugins_root: *const c_char,
+    id: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(313, "安装目录为空")),
+    };
+    let id_s = match read_str(id) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(313, "id 为空")),
+    };
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let m = installed_manifest(&root, &id_s)?;
+        let store = host_core::grant::GrantStore::load(std::path::Path::new(&root));
+        Ok::<String, String>(consent_json(&id_s, &m.version, &store.consent(&m)))
+    }))
+    .unwrap_or_else(|_| Err("查授权状态时宿主侧 panic".into()));
+    let s = match r {
+        Ok(s) => s,
+        Err(e) => fail_json(313, &e),
+    };
+    write_out(out, out_len, &s)
+}
+
+/// 记录用户的决定（`allow != 0` → 同意，否则拒绝）。
+///
+/// 答 `{"ok":true,"state":..,"fingerprint":..,"decidedAtUnix":..}`。
+/// 写盘失败是 313 —— 这时候**不能**回「已同意」：用户以为同意了，
+/// 下次启动却按「没记录」拒绝加载，两次界面说法不一致。
+///
+/// # Safety
+/// 同 `xianhost_consent`。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_grant(
+    plugins_root: *const c_char,
+    id: *const c_char,
+    allow: u32,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(313, "安装目录为空")),
+    };
+    let id_s = match read_str(id) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(313, "id 为空")),
+    };
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        let m = installed_manifest(&root, &id_s)?;
+        let rootp = std::path::Path::new(&root);
+        let mut store = host_core::grant::GrantStore::load(rootp);
+        let rec = if allow != 0 { store.grant(&m) } else { store.deny(&m) };
+        store.save(rootp).map_err(|e| format!("保存授权记录: {e}"))?;
+        Ok::<String, String>(format!(
+            r#"{{"ok":true,"state":"{}","fingerprint":{},"decidedAtUnix":{}}}"#,
+            if rec.granted { "granted" } else { "denied" },
+            serde_json::to_string(&rec.perms_fingerprint).unwrap_or_else(|_| "\"\"".into()),
+            rec.decided_at_unix
+        ))
+    }))
+    .unwrap_or_else(|_| Err("记录授权时宿主侧 panic".into()));
+    let s = match r {
+        Ok(s) => s,
+        Err(e) => fail_json(313, &e),
+    };
+    write_out(out, out_len, &s)
+}
+
+/// 列出全部授权记录（设置页「我同意过什么」/ 审计）。
+///
+/// 答 `{"ok":true,"grants":[{pluginId,version,granted,fingerprint,decidedAtUnix,declared}],"loadError":..}`。
+/// `loadError` 非空表示记录文件本身有问题（读不了/被手改）—— 这时 `grants`
+/// 是空表或已剔除坏记录，看起来和「从来没同意过」一模一样，所以必须单独报。
+///
+/// # Safety
+/// 同 `xianhost_consent`。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_grants(
+    plugins_root: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(313, "安装目录为空")),
+    };
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        host_core::grant::GrantStore::load(std::path::Path::new(&root))
+    }))
+    .unwrap_or_else(|_| host_core::grant::GrantStore::default());
+    let items: Vec<String> = r
+        .grants
+        .iter()
+        .map(|g| {
+            format!(
+                r#"{{"pluginId":{},"version":{},"granted":{},"fingerprint":{},"decidedAtUnix":{},"declared":{}}}"#,
+                serde_json::to_string(&g.plugin_id).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&g.version).unwrap_or_else(|_| "\"\"".into()),
+                g.granted,
+                serde_json::to_string(&g.perms_fingerprint).unwrap_or_else(|_| "\"\"".into()),
+                g.decided_at_unix,
+                serde_json::to_string(&g.declared).unwrap_or_else(|_| "null".into()),
+            )
+        })
+        .collect();
+    let s = format!(
+        r#"{{"ok":true,"grants":[{}],"loadError":{}}}"#,
+        items.join(","),
+        match &r.load_error {
+            Some(e) => serde_json::to_string(e).unwrap_or_else(|_| "null".into()),
+            None => "null".into(),
+        }
+    );
     write_out(out, out_len, &s)
 }

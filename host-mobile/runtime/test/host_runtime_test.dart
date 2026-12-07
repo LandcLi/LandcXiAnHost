@@ -45,7 +45,9 @@ String _manifest(String permissionsJson) => '''
 /// 造一个插件包。用 python 的 zipfile 而不是自己写 ZIP 字节：
 /// 压缩格式的边角（目录条目、压缩方法）不值得在测试里重新实现一遍。
 /// 代价是这套测试要求机器上有 python —— 本仓库的 tooling 本来就依赖它。
-String _zipPlugin(Directory dir, {bool withBinary = true}) {
+String _zipPlugin(Directory dir,
+    {bool withBinary = true,
+    String permsJson = '{"fs": ["own"], "ui": ["statusBar"]}'}) {
   final ver = Process.runSync('python', ['--version']);
   if (ver.exitCode != 0) {
     fail('这条测试需要 python 来打包：${ver.stderr}');
@@ -55,7 +57,7 @@ String _zipPlugin(Directory dir, {bool withBinary = true}) {
   final binName = Platform.isWindows ? 'minimal_plugin.dll' : 'libminimal_plugin.so';
   final script = r'''
 import zipfile, json, sys
-zp, binpath, binname, platform, with_bin = sys.argv[1:6]
+zp, binpath, binname, platform, with_bin, perms_json = sys.argv[1:7]
 m = {
   "id": "landc.demo-echo",
   "name": "Demo Echo",
@@ -63,7 +65,7 @@ m = {
   "platforms": [platform],
   "entry": binname,
   "binary": {platform: binname},
-  "permissions": {"fs": ["own"], "ui": ["statusBar"]},
+  "permissions": json.loads(perms_json),
 }
 with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("manifest.json", json.dumps(m, ensure_ascii=False))
@@ -79,6 +81,7 @@ print(zp)
     binName,
     _platform(),
     withBinary ? '1' : '0',
+    permsJson,
   ]);
   if (r.exitCode != 0) {
     fail('打包失败: ${r.stdout}\n${r.stderr}');
@@ -112,10 +115,10 @@ void main() {
 
   tearDown(() => rt.dispose());
 
-  test('导出面十四个符号都在（少一个会在加载期就炸）', () {
+  test('导出面十八个符号都在（少一个会在加载期就炸）', () {
     final b = CoreBinding(coreLib);
     expect(b.runtimeNew, isNotNull);
-    expect(CoreBinding.expectedSymbols.length, 14);
+    expect(CoreBinding.expectedSymbols.length, 18);
   });
 
   test('加载最小插件走 ABI v3', () {
@@ -342,8 +345,18 @@ void main() {
       } catch (_) {}
     });
     final zip = _zipPlugin(root);
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
 
-    final rc = rt.installAndLoad(zip, '${root.path}${Platform.pathSeparator}plugins');
+    // 首次安装不许直接加载：这份权限用户还没看过，宿主不能替他说同意。
+    expect(rt.installAndLoad(zip, plugins), HostRuntime.codeNotGranted);
+    expect(rt.abi, 0, reason: '拒绝授权时不该已经加载');
+
+    final ins = rt.install(zip, plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    final g = rt.grant(plugins, ins['id'] as String, allow: true);
+    expect(g['ok'], true, reason: '$g');
+
+    final rc = rt.installAndLoad(zip, plugins);
     expect(rc, 0, reason: '${rt.lastError()}');
     expect(rt.abi, 3);
 
@@ -391,6 +404,9 @@ void main() {
       } catch (_) {}
     });
     final zip = _zipPlugin(root);
+    final ins = rt.install(zip, plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    rt.grant(plugins, ins['id'] as String, allow: true);
     expect(rt.installAndLoad(zip, plugins), 0, reason: '${rt.lastError()}');
 
     final l = rt.listInstalled(plugins);
@@ -425,7 +441,9 @@ void main() {
         root.deleteSync(recursive: true);
       } catch (_) {}
     });
-    _zipPlugin(root);
+    final ins = rt.install(_zipPlugin(root), plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    rt.grant(plugins, ins['id'] as String, allow: true);
     expect(rt.installAndLoad(_zipPlugin(root), plugins), 0, reason: '${rt.lastError()}');
     rt.unload();
 
@@ -449,5 +467,186 @@ void main() {
     // 闸门与 dispatch 用的是同一个函数，所以这两个结论必然一致
     expect(rt.gate('clipboard.read')['code'], 'PERMISSION_DENIED');
     expect(rt.pluginId['id'], 'landc.demo-echo');
+  });
+
+  // ---------- 用户授权 ----------
+  //
+  // 这一组要钉住的是：手机上「权限」不能是「manifest 写了什么就信什么」。
+  // 判定全在 Rust 的 host-core::grant（与桌面同一个函数），这里验的是
+  // —— 状态能读出来、决定能写进去、写进去之后加载才放行、升级改权限会重问。
+
+  test('授权：首次是 needed，且列出全量声明；同意后才放行', () {
+    final root = Directory.systemTemp.createTempSync('xh-grant-ok');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    final id = ins['id'] as String;
+
+    final c1 = rt.consent(plugins, id);
+    expect(c1['ok'], true, reason: '$c1');
+    expect(c1['state'], 'needed');
+    // 首次询问要展示全量声明 —— 空列表等于「什么都没告诉用户就问他同不同意」
+    expect((c1['added'] as List), contains('fs:own'));
+
+    // 同意之前不能加载
+    expect(rt.installAndLoad(_zipPlugin(root), plugins), HostRuntime.codeNotGranted);
+
+    final g = rt.grant(plugins, id, allow: true);
+    expect(g['ok'], true, reason: '$g');
+    expect(g['state'], 'granted');
+    expect((g['fingerprint'] as String).length, 16, reason: '指纹格式是落盘契约');
+
+    expect(rt.consent(plugins, id)['state'], 'granted');
+    expect(rt.installAndLoad(_zipPlugin(root), plugins), 0, reason: '${rt.lastError()}');
+  });
+
+  test('授权：拒绝之后不加载，也不重复问', () {
+    final root = Directory.systemTemp.createTempSync('xh-grant-deny');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    final id = ins['id'] as String;
+    expect(rt.grant(plugins, id, allow: false)['state'], 'denied');
+
+    final c = rt.consent(plugins, id);
+    expect(c['state'], 'denied');
+    expect(c['decidedAtUnix'], greaterThan(0), reason: '拒绝也要留时间点，否则审计不上');
+    expect(rt.installAndLoad(_zipPlugin(root), plugins), HostRuntime.codeNotGranted);
+  });
+
+  test('授权：升级改了权限就重新变 needed，并指出新增项', () {
+    final root = Directory.systemTemp.createTempSync('xh-grant-upgrade');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    final id = ins['id'] as String;
+    expect(rt.grant(plugins, id, allow: true)['state'], 'granted');
+
+    // 模拟一次「发了新版本、悄悄加了权限」：只改磁盘上的 manifest
+    final mp = File('$plugins${Platform.pathSeparator}$id${Platform.pathSeparator}manifest.json');
+    final m = _manifest('{"fs": ["own", "write"], "ui": ["statusBar"]}');
+    mp.writeAsStringSync(m);
+
+    final c = rt.consent(plugins, id);
+    expect(c['state'], 'needed', reason: '权限变宽必须重问: $c');
+    expect((c['added'] as List), contains('fs:write'));
+    expect((c['added'] as List), isNot(contains('fs:own')), reason: '只说新增的，原有权重要滤掉');
+    // 拿「新版本、多了 fs:write」的包去装并加载：必须停在 313。
+    // 注意不能用原包 —— 原包会把磁盘上的 manifest 改回旧权限，
+    // 旧权限的指纹对得上，测试就变成了在验一个不存在的场景。
+    final widened = _zipPlugin(root,
+        permsJson: '{"fs": ["own", "write"], "ui": ["statusBar"]}');
+    expect(rt.installAndLoad(widened, plugins), HostRuntime.codeNotGranted,
+        reason: '权限变宽后不能凭旧授权加载');
+  });
+
+  test('授权：坏记录文件当作没问过，且把原因报出来', () {
+    final root = Directory.systemTemp.createTempSync('xh-grant-bad');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    final id = ins['id'] as String;
+    rt.grant(plugins, id, allow: true);
+
+    File('$plugins${Platform.pathSeparator}grants.json').writeAsStringSync('{ 坏掉了');
+    expect(rt.consent(plugins, id)['state'], 'needed', reason: '坏文件不能等于已授权');
+
+    final all = rt.grants(plugins);
+    expect(all['ok'], true, reason: '$all');
+    expect(all['grants'], isEmpty);
+    expect(all['loadError'], isNotNull, reason: '要能解释为什么又要问一遍');
+  });
+
+  test('授权：grants() 列得出来，卸载后记录跟着消失', () {
+    final root = Directory.systemTemp.createTempSync('xh-grant-list');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    final id = ins['id'] as String;
+    rt.grant(plugins, id, allow: true);
+
+    final all = rt.grants(plugins);
+    final list = all['grants'] as List;
+    expect(list, hasLength(1), reason: '$all');
+    expect(list.single['pluginId'], id);
+    expect(list.single['granted'], true);
+    expect((list.single['declared'] as Map)['fs'], contains('own'));
+
+    rt.unload();
+    expect(rt.uninstall(plugins, id)['ok'], true);
+    expect(rt.grants(plugins)['grants'], isEmpty, reason: '插件不在了，授权不该留着');
+  });
+
+  // ---------- 依赖保护 ----------
+  //
+  // 判据在 host-core::install（桌面走同一个函数），这里验的是「移动端
+  // 拿得到 314、拿得到依赖者名字、并且默认那条路真的不动磁盘」。
+
+  test('卸载：有插件依赖它时拒绝（314），强制卸载才删得掉', () {
+    final root = Directory.systemTemp.createTempSync('xh-deps');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    final id = ins['id'] as String;
+
+    // 造一个依赖者：只声明依赖，别的一概不需要（判据只看 dependencies）
+    final consumer = Directory('$plugins${Platform.pathSeparator}landc.consumer')
+      ..createSync(recursive: true);
+    File('${consumer.path}${Platform.pathSeparator}manifest.json').writeAsStringSync(
+        '{"id":"landc.consumer","name":"Consumer","version":"1.0.0",'
+        '"dependencies":{"$id":">=0.1.2"}}');
+
+    final r = rt.uninstall(plugins, id);
+    expect(r['ok'], false, reason: '有依赖者不能静默删掉: $r');
+    expect(r['code'], 314, reason: '要与「包坏了」分开，用户才知道去处理依赖');
+    expect('${r['message']}', contains('landc.consumer'), reason: '得说清是谁依赖: $r');
+    expect(Directory('$plugins${Platform.pathSeparator}$id').existsSync(), true,
+        reason: '拒绝时不能已经删了');
+
+    final f = rt.uninstallForce(plugins, id);
+    expect(f['ok'], true, reason: '$f');
+    expect(Directory('$plugins${Platform.pathSeparator}$id').existsSync(), false);
+    expect(Directory(consumer.path).existsSync(), true, reason: '不该顺手删依赖者');
   });
 }

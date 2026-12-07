@@ -23,8 +23,6 @@ pub struct PluginLoader {
     /// `HostCallCtx` 的裸指针地址。必须在 `inner` dispose 之后才释放 ——
     /// 插件可能在 dispose 里调 host_call。
     ctx_addr: Option<usize>,
-    pub loaded_at: u64,
-    pub abi: u32,
 }
 
 impl PluginLoader {
@@ -50,10 +48,7 @@ impl PluginLoader {
         };
 
         match PluginInstance::load(binary_path, data_dir, config_json, bridge) {
-            Ok(inner) => {
-                let abi = inner.abi;
-                Ok(Self { inner, ctx_addr: Some(ctx_addr), loaded_at: current_ts(), abi })
-            }
+            Ok(inner) => Ok(Self { inner, ctx_addr: Some(ctx_addr) }),
             Err(e) => {
                 // init 失败：插件没活下来，ctx 立即回收
                 unsafe { drop(Box::from_raw(ctx_addr as *mut HostCallCtx)) };
@@ -93,7 +88,3 @@ impl Drop for PluginLoader {
     }
 }
 
-fn current_ts() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}

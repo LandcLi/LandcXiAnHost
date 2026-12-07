@@ -5,7 +5,7 @@
 #       ABIS="arm64-v8a x86_64" bash tooling/build-android-libs.sh
 #
 # 产出：host-mobile/app/android/app/src/main/jniLibs/<abi>/
-#         libxianhost_core.so   （14 个 xianhost_* 导出）
+#         libxianhost_core.so   （18 个 xianhost_* 导出）
 #         libminimal_plugin.so  （3 个 plugin_* 导出）
 #
 # 这一步只证明「编得出、符号在、架构对」。**不等于 Android 上能 dlopen** ——
@@ -53,7 +53,9 @@ for abi in $ABIS; do
   for sym in xianhost_runtime_new xianhost_runtime_free xianhost_load \
              xianhost_invoke xianhost_last_error xianhost_abi xianhost_unload \
              xianhost_set_manifest xianhost_gate xianhost_plugin_id \
-             xianhost_install xianhost_list xianhost_uninstall xianhost_cleanup; do
+             xianhost_install xianhost_list xianhost_uninstall xianhost_cleanup \
+             xianhost_consent xianhost_grant xianhost_grants \
+             xianhost_uninstall_force; do
     "$NM" -D --defined-only "$core" | grep -q " T $sym$" \
       || { echo "[$abi] 核心缺导出 $sym" >&2; exit 1; }
   done
@@ -61,7 +63,7 @@ for abi in $ABIS; do
     "$NM" -D --defined-only "$plug" | grep -q " T $sym$" \
       || { echo "[$abi] 插件缺导出 $sym" >&2; exit 1; }
   done
-  echo "[$abi] 14 个核心导出 + 3 个插件导出齐"
+  echo "[$abi] 18 个核心导出 + 3 个插件导出齐"
 done
 
 echo "完成。注意口径：编得出 ≠ 设备上 dlopen 得了。"

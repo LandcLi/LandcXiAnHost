@@ -244,12 +244,27 @@ class HostRuntime {
   }
 
   /// 卸载。`id` 是不可信输入（可能来自界面或另一个插件），核心里有三道校验。
-  Map<String, Object?> uninstall(String pluginsRoot, String id) {
+  ///
+  /// **还有插件依赖它时会拒绝**（314，message 里带依赖者 id）——
+  /// 删了之后依赖者下次打开会因为缺依赖而失败，而用户当时的动作
+  /// 看起来只是「卸载一个插件」。确实要删就用 [uninstallForce]。
+  Map<String, Object?> uninstall(String pluginsRoot, String id) =>
+      _uninstall(pluginsRoot, id, force: false);
+
+  /// 强制卸载：无视依赖关系。名字里带 force 是有意的 —— 调用点必须自己
+  /// 承认「我知道会连累谁」。
+  Map<String, Object?> uninstallForce(String pluginsRoot, String id) =>
+      _uninstall(pluginsRoot, id, force: true);
+
+  Map<String, Object?> _uninstall(String pluginsRoot, String id,
+      {required bool force}) {
     _ensureAlive();
     final r = pluginsRoot.toNativeUtf8();
     final i = id.toNativeUtf8();
     try {
-      return _readJsonBuf((buf, len) => _b.uninstall(r, i, buf, len));
+      return _readJsonBuf((buf, len) => force
+          ? _b.uninstallForce(r, i, buf, len)
+          : _b.uninstall(r, i, buf, len));
     } finally {
       malloc.free(r);
       malloc.free(i);
@@ -266,6 +281,62 @@ class HostRuntime {
       malloc.free(r);
     }
   }
+
+  // ---------- 用户授权 ----------
+  //
+  // 判定（「权限变了要不要重问」）全在 Rust 的 host-core::grant 里，
+  // 这里只是把状态转交给界面、把决定写回去。桌面宿主调的是同一个函数，
+  // 所以两端不会出现「桌面认为已同意、手机认为没问过」。
+
+  /// 查授权状态。返回 `{ok, state, pluginId, version, added, removed, decidedAtUnix}`，
+  /// `state` ∈ `granted` / `denied` / `needed`。读不出 manifest 时 `ok:false`、`code:313`。
+  ///
+  /// `needed` 时 `added` 就是「该给用户看的清单」：首次安装是全量声明，
+  /// 升级后只剩新增项。
+  Map<String, Object?> consent(String pluginsRoot, String id) {
+    _ensureAlive();
+    final r = pluginsRoot.toNativeUtf8();
+    final i = id.toNativeUtf8();
+    try {
+      return _readJsonBuf((buf, len) => _b.consent(r, i, buf, len));
+    } finally {
+      malloc.free(r);
+      malloc.free(i);
+    }
+  }
+
+  /// 记录用户的决定。`allow: false` 同样要记 —— 否则下次启动会再问一遍，
+  /// 而「用户已经说过不给」和「还没问过」是两件事。
+  Map<String, Object?> grant(String pluginsRoot, String id, {required bool allow}) {
+    _ensureAlive();
+    final r = pluginsRoot.toNativeUtf8();
+    final i = id.toNativeUtf8();
+    try {
+      return _readJsonBuf((buf, len) => _b.grant(r, i, allow ? 1 : 0, buf, len));
+    } finally {
+      malloc.free(r);
+      malloc.free(i);
+    }
+  }
+
+  /// 全部授权记录（设置页「我同意过什么」）。返回 `{ok, grants:[...], loadError}`。
+  /// `loadError` 非空说明记录文件本身有问题 —— 那种情况下空表与「从没同意过」
+  /// 长得一样，必须单独显示。
+  Map<String, Object?> grants(String pluginsRoot) {
+    _ensureAlive();
+    final r = pluginsRoot.toNativeUtf8();
+    try {
+      return _readJsonBuf((buf, len) => _b.grants(r, buf, len));
+    } finally {
+      malloc.free(r);
+    }
+  }
+
+  /// 未授权时 `installAndLoad` / [loadInstalled] 返回的码。
+  ///
+  /// 与 311（manifest 被拒）、312（安装失败）分开：这条不是「包有问题」，
+  /// 是「人还没答应」。混在一起会让用户去重新打包。
+  static const int codeNotGranted = 313;
 
   /// 从 zip 安装插件到 [pluginsRoot]。返回的 Map 里：
   /// `ok` / `id` / `version` / `dir` / `binary` / `manifest`，失败时 `code` 与 `message`。
@@ -305,6 +376,10 @@ class HostRuntime {
   /// 这是移动端的正常路径：id / 版本 / 权限全部来自包里的 manifest，
   /// 不让调用方手填。`dataDir` 用安装目录 —— 插件自己的目录，
   /// 与桌面那边「按 plugin_id 分目录」的效果一致。
+  ///
+  /// **加载前必查授权。** 首次安装一定返回 [codeNotGranted]：包里的权限用户
+  /// 还没看过，宿主不能替他说同意。调用方应当先 `install` 拿到 manifest、
+  /// 把权限摆给用户看、`grant(allow: true)` 之后再调这里（重装一次是幂等的）。
   int installAndLoad(String zipPath, String pluginsRoot) {
     _ensureAlive();
     final r = install(zipPath, pluginsRoot);
@@ -312,9 +387,19 @@ class HostRuntime {
       final code = r['code'];
       return code is int ? code : 312;
     }
+    final id = r['id'] as String;
+    if (!_isGranted(pluginsRoot, id)) return codeNotGranted;
     final rc = setManifest(jsonEncode(r['manifest']));
     if (rc != 0) return rc;
     return load(r['binary'] as String, dataDir: r['dir'] as String);
+  }
+
+  /// 只认 `granted` 一个状态：`needed`（没问过 / 权限变了）与 `denied`
+  /// 都不许加载。读不出状态（313）同样按不许可处理 —— 这是权限相关的判定，
+  /// 失败方向只能是「不许」。
+  bool _isGranted(String pluginsRoot, String id) {
+    final s = consent(pluginsRoot, id);
+    return s['ok'] == true && s['state'] == 'granted';
   }
 
   /// 设置并校验 manifest。返回 0 成功，非 0 是 311，详情在 [lastError]。

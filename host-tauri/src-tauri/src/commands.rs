@@ -3,8 +3,7 @@
 
 use crate::loader::InvokeEnvelope;
 use crate::manager::{PluginDetail, PluginManager, PluginSummary};
-use serde::{Deserialize, Serialize};
-use std::io::Write;
+use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
@@ -288,12 +287,94 @@ pub fn host_shell_install_plugin_zip(
     // 真正安装
     let mgr = state.lock().unwrap();
     match mgr.install_from_zip(&zip_path) {
-        Ok(m) => InstallResult { installed: true, id: Some(m.id), message: None },
+        Ok(m) => {
+            // 用户刚在上面点过「确定」—— 把这次同意落盘。
+            // 不落盘的话，装完立刻打不开：`ensure_loaded` 会按「没记录」
+            // 拒绝加载，用户看到的是「安装成功」紧接着「权限尚未授权」。
+            let mut warn = None;
+            if let Err(e) = mgr.decide_consent(&m.id, true) {
+                show_error(&app, "已安装，但授权记录没写进去", &e.message);
+                warn = Some(format!("安装完成，但授权记录写入失败：{}", e.message));
+            }
+            InstallResult { installed: true, id: Some(m.id), message: warn }
+        }
         Err(e) => {
             show_error(&app, "安装失败", &e.message);
             InstallResult { installed: false, id: None, message: Some(e.message) }
         }
     }
+}
+
+/// 授权状态。`state` 是字符串而不是枚举：前端只做分支渲染，
+/// 多一层 serde 枚举反而在畸形数据上多一个 panic 点。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConsentResult {
+    /// "granted" | "denied" | "needed"
+    pub state: String,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    pub decided_at_unix: u64,
+    /// 给界面直接显示的一句话（不用前端再拼一遍权限措辞）
+    pub message: String,
+}
+
+fn consent_to_result(id: &str, c: host_core::grant::Consent) -> ConsentResult {
+    use host_core::grant::Consent;
+    match c {
+        Consent::Granted => ConsentResult {
+            state: "granted".into(),
+            added: Vec::new(),
+            removed: Vec::new(),
+            decided_at_unix: 0,
+            message: format!("已授权：{id} 的当前权限你同意过"),
+        },
+        Consent::Denied { decided_at_unix } => ConsentResult {
+            state: "denied".into(),
+            added: Vec::new(),
+            removed: Vec::new(),
+            decided_at_unix,
+            message: format!("已拒绝：{id} 在获得重新授权前不会加载"),
+        },
+        Consent::Needed { added, removed } => ConsentResult {
+            state: "needed".into(),
+            added,
+            removed,
+            decided_at_unix: 0,
+            message: format!("{id} 的权限需要你确认"),
+        },
+    }
+}
+
+/// 查某插件的授权状态（详情页 / 启动自加载失败后的提示都读它）。
+#[tauri::command]
+pub fn host_shell_get_plugin_consent(
+    id: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<ConsentResult, String> {
+    let mgr = state.lock().unwrap();
+    mgr.consent_of(&id)
+        .map(|c| consent_to_result(&id, c))
+        .map_err(|e| e.message)
+}
+
+/// 记录用户的决定。「同意」不放宽任何东西 —— 它只是把「这次同意的是哪组权限」
+/// 写下来；真正的边界仍然由 `perm::check` 在每次 `host_call` 时判。
+#[tauri::command]
+pub fn host_shell_set_plugin_consent(
+    id: String,
+    allow: bool,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<ConsentResult, String> {
+    let mgr = state.lock().unwrap();
+    // 拒绝时要把已经加载的那份放掉：用户的意思是不许跑，不能留着一个
+    // 之前加载好的实例继续在后台响应 invoke。
+    if !allow {
+        mgr.deactivate_force(&id);
+    }
+    mgr.decide_consent(&id, allow)
+        .map(|c| consent_to_result(&id, c))
+        .map_err(|e| e.message)
 }
 
 #[tauri::command]
@@ -439,6 +520,19 @@ pub fn run_e2e(app: &AppHandle) {
 
     // 1. 插件已安装
     check!("插件已安装", mgr.is_installed(plugin_id));
+
+    // 1b. 授权：e2e 是测试夹具，直接以「用户已同意」为前提，不弹框。
+    //     顺序必须在任何 invoke 之前 —— ensure_loaded 会查授权状态，
+    //     没有记录就拒绝加载，后面每条都会连带失败。
+    match mgr.decide_consent(plugin_id, true) {
+        Ok(c) => {
+            check!(
+                "授权记录写入并可回读",
+                matches!(c, host_core::grant::Consent::Granted)
+            );
+        }
+        Err(e) => check!(format!("授权记录写入失败: {}", e.message), false),
+    }
 
     // 2. manifest 校验
     let manifest = mgr.get_manifest(plugin_id);

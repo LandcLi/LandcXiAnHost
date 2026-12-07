@@ -9,7 +9,7 @@
 
 use crate::manager::PluginManager;
 use http::{Request, Response};
-use tauri::{AppHandle, Manager, UriSchemeContext, Runtime};
+use tauri::{AppHandle, Manager, UriSchemeContext};
 use std::path::{Path, PathBuf};
 
 const MIME_TABLE: &[(&str, &str)] = &[
