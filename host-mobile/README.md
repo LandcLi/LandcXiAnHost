@@ -229,6 +229,11 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
     所以那条用例改名叫「升级正在跑的那个：装得进去，装完还能调」，只钉它会失败/
     会坏的那一半，并在注释里写明不验什么。**真正能拦住的是把「挪开旧目录」改成
     「先删旧目录」**（Windows 上删不掉映射中的 DLL，升级直接 312）。
+16. **卸载之后 `pluginId` 仍然报那个 id。** `xianhost_uninstall` 的 ABI 只拿
+    `plugins_root` 与 `id`，**没有 `rt`**，所以它清不掉 `Runtime.manifest`；
+    而 `xianhost_plugin_id` 读的就是 `rt.manifest`。判「装了没有」只能看
+    `listInstalled` 或目录在不在，不能看 `pluginId`。要根治得给卸载加 `rt`
+    参数（改 ABI），眼下不值得 —— 先用文档把这条钉住。
 14. **卸载一个正在跑的插件：删不动，而且「先删后停」在 Android 上是错的。**
     Windows 上 `LoadLibrary` 映射着 DLL，删目录直接 `拒绝访问 (os error 5)` ——
     所以必须先 `unload()`。但**不能无脑先停**：314（有依赖者）是纯策略判断，
@@ -251,6 +256,11 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
   桌面端只有 `tsc --noEmit` + `vite build`（本机起不了 WebView2）。
 - **升级/降级的策略**：重装同 id 是整目录替换，没有版本比较（装一个更旧的版本
   现在会成功），也没有回滚保留。这是策略问题，得先定「允许降级吗」。
+- **`db` / `http` / `clipboard` / `notify` / `ui` / `plugin` 在移动端不可用**：
+  它们要么依赖平台（剪贴板、通知、窗口），要么依赖重库（sqlite、TLS 栈）。
+  `core` / `fs` / `kv` 已经在核心里（两端同一份），其余仍然只有桌面有实现 ——
+  插件调到这些命名空间会拿到明确的 `NOT_IMPLEMENTED`，不是假成功（D086）。
+  要不要为移动端补 sqlite / TLS 是**产品决定**（包体积 + 攻击面），没擅自做。
 - **跨插件调用（`plugin.call`）在移动端不可用**：Runtime 一次只持有**一个**
   `PluginInstance`，调另一个就得把当前这个换下去 —— 那不是「调一下」，是改宿主状态。
   要做得多实例 runtime，属于新能力，不是补个分支。
