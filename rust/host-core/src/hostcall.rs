@@ -1,4 +1,4 @@
-//! 能在核心里直接答的 `host_call` 命名空间：`fs` 与 `kv`。
+//! 能在核心里直接答的 `host_call` 命名空间：`core`、`fs`、`kv`。
 //!
 //! 为什么要搬进来：`fs` 是**纯 std** 的一段（读/写/列/stat + 沙箱边界），
 //! 而它原来只长在桌面壳里（`host-tauri` 的 `host_api::fs_op`）。移动端因此
@@ -248,19 +248,69 @@ impl KvHost {
 /// 「哪些命名空间归核心」这件事会漏到每个宿主里各写一份 if。
 pub struct LocalHosts {
     data_dir: PathBuf,
+    host: &'static str,
 }
 
 impl LocalHosts {
-    pub fn new(data_dir: impl AsRef<Path>) -> Self {
+    /// `host`：`"tauri"` / `"flutter"` 这类宿主标识，只出现在 `core.ping` 的回复里。
+    pub fn new(data_dir: impl AsRef<Path>, host: &'static str) -> Self {
         Self {
             data_dir: data_dir.as_ref().to_path_buf(),
+            host,
         }
     }
 
     pub fn dispatch(&self, ns: &str, op: &str, params: &Value) -> Option<Result<Value, HostCallError>> {
+        if let Some(r) = CoreHost::new(self.host).dispatch(ns, op, params) {
+            return Some(r);
+        }
         if let Some(r) = FsHost::new(&self.data_dir).dispatch(ns, op, params) {
             return Some(r);
         }
         KvHost::new(&self.data_dir).dispatch(ns, op, params)
+    }
+}
+
+/// `core.*`：协议自带的三个只读方法，**不需要声明权限**（`ALWAYS_ALLOWED`）。
+///
+/// 为什么也放进 core：桌面壳的 `call()` 里 `match ns` 没有 `core` 这一支 ——
+/// 于是 `core.ping` 过得了闸门（它是 always-allowed），却在分派时落到
+/// `_ => UNKNOWN_NS`。插件拿到的是一句「未知命名空间」，而 e2e 只断言了外层
+/// `ok=true`（插件把宿主回复塞进 `data.host`，外层永远是成功），所以一直没人发现。
+///
+/// 换句话说：**「不需要权限」不等于「有人实现」**。
+pub struct CoreHost {
+    host: &'static str,
+}
+
+impl CoreHost {
+    /// `host` 是宿主标识（`"tauri"` / `"flutter"`）。放进回复里，是为了让插件
+    /// 在日志里能分辨自己跑在哪个宿主上 —— 这不是必须的，但排障时省事。
+    pub fn new(host: &'static str) -> Self {
+        Self { host }
+    }
+
+    pub fn dispatch(&self, ns: &str, op: &str, _params: &Value) -> Option<Result<Value, HostCallError>> {
+        if ns != "core" {
+            return None;
+        }
+        let v = match op {
+            "ping" => json!({ "pong": true, "host": self.host }),
+            "version" => json!({
+                "core": env!("CARGO_PKG_VERSION"),
+                "host": self.host,
+            }),
+            // 宿主侧的审计日志：core 里没有落盘通道（各宿主自己决定记哪），
+            // 所以只回执「收到了」。别回 `ok:false` —— 那会让插件以为这条路不通，
+            // 而「日志没落地」是宿主的事，不该由插件承担。
+            "log" => json!({ "logged": true }),
+            other => {
+                return Some(Err(HostCallError::new(
+                    "UNKNOWN_OP",
+                    format!("未知 core 操作: {other}"),
+                )))
+            }
+        };
+        Some(Ok(v))
     }
 }

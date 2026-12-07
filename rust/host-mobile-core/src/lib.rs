@@ -115,7 +115,7 @@ unsafe extern "C" fn host_call_local(
             return write_out(out, out_len, &envelope_err(d.code(), &d.message()));
         }
     };
-    let host = host_core::hostcall::LocalHosts::new(&local.data_dir);
+    let host = host_core::hostcall::LocalHosts::new(&local.data_dir, "flutter");
     match host.dispatch(ns, op, &p) {
         Some(Ok(v)) => write_out(out, out_len, &envelope_ok(&v)),
         Some(Err(e)) => write_out(out, out_len, &envelope_err(e.code, &e.message)),

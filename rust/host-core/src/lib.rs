@@ -29,6 +29,6 @@ pub mod perm;
 pub mod plugin;
 
 pub use grant::{Consent, Grant, GrantStore};
-pub use hostcall::{FsHost, HostCallError, KvHost, LocalHosts};
+pub use hostcall::{CoreHost, FsHost, HostCallError, KvHost, LocalHosts};
 pub use perm::{check as check_host_call, Denial, ALWAYS_ALLOWED, NAMESPACES};
 pub use plugin::{HostBridge, HostCallFn, HostErrorCode, InvokeEnvelope, InvokeError, PluginInstance};

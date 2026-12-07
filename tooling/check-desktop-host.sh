@@ -5,7 +5,7 @@
 #
 # 它不建窗口、不弹框、不连网。验的是「桌面那一层真的能装上、授权、跑起来」：
 # 安装（zip → 目录）→ 授权闸门拦住未加载 → 同意后加载 → echo/ping →
-# host_call 反向链路 + 闸门正反两向 → kv 落盘与读回 → 升级变宽权限后旧授权不顶用
+# host_call 反向链路 + 闸门正反两向 → kv 落盘与读回 → core.* 由核心回答 → 升级变宽权限后旧授权不顶用
 # → 依赖保护拒绝卸载 → 强制卸载 → 记录清掉。
 #
 # 为什么写成无头：`--e2e` 原来挂在 Tauri 的 setup 里，而窗口由 Builder 先建 ——
@@ -42,7 +42,7 @@ echo "== 2/4 桌面壳单测（弹框文案这类纯函数） =="
 echo "== 3/4 构建桌面二进制 =="
 (cd "$REPO/host-tauri/src-tauri" && cargo build)
 
-echo "== 4/4 桌面无头自测：46 条断言 =="
+echo "== 4/4 桌面无头自测：50 条断言 =="
 # 夹具二进制由 e2e 自己从 rust/target/debug 取（XIANHOST_FIXTURE_DLL 可覆盖），
 # 不依赖仓库里的 plugins/ —— 那个目录在 24e4928 里被删掉了（宿主仓库不承载插件源码）。
 BIN="$REPO/host-tauri/src-tauri/target/debug/landc-xian-host.exe"
@@ -63,7 +63,7 @@ printf '%s\n' "$OUT"
 # **断言数要与脚本里写的一致。** 这条防的是「加了 5 条断言，README 和脚本里
 # 还写着 41」—— 历史上这里就出过 12/12 对上 0/45 的事：数字没人对，就没人
 # 发现那套断言压根没跑。改断言数时下面这行必须一起改，忘了就红。
-EXPECT="46/46"
+EXPECT="50/50"
 GOT="$(printf '%s' "$OUT" | grep -oE '[0-9]+/[0-9]+ 通过' | tail -1)"
 if [ "$GOT" != "$EXPECT 通过" ]; then
   echo "断言数与预期不一致：实际 \"$GOT\"，脚本里写的是 \"$EXPECT\"" >&2

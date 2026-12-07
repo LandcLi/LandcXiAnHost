@@ -149,14 +149,17 @@ void main() {
   });
 
   test('插件反向调宿主，走的是 Dart 的实现', () {
+    // 用 `clipboard` 而不是 `ping`：`core.*` 现在由**核心**回答（D091），
+    // 根本到不了 Dart 壳 —— 拿它验「反向通道通不通」会验成「核心答了」。
     expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
-    final env = rt.invoke('ping');
+    expect(rt.setManifest(_manifest('{"clipboard": ["own"]}')), 0);
+    final env = rt.invoke('relay:clipboard.copy', {'text': 'x'});
     expect(env['ok'], true, reason: '$env');
 
     // 宿主侧确实被调到了，且看到的是插件传来的方法名与参数
     expect(hostCallCount, 1);
-    expect(seen.single.$1, 'core.ping');
-    expect((seen.single.$2 as Map)['from'], 'minimal-plugin');
+    expect(seen.single.$1, 'clipboard.copy');
+    expect((seen.single.$2 as Map)['text'], 'x');
 
     // 插件把宿主的答复原样塞进了信封 —— host:'dart' 只可能来自这里，
     // Rust 核心不知道这个字符串。
@@ -165,10 +168,26 @@ void main() {
     expect(host['host'], 'dart');
   });
 
+  test('core.* 由核心回答，Dart 壳根本没被调到', () {
+    // 这条钉的是 D091 修的那个洞：`core.*` 不需要声明权限，于是**过得了闸门**，
+    // 但桌面壳的分派里原来没有 core 这一支 —— 过闸门之后落到 UNKNOWN_NS。
+    // 「不需要权限」不等于「有人实现」。
+    expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
+    final env = rt.invoke('ping'); // 插件内部调 core.ping
+    final host = (env['data'] as Map)['host'] as Map;
+    expect(host['ok'], true, reason: '插件拿到的不是成功: $host');
+    expect(host['data']?['pong'], true);
+    expect(host['data']?['host'], 'flutter', reason: '宿主标识该由核心带出来');
+    // 正对照：同一次加载里，clipboard 仍然要麻烦 Dart（否则上面那条
+    // 「没到 Dart」也可能是因为整条反向通道坏了）
+    expect(hostCallCount, 0, reason: 'core.ping 不该走到 Dart 壳');
+  });
+
   test('宿主自定义返回值会到插件手里（换一个值，结果跟着变）', () {
     expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
+    expect(rt.setManifest(_manifest('{"clipboard": ["own"]}')), 0);
     handlerValue = {'pong': false, 'host': 'dart', 'extra': 7};
-    final env = rt.invoke('ping');
+    final env = rt.invoke('relay:clipboard.copy', {'text': 'x'});
     final host = (env['data'] as Map)['host'] as Map;
     expect(host['pong'], false);
     expect(host['extra'], 7);
@@ -179,8 +198,9 @@ void main() {
   // 把 `_writeJson` 的字节数计算单独钉住。
   test('宿主回复含中文时按 UTF-8 字节数写回', () {
     expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
+    expect(rt.setManifest(_manifest('{"clipboard": ["own"]}')), 0);
     handlerValue = {'pong': true, 'msg': '宿主返回的中文'};
-    final env = rt.invoke('ping');
+    final env = rt.invoke('relay:clipboard.copy', {'text': 'x'});
     expect(env['ok'], true, reason: '$env');
     final host = (env['data'] as Map)['host'] as Map;
     expect(host['msg'], '宿主返回的中文');
@@ -243,10 +263,14 @@ void main() {
   test('没设 manifest：core.ping 通，fs.read 被拒且应用 handler 没被调', () {
     expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
 
-    // 正对照：同一个插件的 ping 仍然通（只读方法不需要声明）
+    // 正对照：同一个插件的 ping 仍然通（只读方法不需要声明）。
+    // 注意它现在由**核心**回答，所以 `seen` 里不该有东西。
     final ping = rt.invoke('ping');
-    expect(((ping['data'] as Map)['host'] as Map)['pong'], true);
-    expect(seen.length, 1);
+    // 核心回的是**信封**（`{ok,data}`），而测试里那个 Dart handler 回的是
+    // 平铺的对象 —— 两种形状并存正是 D086 想消掉的东西，这里先按实际取。
+    final pong = ((ping['data'] as Map)['host'] as Map)['data'] as Map;
+    expect(pong['pong'], true);
+    expect(seen, isEmpty, reason: 'core.ping 由核心回答，不该走 Dart');
 
     // 反向：同一个插件改调 fs.read，闸门在 handler 之前就拦住
     final env = rt.invoke('relay:fs.read', {'path': '/etc/passwd'});
@@ -257,9 +281,9 @@ void main() {
 
     // 关键：应用层一次都没被调到 —— 拒绝必须发生在 handler 之前，
     // 否则 handler 里可能已经读了文件才被拒。
-    // 注意 `hostDeniedCount` 现在是 0：闸门在**核心里**（host_call 转发的第一层），
+    // 而且 `hostDeniedCount` 是 0：闸门在**核心里**（host_call 转发的第一层），
     // Dart 的 `_dispatchHostCall` 根本没进去。比原来更强的断言。
-    expect(seen.length, 1, reason: 'fs.read 不该走到应用 handler: $seen');
+    expect(seen, isEmpty, reason: 'fs.read 不该走到应用 handler: $seen');
     expect(hostDeniedCount, 0, reason: '拒绝该发生在核心里，不是 Dart 那层');
   });
 

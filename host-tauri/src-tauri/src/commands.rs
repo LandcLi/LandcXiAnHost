@@ -878,6 +878,41 @@ pub fn run_e2e(mgr: &PluginManager) -> bool {
         missing == Some(&serde_json::Value::Null)
     );
 
+    // ---- 5c. core.* 由核心回答（D091）----
+    // 这三个方法不需要声明权限（ALWAYS_ALLOWED），于是**过得了闸门**，
+    // 但「不需要权限」不等于「有人实现」：桌面壳的分派里原来没有 core 这一支，
+    // `core.ping` 落到 `_ => UNKNOWN_NS`。而 e2e 只看了外层 ok（插件把宿主回复
+    // 塞进 data.host，外层永远成功），所以这条一直是绿的。
+    let r = mgr.invoke(&plugin_id, "relay:core.ping", serde_json::json!({}));
+    check!(
+        "relay:core.ping 内层 host.ok=true（不需要声明，但得有人实现）",
+        host_ok(&r) == Some(true)
+    );
+    let nested = |env: &host_core::plugin::InvokeEnvelope, key: &str| -> Option<serde_json::Value> {
+        env.data
+            .as_ref()
+            .and_then(|d| d.get("host"))
+            .and_then(|h| h.get("data"))
+            .and_then(|d| d.get(key))
+            .cloned()
+    };
+    check!(
+        "core.ping 回的是 pong=true",
+        nested(&r, "pong") == Some(serde_json::json!(true))
+    );
+
+    let r = mgr.invoke(&plugin_id, "relay:core.version", serde_json::json!({}));
+    check!(
+        "core.version 带 core 版本号（不是空串）",
+        nested(&r, "core")
+            .and_then(|v| v.as_str().map(|s| !s.is_empty()))
+            .unwrap_or(false)
+    );
+    check!(
+        "core.version 带宿主标识 tauri",
+        nested(&r, "host") == Some(serde_json::json!("tauri"))
+    );
+
     // ---- 6. 错误信封 ----
     let r = mgr.invoke(&plugin_id, "nonexistent_method", serde_json::json!({}));
     check!("未知方法 ok=false", !r.ok);

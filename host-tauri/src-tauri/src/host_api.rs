@@ -188,13 +188,22 @@ impl HostApi {
             }
         };
         self.audit(plugin_id, method, params, "ALLOWED");
+        // `core` / `fs` / `kv` 在核心里实现（D089/D090/D091）。这里**先问它**，
+        // 剩下的命名空间才走下面的分派 —— 否则 `core.ping` 会落到
+        // `_ => UNKNOWN_NS`（它过得了闸门，因为是不用声明的 always-allowed）。
+        if let Some(r) = host_core::hostcall::LocalHosts::new(
+            self.plugin_data_dir(plugin_id),
+            "tauri",
+        )
+        .dispatch(ns, op, &params_val)
+        {
+            return r.map_err(|e| HostError::new(e.code, e.message));
+        }
         match ns {
             "db" => self.db_op(plugin_id, op, params_val),
-            "fs" => self.fs_op(plugin_id, op, params_val),
             "http" => self.http_op(op, params_val),
             "clipboard" => self.clipboard_op(op, params_val),
             "notify" => self.notify_op(params_val),
-            "kv" => self.kv_op(plugin_id, op, params_val),
             "plugin" => self.plugin_op(plugin_id, op, params_val),
             "ui" => self.ui_op(plugin_id, op, params_val),
             _ => Err(HostError::new("UNKNOWN_NS", format!("未知命名空间: {ns}"))),
@@ -289,20 +298,6 @@ impl HostApi {
 
     // ---------- FS ----------
     /// 把相对路径解析为绝对路径，校验仍在插件数据目录内
-    /// `fs` 的实现搬进了 `host_core::hostcall` —— 这里只剩「数据目录在哪」。
-    ///
-    /// 原来这段（resolve + read/write/list/stat，约 80 行）只长在桌面壳里，
-    /// 移动端因此完全没有 fs：插件调 `fs.read` 一路落到 Dart 壳，拿到
-    /// `NOT_IMPLEMENTED`。同一件事两种实现，其中一种不存在（D089）。
-    fn fs_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
-        let host = host_core::hostcall::FsHost::new(self.plugin_data_dir(plugin_id));
-        host.dispatch("fs", op, &params)
-            .unwrap_or_else(|| Err(host_core::hostcall::HostCallError::new(
-                "UNKNOWN_NS", "fs_op 收到的不是 fs 命名空间",
-            )))
-            .map_err(|e| HostError::new(e.code, e.message))
-    }
-
     /// 桌面这边的插件数据目录：`<app_data>/plugin-data/<id>`。
     fn plugin_data_dir(&self, plugin_id: &str) -> PathBuf {
         self.app_data_dir.join("plugin-data").join(plugin_id)
@@ -387,22 +382,6 @@ impl HostApi {
         // notification 走 Tauri command 更合适（要 AppHandle），这里返回未实现
         // 实际由插件走 window.host.notification.show() 链路
         Err(HostError::new("NOT_SUPPORTED", "notify 请走 window.host.notification"))
-    }
-
-    // ---------- KV ----------
-    /// `kv` 也搬进了 `host_core::hostcall`（D090）：桌面原来那份带进程内缓存
-    /// （`kv_cache`），移动端没有 —— 「插件存点配置」在手机上根本不可能。
-    /// 缓存是性能优化，但同一份文件两个宿主两份缓存就是 bug 源，先去掉。
-    fn kv_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
-        host_core::hostcall::LocalHosts::new(self.plugin_data_dir(plugin_id))
-            .dispatch("kv", op, &params)
-            .unwrap_or_else(|| {
-                Err(host_core::hostcall::HostCallError::new(
-                    "UNKNOWN_NS",
-                    "kv_op 收到的不是 kv 命名空间",
-                ))
-            })
-            .map_err(|e| HostError::new(e.code, e.message))
     }
 
     // ---------- Plugin（跨插件调用）----------
