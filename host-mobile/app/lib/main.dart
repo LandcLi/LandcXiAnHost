@@ -57,6 +57,8 @@ class _HostPageState extends State<HostPage> {
   String? _pendingDir;
   /// 最近一次读到的授权状态（`needed` / `granted` / `denied`）
   Map<String, Object?>? _consent;
+  /// 「列出已装」之后记下来的 id：界面按 id 直接给按钮，省得用户手打
+  List<String> _installedIds = const [];
 
   @override
   void initState() {
@@ -240,6 +242,57 @@ class _HostPageState extends State<HostPage> {
     });
   }
 
+  /// 打开一个**已经装在磁盘上**的插件。这是「重启之后怎么办」的答案：
+  /// 没有它，关掉应用就再也打不开 —— 只能重新挑一次 zip。
+  void _loadInstalled(String id) {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final root = _rootCtrl.text.trim();
+    final rc = rt.loadInstalled(root, id);
+    setState(() {
+      _consent = rt.consent(root, id);
+      if (rc == 0) {
+        _abi = rt.abi;
+        _error = null;
+        _result = '已打开：${jsonEncode(rt.pluginId)}\n'
+            'fs.read → ${rt.allows('fs.read') ? '放行' : '拒绝'}';
+      } else if (rc == HostRuntime.codeNotGranted) {
+        _abi = 0;
+        _error = null;
+        _result = '「$id」还没授权，装载被拦住了。\n${_consentLine(_consent!)}';
+      } else {
+        _abi = 0;
+        _error = '装载失败 rc=$rc  ${jsonEncode(rt.lastError())}';
+      }
+    });
+  }
+
+  /// 撤销授权：留住插件、收回许可。拒绝的那份要先从内存里放掉 ——
+  /// 用户的意思是不许跑，不能留一个已加载的实例继续响应调用。
+  void _revokeConsent(String id) {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final root = _rootCtrl.text.trim();
+    final g = rt.grant(root, id, allow: false);
+    if (g['ok'] != true) {
+      setState(() => _error = '撤销失败 code=${g['code']}  ${g['message']}');
+      return;
+    }
+    rt.unload();
+    setState(() {
+      _abi = 0;
+      _consent = rt.consent(root, id);
+      _error = null;
+      _result = '已撤销授权：$id 在你重新同意之前不会装载。';
+    });
+  }
+
   void _listInstalled() {
     final rt = _rt;
     if (rt == null) {
@@ -253,6 +306,10 @@ class _HostPageState extends State<HostPage> {
       } else {
         _error = null;
         final list = r['plugins'] as List;
+        _installedIds = [
+          for (final p in list)
+            if (p is Map && p['id'] is String) p['id'] as String,
+        ];
         _result = list.isEmpty
             ? '（${_rootCtrl.text.trim()} 下没有已安装插件）'
             : const JsonEncoder.withIndent('  ').convert(list);
@@ -471,6 +528,30 @@ class _HostPageState extends State<HostPage> {
               ),
             ],
           ),
+          // 按 id 给按钮：插件就在磁盘上，用户不该为了打开它再挑一次 zip
+          for (final id in _installedIds)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      id,
+                      style: const TextStyle(fontSize: 12, color: Color(0xFFC9D8D2)),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: ready ? () => _loadInstalled(id) : null,
+                    child: const Text('打开'),
+                  ),
+                  TextButton(
+                    onPressed: ready ? () => _revokeConsent(id) : null,
+                    child: const Text('撤销授权'),
+                  ),
+                ],
+              ),
+            ),
           const SizedBox(height: 12),
           _section('调用'),
           Wrap(
