@@ -52,11 +52,23 @@ pnpm tauri:dev
 # pnpm dev:tauri
 ```
 
-### 端到端自测（不开 GUI，验证全链路后退出）
+### 无头自测（不建窗口，验宿主契约）
 ```bash
-cd src-tauri
-cargo build && ./target/debug/landc-xian-host.exe --e2e
+bash ../tooling/check-desktop-host.sh      # 一条命令：Rust 全量 + 无头 e2e
+# 或只跑自测：
+cd src-tauri && cargo build && ./target/debug/landc-xian-host.exe --e2e
 ```
+
+`--e2e` **自己造夹具**：用 `rust/minimal-plugin` 编出的 dll + 一份生成的
+manifest 拼成一个 zip，走 `install_from_zip` 装进去。它不读仓库里的 `plugins/`
+（那个目录在 24e4928 被删了：宿主仓库不承载插件源码）。
+
+断言是宿主自己的契约，不是某个 demo 插件的业务行为：安装 → 未授权不许加载 →
+同意后加载 → `echo`/`ping` → `relay:fs.write` 内层放行、`relay:fs.read` 内层
+`PERMISSION_DENIED` → 插件自报错误码原样带出 → 依赖者存在时拒绝卸载 →
+强制卸载 → 授权记录跟着清掉（26 条）。
+
+数据目录用临时目录，跑完删掉 —— 自测会安装、卸载、写授权，不能落在用户那套里。
 
 ### 前端独立构建
 ```bash
@@ -88,7 +100,9 @@ int    plugin_dispose();
 ## 验证记录
 
 - CLI 验证 rust-core 业务 ✅
-- `--e2e` 端到端 12/12 ✅（plugin:// 协议 → Tauri commands → libloading → rust-core）
+- `--e2e` 无头自测 26/26 ✅（install → 授权闸门 → libloading → host_call 反向链路 → 依赖保护 → 卸载清记录）。
+  这一行以前写的是「12/12」，而实际从 `plugins/` 被删那天起就是 0/45 —— 断言数对不上是因为
+  它压根没跑过。这也是为什么现在把「自测跑得起来」本身当成一条判据。
 
 ## 踩坑记录
 

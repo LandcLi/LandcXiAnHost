@@ -115,10 +115,10 @@ void main() {
 
   tearDown(() => rt.dispose());
 
-  test('导出面十八个符号都在（少一个会在加载期就炸）', () {
+  test('导出面十九个符号都在（少一个会在加载期就炸）', () {
     final b = CoreBinding(coreLib);
     expect(b.runtimeNew, isNotNull);
-    expect(CoreBinding.expectedSymbols.length, 18);
+    expect(CoreBinding.expectedSymbols.length, 19);
   });
 
   test('加载最小插件走 ABI v3', () {
@@ -648,5 +648,44 @@ void main() {
     expect(f['ok'], true, reason: '$f');
     expect(Directory('$plugins${Platform.pathSeparator}$id').existsSync(), false);
     expect(Directory(consumer.path).existsSync(), true, reason: '不该顺手删依赖者');
+  });
+
+  // ---------- 重启后重新打开 ----------
+  //
+  // 移动端原来只有「装 + 立刻加载」：应用一重启，插件还在磁盘上，却没有任何
+  // 入口能把它打开 —— 用户只能再挑一次 zip。这一组钉住那个入口，
+  // 以及「授权没同意就装载不进来」这条判据在 Rust 侧（不是 Dart 侧）。
+
+  test('重启后能重新打开已装插件（loadInstalled 只认 granted）', () {
+    final root = Directory.systemTemp.createTempSync('xh-reload');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final ins = rt.install(_zipPlugin(root), plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    final id = ins['id'] as String;
+
+    // 没授权：装载不许进来，而且不能先 dlopen 再报错
+    expect(rt.loadInstalled(plugins, id), HostRuntime.codeNotGranted);
+    expect(rt.abi, 0, reason: '被拒时不该已经加载');
+
+    rt.grant(plugins, id, allow: true);
+    expect(rt.loadInstalled(plugins, id), 0, reason: '${rt.lastError()}');
+    expect(rt.abi, 3);
+
+    // 模拟一次重启：卸掉内存里的那份，磁盘上的一个字节都不动
+    rt.unload();
+    expect(rt.abi, 0);
+    expect(rt.loadInstalled(plugins, id), 0, reason: '${rt.lastError()}');
+    expect(rt.abi, 3);
+
+    // 不存在的 id 是 312，不是「装作成功」
+    expect(rt.loadInstalled(plugins, 'landc.nope'), 312);
   });
 }

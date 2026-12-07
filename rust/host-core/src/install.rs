@@ -23,6 +23,10 @@ use std::path::{Path, PathBuf};
 
 use crate::manifest::{validate_manifest, current_platform, PluginManifest};
 
+/// 包内 manifest 的文件名。三处判据（安装 / 加载 / 列表）都用它，
+/// 别各写一份字面量 —— 改一处漏一处是这类代码最常见的事故。
+pub const MANIFEST_NAME: &str = "manifest.json";
+
 /// 安装成功的结果。`manifest_json` 一并给出，免得调用方再读一次文件
 /// （读完到用之间文件可能已经被换掉）。
 #[derive(Debug, Clone)]
@@ -153,7 +157,7 @@ pub fn install_zip(zip_path: &Path, plugins_root: &Path) -> Result<InstalledPlug
     // 3. 读 manifest 并校验。判据与 `xianhost_set_manifest` 完全一致。
     let manifest_idx = entries
         .iter()
-        .find(|(_, raw)| rel_of(raw) == "manifest.json")
+        .find(|(_, raw)| rel_of(raw) == MANIFEST_NAME)
         .map(|(i, _)| *i)
         .ok_or_else(|| InstallError::BadPackage("包里没有 manifest.json".into()))?;
     let manifest_json = {
@@ -323,7 +327,7 @@ pub fn list_installed(plugins_root: &Path) -> Result<Vec<PluginSummary>, Install
             continue;
         }
         let dir = e.path();
-        let mpath = dir.join("manifest.json");
+        let mpath = dir.join(MANIFEST_NAME);
         let trimmed = match fs::read_to_string(&mpath) {
             Ok(t) => t,
             Err(_) => {
@@ -387,6 +391,60 @@ pub fn list_installed(plugins_root: &Path) -> Result<Vec<PluginSummary>, Install
 /// **id 要当不可信输入处理。** 它最终会拼进路径，所以走一遍 `safe_rel`
 /// 并额外要求「就是一个名字」—— 否则 `uninstall("..")` 能把父目录删掉。
 /// 这不是假想的攻击面：id 来自界面输入、命令行参数、甚至另一个插件。
+/// 从**已安装目录**里读回「怎么加载它」：manifest 原文 + 校验过的结构体 + 当前平台二进制。
+///
+/// 这是「重启之后重新打开一个装好的插件」的入口。没有它，宿主每次启动都只能
+/// 让用户再挑一次 zip —— 移动端原来就是这样：装完能跑，关掉应用就再也打不开。
+///
+/// 校验用的是与 `xianhost_set_manifest` / 安装时**同一个** `validate_manifest`：
+/// 三处判据必须一致，否则会出现「装得上、读不回来」或反过来。
+pub fn resolve_installed(
+    plugins_root: &Path,
+    id: &str,
+    host_version: &str,
+) -> Result<InstalledPlugin, InstallError> {
+    // id 是不可信输入（可能来自界面或另一个插件），三道校验与 uninstall 一致
+    let rel = safe_rel(id)?;
+    if rel.components().count() != 1 {
+        return Err(InstallError::UnsafeEntry(format!("id 必须是单个名字: {id}")));
+    }
+    if id.starts_with('.') {
+        return Err(InstallError::UnsafeEntry(format!("id 不能以 . 开头: {id}")));
+    }
+    let dir = plugins_root.join(&rel);
+    if !dir.is_dir() {
+        return Err(InstallError::BadPackage(format!("{id} 未安装")));
+    }
+    let manifest_path = dir.join(MANIFEST_NAME);
+    let manifest_json = fs::read_to_string(&manifest_path)
+        .map_err(|e| InstallError::BadPackage(format!("读 {manifest_path:?}: {e}")))?;
+    let raw: serde_json::Value = serde_json::from_str(&manifest_json)
+        .map_err(|e| InstallError::BadPackage(format!("manifest 不是合法 JSON: {e}")))?;
+    let manifest = validate_manifest(&raw, host_version).map_err(|e| {
+        InstallError::ManifestRejected(format!("{}（{}）", e.message, manifest_path.display()))
+    })?;
+    let platform = current_platform();
+    let bin_rel = manifest
+        .binary
+        .get(platform)
+        .ok_or_else(|| InstallError::MissingBinary(format!("binary 缺少平台 {platform}")))?;
+    let binary = dir.join(bin_rel);
+    if !binary.is_file() {
+        return Err(InstallError::MissingBinary(format!(
+            "manifest 指向的 {} 不在包里",
+            binary.display()
+        )));
+    }
+    Ok(InstalledPlugin {
+        id: manifest.id.clone(),
+        version: manifest.version.clone(),
+        dir,
+        binary,
+        manifest_json,
+        manifest,
+    })
+}
+
 /// 查出「谁依赖 [id]」。
 ///
 /// 只看**已安装目录里的 manifest**，不看加载状态：依赖者此刻没加载，
@@ -408,7 +466,7 @@ pub fn dependents_of(plugins_root: &Path, id: &str) -> Vec<String> {
         if name.starts_with('.') || name == id {
             continue;
         }
-        let Ok(text) = fs::read_to_string(p.join("manifest.json")) else { continue };
+        let Ok(text) = fs::read_to_string(p.join(MANIFEST_NAME)) else { continue };
         let Ok(raw) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
         let Some(deps) = raw.get("dependencies").and_then(|d| d.as_object()) else { continue };
         if deps.contains_key(id) {
@@ -521,7 +579,7 @@ pub fn read_manifest_from_zip(zip_path: &Path) -> Result<PluginManifest, Install
     let prefix = common_prefix(&names);
     let idx = names
         .iter()
-        .find(|(_, raw)| raw.strip_prefix(prefix.as_str()).unwrap_or(raw) == "manifest.json")
+        .find(|(_, raw)| raw.strip_prefix(prefix.as_str()).unwrap_or(raw) == MANIFEST_NAME)
         .map(|(i, _)| *i)
         .ok_or_else(|| InstallError::BadPackage("包里没有 manifest.json".into()))?;
 

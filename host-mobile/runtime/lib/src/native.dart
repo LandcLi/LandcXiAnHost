@@ -59,6 +59,13 @@ typedef _Install = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, in
 typedef _ListNative = IntPtr Function(Pointer<Utf8> pluginsRoot, Pointer<Uint8> out, IntPtr outLen);
 typedef _List = int Function(Pointer<Utf8>, Pointer<Uint8>, int);
 
+typedef _RtRootIdNative = Uint32 Function(
+  Pointer<Void> rt,
+  Pointer<Utf8> pluginsRoot,
+  Pointer<Utf8> id,
+);
+typedef _RtRootId = int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>);
+
 typedef _RootIdNative = IntPtr Function(
   Pointer<Utf8> pluginsRoot,
   Pointer<Utf8> id,
@@ -101,6 +108,8 @@ class CoreBinding {
         uninstall = lib.lookupFunction<_RootIdNative, _RootId>('xianhost_uninstall'),
         uninstallForce =
             lib.lookupFunction<_RootIdNative, _RootId>('xianhost_uninstall_force'),
+        loadInstalled =
+            lib.lookupFunction<_RtRootIdNative, _RtRootId>('xianhost_load_installed'),
         cleanup = lib.lookupFunction<_ListNative, _List>('xianhost_cleanup'),
         consent = lib.lookupFunction<_RootIdNative, _RootId>('xianhost_consent'),
         grant = lib.lookupFunction<_RootIdAllowNative, _RootIdAllow>('xianhost_grant'),
@@ -129,6 +138,9 @@ class CoreBinding {
 
   /// 强制卸载：无视依赖关系。默认那个会拒绝「还有插件依赖它」的（314）。
   final _RootId uninstallForce;
+
+  /// 装载一个已装在磁盘上的插件（读 manifest → 校验 → 查授权 → dlopen）。
+  final _RtRootId loadInstalled;
   final _List cleanup;
 
   /// 用户授权：查状态 / 记录决定 / 列出记录。判定在 Rust（host-core::grant），
@@ -153,6 +165,7 @@ class CoreBinding {
     'xianhost_list',
     'xianhost_uninstall',
     'xianhost_uninstall_force',
+    'xianhost_load_installed',
     'xianhost_cleanup',
     'xianhost_consent',
     'xianhost_grant',

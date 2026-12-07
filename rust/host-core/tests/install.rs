@@ -342,7 +342,7 @@ fn 条目名非法时连目标目录都不创建() {
 // ---------- 列表 / 卸载 / 残留清理 ----------
 
 use host_core::install::{
-    clean_residue, dependents_of, list_installed, uninstall, uninstall_force,
+    clean_residue, dependents_of, list_installed, resolve_installed, uninstall, uninstall_force,
 };
 
 fn install_ok(root: &Path) -> String {
@@ -598,4 +598,89 @@ fn 自指依赖不算依赖者也不锁住自己() {
 
     assert!(dependents_of(plugins, "landc.self").is_empty(), "自己不算自己的依赖者");
     uninstall(plugins, "landc.self").expect("自指依赖不能把自己锁死");
+}
+
+// ---------- 重启后重新打开（resolve_installed） ----------
+//
+// 这一组钉的是「装好了但打不开」：宿主重启之后，插件还在磁盘上，
+// 却没有任何入口能把它装进内存。
+
+#[test]
+fn 装完能按_id_读回加载所需的一切() {
+    let root = tmpdir("resolve-ok");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+
+    let got = resolve_installed(plugins, "landc.demo-echo", "0.1.0").expect("读得回来");
+    assert_eq!(got.id, "landc.demo-echo");
+    assert_eq!(got.version, "0.1.2");
+    assert!(got.binary.is_file(), "二进制路径必须指到真实文件: {:?}", got.binary);
+    assert_eq!(got.dir, plugins.join("landc.demo-echo"));
+    // manifest_json 必须是**能再解析**的原文（调用方要原样交给 setManifest）
+    let reparsed: serde_json::Value = serde_json::from_str(&got.manifest_json).unwrap();
+    assert_eq!(reparsed["id"], "landc.demo-echo");
+}
+
+#[test]
+fn 没装的_id_报未安装而不是崩() {
+    let root = tmpdir("resolve-none");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    let e = resolve_installed(plugins, "landc.nope", "0.1.0").unwrap_err();
+    assert!(matches!(e, InstallError::BadPackage(_)), "{e:?}");
+}
+
+#[test]
+fn 读回时_id_照样当不可信输入() {
+    let root = tmpdir("resolve-traverse");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    for bad in ["..", "../landc.demo-echo", "a/b", ".tmp-x"] {
+        let e = resolve_installed(plugins, bad, "0.1.0").unwrap_err();
+        assert!(matches!(e, InstallError::UnsafeEntry(_)), "{bad:?} 该被拒: {e:?}");
+    }
+}
+
+#[test]
+fn 目录里的_manifest_坏了就拒而不是加载一个没权限的插件() {
+    let root = tmpdir("resolve-bad");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    let mp = plugins.join("landc.demo-echo").join("manifest.json");
+    // id 缺失 → validate_manifest 应拒（这条路径若放行，插件就会在「没有 manifest」
+    // 的状态下被 dlopen，闸门只剩 core.* 可用 —— 看起来是「权限失效」）
+    std::fs::write(&mp, r#"{"name":"x","version":"1.0.0"}"#).unwrap();
+    let e = resolve_installed(plugins, "landc.demo-echo", "0.1.0").unwrap_err();
+    assert_eq!(e.code(), 311, "该报 manifest 被拒: {e:?}");
+
+    // serde 读得进、但 validate 会拒的形态（name 为空）。
+    // 必须有这一条：上面「缺 id」那条 serde 自己就会失败，断言看不出
+    // `validate_manifest` 到底跑没跑 —— 变异（把校验换成裸 serde）不会红。
+    let p = current_platform();
+    std::fs::write(
+        &mp,
+        format!(
+            r#"{{"id":"landc.demo-echo","name":"","version":"1.0.0","platforms":["{p}"],"entry":"{b}","binary":{{"{p}":"{b}"}}}}"#,
+            p = p,
+            b = bin_name()
+        ),
+    )
+    .unwrap();
+    let e = resolve_installed(plugins, "landc.demo-echo", "0.1.0").unwrap_err();
+    assert_eq!(e.code(), 311, "name 为空该被 validate 拒: {e:?}");
+
+    // 非 JSON
+    std::fs::write(&mp, b"{ broken").unwrap();
+    let e = resolve_installed(plugins, "landc.demo-echo", "0.1.0").unwrap_err();
+    assert!(matches!(e, InstallError::BadPackage(_)), "{e:?}");
+}
+
+#[test]
+fn manifest_指向的二进制没了就报缺二进制() {
+    let root = tmpdir("resolve-nobin");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    std::fs::remove_file(plugins.join("landc.demo-echo").join(bin_name())).unwrap();
+    let e = resolve_installed(plugins, "landc.demo-echo", "0.1.0").unwrap_err();
+    assert!(matches!(e, InstallError::MissingBinary(_)), "{e:?}");
 }

@@ -402,6 +402,25 @@ class HostRuntime {
     return s['ok'] == true && s['state'] == 'granted';
   }
 
+  /// 装载一个**已经装在磁盘上**的插件。返回 0 / 311 / 312 / 313 / 3xx。
+  ///
+  /// 这是「宿主重启后重新打开」的入口：`installAndLoad` 每次都要一个 zip，
+  /// 而重启之后用户手里没有 zip —— 插件明明还在磁盘上，却没有任何办法打开。
+  ///
+  /// 判据（校验 manifest、查授权、dlopen）全在 Rust 的 `xianhost_load_installed` 里，
+  /// 与桌面共用同一份：授权检查也在那边，所以「Dart 忘了查」不会变成放行。
+  int loadInstalled(String pluginsRoot, String id) {
+    _ensureAlive();
+    final r = pluginsRoot.toNativeUtf8();
+    final i = id.toNativeUtf8();
+    try {
+      return _b.loadInstalled(_rt, r, i);
+    } finally {
+      malloc.free(r);
+      malloc.free(i);
+    }
+  }
+
   /// 设置并校验 manifest。返回 0 成功，非 0 是 311，详情在 [lastError]。
   ///
   /// **不设 manifest 就没有权限**：闸门对 `core.*` 以外的一切返回

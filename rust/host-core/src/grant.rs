@@ -82,6 +82,13 @@ pub enum Consent {
     },
 }
 
+/// 「人还没答应」的错误码。与 311（manifest 被拒）、312（安装失败）分开：
+/// 前者要用户改包/重打包，这条要用户点一下同意。
+///
+/// 放在 core 里而不是各端各写一个常量：Dart 的 `HostRuntime.codeNotGranted`
+/// 与这里的值必须是同一个，`uninstall` 的 314 也是同一套分段。
+pub const CODE_NOT_GRANTED: u32 = 313;
+
 /// 授权记录集合。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]

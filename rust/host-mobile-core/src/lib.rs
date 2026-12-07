@@ -24,6 +24,7 @@
 //!   size_t   xianhost_list(const char* plugins_root, char* out, size_t out_len)
 //!   size_t   xianhost_uninstall(const char* plugins_root, const char* id, char* out, size_t out_len)
 //!   size_t   xianhost_uninstall_force(const char* plugins_root, const char* id, char* out, size_t out_len)
+//!   uint32_t xianhost_load_installed(Runtime*, const char* plugins_root, const char* id)
 //!   size_t   xianhost_cleanup(const char* plugins_root, char* out, size_t out_len)
 //!   size_t   xianhost_consent(const char* plugins_root, const char* id, char* out, size_t out_len)
 //!   size_t   xianhost_grant(const char* plugins_root, const char* id, uint32_t allow, char* out, size_t out_len)
@@ -95,6 +96,9 @@ fn name_of(code: u32) -> &'static str {
         309 => HostErrorCode::BadUtf8.as_str(),
         310 => HostErrorCode::BadEnvelope.as_str(),
         311 => HostErrorCode::ManifestRejected.as_str(),
+        312 => "INSTALL_FAILED",
+        313 => "NOT_GRANTED",
+        314 => "HAS_DEPENDENTS",
         _ => "UNKNOWN",
     }
 }
@@ -524,6 +528,81 @@ pub unsafe extern "C" fn xianhost_uninstall(
         _ => return write_out(out, out_len, &fail_json(312, "id 为空")),
     };
     unsafe { uninstall_common(&root, &id_s, false, out, out_len) }
+}
+
+/// 加载一个**已经装在磁盘上**的插件：读 manifest → 校验 → 查授权 → dlopen。
+///
+/// 为什么需要它：`xianhost_install` 是「装完立刻加载」，一旦宿主重启，插件还在
+/// 磁盘上却没有任何入口能把它打开 —— 用户只能重新挑一次 zip。这个函数补上那个
+/// 入口，也是「装好的插件在下次启动时能自己起来」的前提。
+///
+/// 顺序不能换：**先校验 manifest、再查授权、最后 dlopen**。反过来的话，一个权限
+/// 没被同意的插件已经跑起来了才被告知「不许跑」。
+///
+/// 返回：0 成功；311 manifest 被拒；312 读不到/二进制缺失；313 未授权；3xx 加载失败。
+///
+/// # Safety
+/// `rt` 有效；`plugins_root` / `id` 是 NUL 结尾的 UTF-8。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_load_installed(
+    rt: *mut Runtime,
+    plugins_root: *const c_char,
+    id: *const c_char,
+) -> u32 {
+    let Some(rt) = rt.as_mut() else { return 301 };
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            rt.last = Some((312, "INSTALL_FAILED", "安装目录为空".into()));
+            return 312;
+        }
+    };
+    let id_s = match read_str(id) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            rt.last = Some((312, "INSTALL_FAILED", "id 为空".into()));
+            return 312;
+        }
+    };
+
+    let root_path = std::path::Path::new(&root);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let inst = host_core::install::resolve_installed(root_path, &id_s, "0.1.0")
+            .map_err(|e| (e.code(), e.to_string()))?;
+        let store = host_core::grant::GrantStore::load(root_path);
+        if !matches!(store.consent(&inst.manifest), host_core::grant::Consent::Granted) {
+            return Err((
+                host_core::grant::CODE_NOT_GRANTED,
+                format!("插件 {} 尚未授权，装载前需要用户同意", inst.id),
+            ));
+        }
+        let bridge = rt.bridge.unwrap_or(HostBridge { ctx: 0, call: no_host_call });
+        let instance = PluginInstance::load(
+            &inst.binary.to_string_lossy(),
+            &inst.dir.to_string_lossy(),
+            "{}",
+            bridge,
+        )
+        .map_err(|e| (e.code.code(), e.message))?;
+        Ok((inst.manifest, instance))
+    }));
+
+    match outcome {
+        Ok(Ok((manifest, instance))) => {
+            rt.manifest = Some(manifest);
+            rt.plugin = Some(instance);
+            rt.last = None;
+            0
+        }
+        Ok(Err((code, msg))) => {
+            rt.last = Some((code, name_of(code), msg));
+            code
+        }
+        Err(_) => {
+            rt.last = Some((304, "INIT_FAILED", "加载时宿主侧 panic".into()));
+            304
+        }
+    }
 }
 
 /// 强制卸载：**无视依赖关系**。`xianhost_uninstall` 会拒绝「还有插件依赖它」

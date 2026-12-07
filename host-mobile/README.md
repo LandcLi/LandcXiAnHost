@@ -6,7 +6,7 @@ D070 拍定：移动端用 Flutter，**两端 UI 分开、核心一份**。这�
 
 ```
 rust/host-core/        宿主核心：manifest 校验、依赖图、权限闸门、插件加载、缓冲区协议
-rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十八个导出）
+rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十九个导出）
 rust/minimal-plugin/   3 个符号的最小插件（测试夹具，含 relay: 透传）
 host-mobile/runtime/   Dart 侧：加载核心、把 host_call 落到 Dart（纯 Dart，可 dart test）
 host-mobile/app/       Flutter 壳：打开核心 / 设 manifest / 加载插件 / 调用 / 看日志
@@ -29,7 +29,7 @@ bash tooling/build-apk.sh           # 交叉编译 .so → 打 APK → 断言包
 
 ```bash
 cd rust && cargo build && cargo test                 # 55 条（闭环 7 / manifest 13 / 闸门 13 / C ABI 6 / 安装与生命周期 16）
-cd host-mobile/runtime && dart pub get && dart test   # 28 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期 + 用户授权 + 依赖保护
+cd host-mobile/runtime && dart pub get && dart test   # 29 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期 + 用户授权 + 依赖保护 + 重启重开
 ```
 
 ## 权限怎么落地的
@@ -106,6 +106,11 @@ xianhost_cleanup(root)           → {ok, removed:[名字]}
 manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一致。
 第三种尤其要标出来 —— `uninstall(id)` 是按目录名找的，这种目录删不掉。
 
+**重启之后怎么重新打开**：`xianhost_load_installed(root, id)` —— 读 manifest →
+校验 → 查授权 → dlopen，四步全在 Rust（与桌面共用）。没有它，用户关掉应用就
+再也打不开已经装好的插件，只能重新挑一次 zip；这是移动端原来真实存在的洞，
+而它与「装上就能用」的体验差得很远。
+
 **默认卸载会拒绝「还有插件依赖它」的那个（314）**，`message` 里带依赖者 id。
 判据是 `host_core::install::dependents_of`：只看磁盘上的 manifest，不看加载状态 ——
 依赖者此刻没加载，不代表下次打开时不缺东西。解析刻意宽松（只取 `dependencies`
@@ -134,7 +139,8 @@ manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一�
 | 生命周期：列出（含三种不健康）、卸载、清残留、穿越 id 被拒 | 卸载后**重新安装同版本**的完整回归（没验过组合路径） |
 | 用户授权：同意/拒绝落盘、权限一变就重问、坏记录按没问过处理 | 授权记录的**撤销入口**（现在只能靠卸载连带清掉） |
 | 依赖保护：有插件依赖时拒绝卸载（314 且带依赖者 id），`_force` 才删 | |
-| 交叉编译 arm64-v8a / x86_64，18+3 个导出符号齐 | |
+| 重启后重新打开：`loadInstalled` 读回 manifest+binary，未授权仍 313 | |
+| 交叉编译 arm64-v8a / x86_64，19+3 个导出符号齐 | |
 | APK 里两个 ABI 都有 `.so`，`kernel_blob` 含 `relay:fs.read` 与 `xianhost_gate` | |
 
 **为什么「Flutter 引擎内」要单独一行**：`dart test` 跑的是 Dart VM，`flutter test

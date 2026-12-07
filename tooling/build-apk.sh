@@ -132,6 +132,7 @@ for probe in (
     b"xianhost_list",
     b"xianhost_consent",
     b"xianhost_uninstall_force",
+    b"xianhost_load_installed",
 ):
     if probe not in blob:
         print(f"kernel_blob 里没有 {probe!r} —— 包里的不是这一版 Dart 代码")
