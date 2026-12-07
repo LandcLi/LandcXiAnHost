@@ -179,25 +179,26 @@ impl HostApi {
         params: &str,
         perms: &Permissions,
     ) -> Result<Value, HostError> {
-        let (ns, op) = parse_method(method)?;
-        if !perms.allows(ns, op) {
-            self.audit(plugin_id, method, params, "DENIED");
-            return Err(HostError::new(
-                "PERMISSION_DENIED",
-                format!("插件未授权 {ns}.{op}"),
-            ));
-        }
-        self.audit(plugin_id, method, params, "ALLOWED");
         let params_val: Value = serde_json::from_str(params).unwrap_or(Value::Null);
+        // 判定只有一份，在 host_core::perm —— 移动宿主调的是同一个函数。
+        // 这里再写一遍 if，就等于给「桌面放行、手机拒绝」留了个口子。
+        let (ns, op) = match host_core::perm::check(perms, method, &params_val) {
+            Ok(v) => v,
+            Err(d) => {
+                self.audit(plugin_id, method, params, "DENIED");
+                return Err(HostError::new(d.code(), d.message()));
+            }
+        };
+        self.audit(plugin_id, method, params, "ALLOWED");
         match ns {
             "db" => self.db_op(plugin_id, op, params_val),
             "fs" => self.fs_op(plugin_id, op, params_val),
-            "http" => self.http_op(op, params_val, perms),
+            "http" => self.http_op(op, params_val),
             "clipboard" => self.clipboard_op(op, params_val),
             "notify" => self.notify_op(params_val),
             "kv" => self.kv_op(plugin_id, op, params_val),
-            "plugin" => self.plugin_op(plugin_id, op, params_val, perms),
-            "ui" => self.ui_op(plugin_id, op, params_val, perms),
+            "plugin" => self.plugin_op(plugin_id, op, params_val),
+            "ui" => self.ui_op(plugin_id, op, params_val),
             _ => Err(HostError::new("UNKNOWN_NS", format!("未知命名空间: {ns}"))),
         }
     }
@@ -366,13 +367,10 @@ impl HostApi {
     }
 
     // ---------- HTTP ----------
-    fn http_op(&self, op: &str, params: Value, perms: &Permissions) -> Result<Value, HostError> {
+    fn http_op(&self, op: &str, params: Value) -> Result<Value, HostError> {
         let url = params.get("url").and_then(|v| v.as_str())
             .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 url"))?;
-        // 二次校验：白名单匹配（allows 已判过 op，但 http 需要 url 维度）
-        if !perms.http.iter().any(|p| p == "*" || match_glob(p, url)) {
-            return Err(HostError::new("URL_NOT_ALLOWED", format!("url 不在白名单: {url}")));
-        }
+        // url 白名单已在闸门里判过（perm::check 的 http 分支），这里只管发请求
 
         match op {
             "get" => {
@@ -507,7 +505,7 @@ impl HostApi {
     // ---------- Plugin（跨插件调用）----------
     /// host_call("plugin.call", {id:"landc.crypto", method:"hash", params:{...}})
     /// perms.plugin: ["landc.crypto"] 校验调用方有权调目标插件
-    fn plugin_op(&self, caller_id: &str, op: &str, params: Value, perms: &Permissions) -> Result<Value, HostError> {
+    fn plugin_op(&self, caller_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
         match op {
             "call" => {
                 let target_id = params.get("id").and_then(|v| v.as_str())
@@ -518,15 +516,7 @@ impl HostApi {
 
                 eprintln!("[plugin_op] caller={caller_id} target={target_id} method={method}");
 
-                // 二次权限校验：allows("plugin", "call") 已过，但要校验 target_id 是否在白名单
-                if !perms.plugin.iter().any(|p| p == "*" || p == target_id) {
-                    self.audit(caller_id, &format!("plugin.call→{}", target_id), &params.to_string(), "DENIED");
-                    return Err(HostError::new(
-                        "PERMISSION_DENIED",
-                        format!("插件 {caller_id} 未声明可调用 {target_id}（permissions.plugin 缺少 {target_id:?}）"),
-                    ));
-                }
-
+                // target_id 白名单已在闸门里判过（perm::check 的 plugin 分支）
                 let handler = {
                     let handlers = self.plugin_handlers.lock().unwrap();
                     match handlers.get(target_id) {
@@ -574,28 +564,13 @@ impl HostApi {
     ///
     /// op 形如 "statusBar.create" / "panel.show" / "sidebar.activateView" / "toolbar.addButton"
     /// 分割 op 第二层 → component + action
-    fn ui_op(
-        &self,
-        plugin_id: &str,
-        op: &str,
-        params: Value,
-        perms: &Permissions,
-    ) -> Result<Value, HostError> {
+    fn ui_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
         // 解析二级 op：op = "statusBar.create" → (component="statusBar", action="create")
         let (component, action) = match op.split_once('.') {
             Some((c, a)) => (c, a),
             None => return Err(HostError::new("BAD_OP", format!("ui op 缺二级分割: {op}"))),
         };
-        // 组件级校验：`ui: ["statusBar"]` 不许注册 panel。
-        // 只靠 allows("ui", op) 判不出来 —— 那条只看列表非空。
-        if !perms.allows_ui_component(component) {
-            self.audit(plugin_id, &format!("ui.{component}.{action}"), &params.to_string(), "DENIED");
-            return Err(HostError::new(
-                "PERMISSION_DENIED",
-                format!("插件未授权 ui 组件 {component}（permissions.ui = {:?}）", perms.ui),
-            ));
-        }
-
+        // 组件级校验已在闸门里判过（perm::check 的 ui 分支），这里只做分发
         match component {
             "statusBar" => self.ui_status_bar_op(plugin_id, action, params),
             "panel" => self.ui_panel_op(plugin_id, action, params),
@@ -833,13 +808,6 @@ pub extern "C" fn host_call_trampoline(
 
 // ---------- 工具函数 ----------
 
-fn parse_method(method: &str) -> Result<(&str, &str), HostError> {
-    let dot = method.find('.').ok_or_else(|| {
-        HostError::new("BAD_METHOD", format!("method 缺 . 分隔: {method}"))
-    })?;
-    Ok((&method[..dot], &method[dot + 1..]))
-}
-
 unsafe fn cstr<'a>(ptr: *const c_char) -> &'a str {
     if ptr.is_null() {
         ""
@@ -900,23 +868,6 @@ fn sqlite_to_json(v: SqlValue) -> Value {
         SqlValue::Text(s) => Value::String(s),
         SqlValue::Blob(b) => Value::String(format!("<blob {} bytes>", b.len())),
     }
-}
-
-/// 简单 glob：支持 * 通配符
-/// "*.github.com" 匹配 "api.github.com"
-/// "*" 匹配任意
-fn match_glob(pattern: &str, value: &str) -> bool {
-    if pattern == "*" {
-        return true;
-    }
-    if pattern == value {
-        return true;
-    }
-    if pattern.starts_with("*.") {
-        let suffix = &pattern[1..];
-        return value.ends_with(suffix) && value.len() > suffix.len();
-    }
-    false
 }
 
 fn ts() -> String {

@@ -7,7 +7,7 @@
 //! 钉的重点不是「合法 manifest 能过」，是**每条拒绝路径各自的理由**：
 //! 一条断言覆盖多个失败原因时，改动其中一条会静默通过。
 
-use host_core::manifest::{current_platform, validate_manifest, Permissions};
+use host_core::manifest::{current_platform, http_allowed, validate_manifest, Permissions};
 use serde_json::{json, Value};
 
 fn platform() -> &'static str {
@@ -127,14 +127,22 @@ fn enforces_min_host_version() {
 
 #[test]
 fn http_permission_matches_exact_and_glob() {
+    // http 的列表存的是**目标**（域名），不是操作名。所以：
+    //   - 方法级 `allows("http", "get")` 只要列表非空就过；
+    //   - 真正的判定在参数级 `http_allowed(列表, url)`，按 host 比。
+    // 这条原来拿域名当 op 传给 allows，等于在验一个不该存在的用法 ——
+    // 真实链路上 url 是参数，不是 op。
     let p: Permissions = serde_json::from_value(json!({
         "http": ["api.github.com", "*.example.com"]
     }))
     .unwrap();
-    assert!(p.allows("http", "api.github.com"));
-    assert!(p.allows("http", "cdn.example.com"), "glob 后缀应匹配");
-    assert!(!p.allows("http", "evil.com"));
-    assert!(!p.allows("http", "example.com"), "glob 不该匹配裸域");
+    assert!(p.allows("http", "get"), "方法级：列表非空即过，url 维度在参数级");
+    assert!(http_allowed(&p.http, "https://api.github.com/user"));
+    assert!(http_allowed(&p.http, "https://cdn.example.com/x"), "glob 后缀应匹配");
+    assert!(!http_allowed(&p.http, "https://evil.com"));
+    assert!(!http_allowed(&p.http, "https://example.com"), "glob 不该匹配裸域");
+    // 路径里出现域名不算命中
+    assert!(!http_allowed(&p.http, "https://evil.com/api.github.com"));
 }
 
 #[test]

@@ -6,7 +6,9 @@ description = "把 host-core 包成 C ABI，供 Flutter/Dart 通过 dart:ffi 加
 
 [lib]
 name = "xianhost_core"
-crate-type = ["cdylib", "staticlib"]
+# rlib 是给 tests/ 用的：集成测试要链接这个 crate，只有 cdylib/staticlib 时
+# 链接器找不到 rlib（报 can't find crate）。cdylib 仍是给 Dart 的那份。
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 host-core = { path = "../host-core" }

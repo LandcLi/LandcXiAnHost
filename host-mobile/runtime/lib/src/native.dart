@@ -41,6 +41,13 @@ typedef _Invoke = int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>, Poin
 typedef _LastErrorNative = IntPtr Function(Pointer<Void> rt, Pointer<Uint8> out, IntPtr outLen);
 typedef _LastError = int Function(Pointer<Void>, Pointer<Uint8>, int);
 
+typedef _SetManifestNative = Uint32 Function(
+  Pointer<Void> rt,
+  Pointer<Utf8> manifest,
+  Pointer<Utf8> hostVersion,
+);
+typedef _SetManifest = int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>);
+
 typedef _AbiNative = Uint32 Function(Pointer<Void> rt);
 typedef _Abi = int Function(Pointer<Void>);
 
@@ -56,7 +63,11 @@ class CoreBinding {
         invoke = lib.lookupFunction<_InvokeNative, _Invoke>('xianhost_invoke'),
         lastError = lib.lookupFunction<_LastErrorNative, _LastError>('xianhost_last_error'),
         abi = lib.lookupFunction<_AbiNative, _Abi>('xianhost_abi'),
-        unload = lib.lookupFunction<_Void1Native, _Void1>('xianhost_unload');
+        unload = lib.lookupFunction<_Void1Native, _Void1>('xianhost_unload'),
+        setManifest =
+            lib.lookupFunction<_SetManifestNative, _SetManifest>('xianhost_set_manifest'),
+        gate = lib.lookupFunction<_InvokeNative, _Invoke>('xianhost_gate'),
+        pluginId = lib.lookupFunction<_LastErrorNative, _LastError>('xianhost_plugin_id');
 
   final _RuntimeNew runtimeNew;
   final _Void1 runtimeFree;
@@ -65,6 +76,12 @@ class CoreBinding {
   final _LastError lastError;
   final _Abi abi;
   final _Void1 unload;
+  final _SetManifest setManifest;
+
+  /// 权限闸门。与 `invoke` 同一个缓冲区协议，只是方向不同：
+  /// 判定在 Rust 里，Dart 只负责转述结果。
+  final _Invoke gate;
+  final _LastError pluginId;
 
   /// 导出面快照：缺一个就在加载期炸，而不是等某条路径走到才发现。
   static const expectedSymbols = <String>[
@@ -75,5 +92,8 @@ class CoreBinding {
     'xianhost_last_error',
     'xianhost_abi',
     'xianhost_unload',
+    'xianhost_set_manifest',
+    'xianhost_gate',
+    'xianhost_plugin_id',
   ];
 }

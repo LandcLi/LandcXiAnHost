@@ -58,7 +58,7 @@ unsafe extern "C" fn test_host_call(
         unsafe { std::ffi::CStr::from_ptr(params) }.to_string_lossy().into_owned()
     };
 
-    let reply = if m == "host.ping" {
+    let reply = if m == "core.ping" {
         // 把看到的 ctx 与 params 一起回给插件，插件再原样放进信封 ——
         // 这样 Dart/Rust 宿主都能从最终结果里读出「反向调用确实走到了我这里」
         format!(r#"{{"pong":true,"ctxSentinel":{sentinel},"sawParams":{p}}}"#)
@@ -95,8 +95,8 @@ fn plugin_can_call_back_into_host_with_same_ctx() {
     HOST_CALLS.store(0, Ordering::SeqCst);
     let (mut p, sentinel) = load();
 
-    let env = p.invoke("host.ping", json!({}));
-    assert!(env.ok, "host.ping 应该成功: {:?}", env.error);
+    let env = p.invoke("ping", json!({}));
+    assert!(env.ok, "ping 应该成功: {:?}", env.error);
     let data = env.data.unwrap();
     assert_eq!(data["host"]["pong"], true, "宿主必须收到并要求 pong");
     assert_eq!(

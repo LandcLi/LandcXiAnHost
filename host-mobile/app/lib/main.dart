@@ -44,6 +44,7 @@ class _HostPageState extends State<HostPage> {
   HostRuntime? _rt;
   late final TextEditingController _coreCtrl;
   late final TextEditingController _pluginCtrl;
+  late final TextEditingController _manifestCtrl;
   final List<String> _hostCalls = [];
   String _result = '';
   String? _error;
@@ -54,6 +55,7 @@ class _HostPageState extends State<HostPage> {
     super.initState();
     _coreCtrl = TextEditingController(text: _defaultCorePath());
     _pluginCtrl = TextEditingController(text: _defaultPluginPath());
+    _manifestCtrl = TextEditingController(text: _defaultManifest());
   }
 
   /// 开发期默认值：优先读环境变量（`flutter run -d windows` 时从 shell 拿），
@@ -69,6 +71,54 @@ class _HostPageState extends State<HostPage> {
     if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
     if (Platform.isAndroid) return 'libminimal_plugin.so';
     return 'minimal_plugin.dll';
+  }
+
+  /// 平台键必须与 Rust 的 `current_platform()` 一致，否则校验直接拒。
+  String _platformKey() {
+    if (Platform.isAndroid) return 'android';
+    if (Platform.isIOS) return 'ios';
+    if (Platform.isMacOS) return 'darwin';
+    if (Platform.isWindows) return 'win32';
+    return 'linux';
+  }
+
+  String _defaultManifest() {
+    final p = _platformKey();
+    final bin = _defaultPluginPath();
+    return const JsonEncoder.withIndent('  ').convert(<String, Object?>{
+      'id': 'landc.demo-echo',
+      'name': 'Demo Echo',
+      'version': '0.1.0',
+      'platforms': [p],
+      'entry': bin,
+      'binary': {p: bin},
+      // 只声明 fs 与 ui：这样 fs.read 放行、clipboard.read 被拒，
+      // 权限层在屏幕上是可见的，不是「一装就全通」。
+      'permissions': {
+        'fs': ['own'],
+        'ui': ['statusBar'],
+      },
+    });
+  }
+
+  void _setManifest() {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final rc = rt.setManifest(_manifestCtrl.text.trim());
+    setState(() {
+      if (rc == 0) {
+        _error = null;
+        final id = rt.pluginId;
+        _result = 'manifest 已通过：${jsonEncode(id)}\n'
+            'fs.read → ${rt.allows('fs.read') ? '放行' : '拒绝'}\n'
+            'clipboard.read → ${rt.allows('clipboard.read') ? '放行' : '拒绝'}';
+      } else {
+        _error = 'manifest 被拒 rc=$rc  ${jsonEncode(rt.lastError())}';
+      }
+    });
   }
 
   void _openCore() {
@@ -116,14 +166,14 @@ class _HostPageState extends State<HostPage> {
     });
   }
 
-  void _invoke(String method) {
+  void _invoke(String method, [Map<String, Object?>? extra]) {
     final rt = _rt;
     if (rt == null) {
       setState(() => _error = '先打开核心');
       return;
     }
     try {
-      final env = rt.invoke(method, {'from': 'flutter-ui'});
+      final env = rt.invoke(method, {...{'from': 'flutter-ui'}, ...?extra});
       setState(() {
         _error = null;
         // 大结果只显示头尾，避免 100 KB 把屏幕刷爆
@@ -142,6 +192,7 @@ class _HostPageState extends State<HostPage> {
     _rt?.dispose();
     _coreCtrl.dispose();
     _pluginCtrl.dispose();
+    _manifestCtrl.dispose();
     super.dispose();
   }
 
@@ -173,13 +224,37 @@ class _HostPageState extends State<HostPage> {
           _section('插件'),
           _pathField(_pluginCtrl, '插件二进制路径', _loadPlugin, '加载'),
           const SizedBox(height: 12),
+          _section('权限（manifest）'),
+          TextField(
+            controller: _manifestCtrl,
+            maxLines: 12,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              labelText: 'manifest.json',
+              alignLabelWithHint: true,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton(
+              onPressed: ready ? _setManifest : null,
+              child: const Text('设置 manifest'),
+            ),
+          ),
+          const SizedBox(height: 12),
           _section('调用'),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
               _action('echo', ready, () => _invoke('echo')),
-              _action('host.ping', ready, () => _invoke('host.ping')),
+              _action('ping（反向调宿主）', ready, () => _invoke('ping')),
+              _action('fs.read（已声明）', ready,
+                  () => _invoke('relay:fs.read', {'path': 'demo.txt'})),
+              _action('clipboard.read（未声明）', ready,
+                  () => _invoke('relay:clipboard.read', {})),
               _action('big（100 KB）', ready, () => _invoke('big')),
               _action('badjson（应失败）', ready, () => _invoke('badjson')),
             ],

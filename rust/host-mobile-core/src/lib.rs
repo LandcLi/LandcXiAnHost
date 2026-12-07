@@ -17,11 +17,19 @@
 //!   size_t   xianhost_last_error(Runtime*, char* out, size_t out_len)
 //!   uint32_t xianhost_abi(Runtime*)
 //!   void     xianhost_unload(Runtime*)
+//!   uint32_t xianhost_set_manifest(Runtime*, const char* manifest_json, const char* host_version)
+//!   size_t   xianhost_gate(Runtime*, const char* method, const char* params, char* out, size_t out_len)
+//!   size_t   xianhost_plugin_id(Runtime*, char* out, size_t out_len)
 //! ```
 //!
 //! `xianhost_invoke` 用与插件完全相同的缓冲区协议（够则写并返回含 NUL 字节数，
 //! 不够则只返回所需字节数）。Dart 侧因此可以只写一份「读缓冲区」的代码。
 
+pub use host_core::manifest;
+pub use host_core::perm;
+
+use host_core::manifest::{validate_manifest, PluginManifest};
+use host_core::perm::ALWAYS_ALLOWED;
 use host_core::plugin::{HostBridge, HostCallFn, HostErrorCode, InvokeEnvelope, PluginInstance};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_void};
@@ -31,6 +39,10 @@ pub struct Runtime {
     plugin: Option<PluginInstance>,
     bridge: Option<HostBridge>,
     last: Option<(u32, &'static str, String)>,
+    /// 已校验的 manifest。**没有它就是没有权限** —— 闸门对 `core.*` 以外的
+    /// 一切返回 NO_MANIFEST。宁可全拒，也不能因为「Dart 忘了调 set_manifest」
+    /// 而变成全放行。
+    manifest: Option<PluginManifest>,
 }
 
 impl Runtime {
@@ -39,6 +51,7 @@ impl Runtime {
             plugin: None,
             bridge: call.map(|c| HostBridge { ctx: ctx as usize, call: c }),
             last: None,
+            manifest: None,
         }
     }
 }
@@ -73,6 +86,7 @@ fn name_of(code: u32) -> &'static str {
         308 => HostErrorCode::EmptyResult.as_str(),
         309 => HostErrorCode::BadUtf8.as_str(),
         310 => HostErrorCode::BadEnvelope.as_str(),
+        311 => HostErrorCode::ManifestRejected.as_str(),
         _ => "UNKNOWN",
     }
 }
@@ -238,4 +252,120 @@ pub unsafe extern "C" fn xianhost_unload(rt: *mut Runtime) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         rt.plugin = None;
     }));
+}
+
+/// 设置并校验 manifest。返回 0 成功，否则 311 且 `lastError` 带原因。
+///
+/// 为什么单独一步而不是塞进 `xianhost_load`：manifest 是**权限与身份的来源**，
+/// 二进制是**执行体**。合成一个调用会让人以为「加载成功 = 权限就绪」，
+/// 而实际上你得先知道插件是谁、允许它干什么，才谈得上加载它。
+///
+/// # Safety
+/// 两个指针须为有效的 NUL 结尾 UTF-8；`rt` 有效。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_set_manifest(
+    rt: *mut Runtime,
+    manifest_json: *const c_char,
+    host_version: *const c_char,
+) -> u32 {
+    if rt.is_null() {
+        return HostErrorCode::ManifestRejected.code();
+    }
+    let rt = &mut *rt;
+    let raw = match read_str(manifest_json) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            rt.last = Some((311, "MANIFEST_REJECTED", "manifest 为空".into()));
+            return 311;
+        }
+    };
+    let host_version = read_str(host_version).unwrap_or_else(|| "0.1.0".to_string());
+
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(v) => v,
+        Err(e) => {
+            rt.last = Some((311, "MANIFEST_REJECTED", format!("manifest 不是合法 JSON: {e}")));
+            return 311;
+        }
+    };
+
+    match validate_manifest(&parsed, &host_version) {
+        Ok(m) => {
+            rt.manifest = Some(m);
+            rt.last = None;
+            0
+        }
+        Err(e) => {
+            rt.last = Some((311, "MANIFEST_REJECTED", e.message));
+            311
+        }
+    }
+}
+
+/// 权限闸门。返回 `{"allow":true,"ns":..,"op":..}` 或
+/// `{"allow":false,"code":..,"message":..}`。
+///
+/// 与插件用的是同一套缓冲区协议，所以 Dart 侧只有一份「读缓冲区」的代码。
+/// 判定本身在 `host_core::perm` —— 桌面宿主调的是同一个函数。
+///
+/// # Safety
+/// `rt` 有效；`out` 可写 `out_len` 字节。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_gate(
+    rt: *mut Runtime,
+    method: *const c_char,
+    params: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let method_s = read_str(method).unwrap_or_default();
+    if rt.is_null() {
+        return write_out(out, out_len, r#"{"allow":false,"code":"NO_RUNTIME","message":"运行时为空"}"#);
+    }
+    let rt = &*rt;
+    let params_val: serde_json::Value =
+        serde_json::from_str(&read_str(params).unwrap_or_else(|| "{}".to_string()))
+            .unwrap_or(serde_json::Value::Null);
+
+    let reply = match &rt.manifest {
+        None => {
+            // 没 manifest 也能调 core.*（只读探活），其余一律拒
+            if ALWAYS_ALLOWED.contains(&method_s.as_str()) {
+                let (ns, op) = perm::split_method(&method_s).unwrap_or(("core", ""));
+                format!(r#"{{"allow":true,"ns":"{ns}","op":"{op}"}}"#)
+            } else {
+                r#"{"allow":false,"code":"NO_MANIFEST","message":"未设置 manifest，除 core.* 外一律拒绝"}"#.to_string()
+            }
+        }
+        Some(m) => match perm::check(&m.permissions, &method_s, &params_val) {
+            Ok((ns, op)) => format!(r#"{{"allow":true,"ns":"{ns}","op":"{op}"}}"#),
+            Err(d) => format!(
+                r#"{{"allow":false,"code":"{}","message":{}}}"#,
+                d.code(),
+                serde_json::to_string(&d.message()).unwrap_or_else(|_| "\"\"".into())
+            ),
+        },
+    };
+    write_out(out, out_len, &reply)
+}
+
+/// 已校验 manifest 里的插件 id（`{}` 表示还没有 manifest）。
+///
+/// # Safety
+/// `rt` 有效；`out` 可写 `out_len` 字节。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_plugin_id(rt: *mut Runtime, out: *mut c_char, out_len: usize) -> usize {
+    if rt.is_null() {
+        return write_out(out, out_len, "{}");
+    }
+    let rt = &*rt;
+    let s = match &rt.manifest {
+        Some(m) => format!(
+            r#"{{"id":{},"version":{}}}"#,
+            serde_json::to_string(&m.id).unwrap_or_else(|_| "\"\"".into()),
+            serde_json::to_string(&m.version).unwrap_or_else(|_| "\"\"".into())
+        ),
+        None => "{}".to_string(),
+    };
+    write_out(out, out_len, &s)
 }

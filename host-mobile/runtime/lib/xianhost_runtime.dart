@@ -7,7 +7,8 @@
 ///
 /// 这里只做「Dart 这一侧」：把 `NativeCallable` 交给 Rust，把返回的信封
 /// 解成 Map。**不在这里做 manifest 校验或权限判断** —— 那是对 Rust 核心的
-/// 第二份描述，两边迟早会分叉。
+/// 第二份描述，两边迟早会分叉。判定统一走 `xianhost_gate`
+/// （`host_core::perm`，桌面宿主调的是同一个函数）。
 library;
 
 import 'dart:convert';
@@ -41,9 +42,22 @@ class HostLoadException implements Exception {
 /// 活跃的 HostRuntime** —— 这是 isolateLocal 的硬限制，不是设计选择。
 HostCallHandler? _activeHandler;
 
+/// 闸门要用到的两样东西。跟 `_activeHandler` 一样只能放模块级，
+/// 原因同上：回调不能捕获上下文。
+CoreBinding? _activeCore;
+Pointer<Void> _activeRt = nullptr;
+
 /// 反向调用的次数。测试用它证明「插件真的调到了 Dart」，而不是宿主自己
 /// 编了一个看起来像的返回值。
 int hostCallCount = 0;
+
+/// 初始缓冲区大小。放在文件级而不是类里：闸门（`gateRaw`）是顶层函数，
+/// 看不到类静态成员，而两边用不同常量就会出现「invoke 够、gate 不够」的怪事。
+const int _initialBuf = 64 * 1024;
+
+/// 被闸门拒掉的次数。与 `hostCallCount` 分开：前者说「通道通」，
+/// 后者说「判据起作用了」。合成一个数字会让「全拒」看起来像「全通」。
+int hostDeniedCount = 0;
 
 int _dispatchHostCall(
   Pointer<Void> ctx,
@@ -64,6 +78,14 @@ int _dispatchHostCall(
     }
   }
 
+  // 先过闸门，再交给应用。顺序不能反：给了 handler 再拒绝，等于插件已经
+  // 拿到了它不该拿的东西（handler 里可能已经读了文件/发了网络）。
+  final denial = _gateEnvelope(m, raw);
+  if (denial != null) {
+    hostDeniedCount++;
+    return _writeJson(out, outLen, denial);
+  }
+
   Object? result;
   try {
     final h = _activeHandler;
@@ -72,6 +94,61 @@ int _dispatchHostCall(
     result = <String, Object?>{'error': e.toString()};
   }
   return _writeJson(out, outLen, result ?? const <String, Object?>{});
+}
+
+/// 调 Rust 的闸门。放行返回 null；拒绝返回给插件看的信封。
+///
+/// 失败方向：拿不到判据（运行时没就绪、缓冲区协议异常）一律**拒绝**。
+/// 权限层不能有「读不到规则就放行」的分支 —— 那种分支只有在出事时才会被走到。
+Map<String, Object?>? _gateEnvelope(String method, String paramsJson) {
+  final reply = gateRaw(method, paramsJson);
+  if (reply['allow'] == true) return null;
+  return <String, Object?>{
+    'ok': false,
+    'error': <String, Object?>{
+      'code': reply['code'] ?? 'GATE_UNAVAILABLE',
+      'message': reply['message'] ?? '权限闸门未返回结果，按拒绝处理',
+    },
+  };
+}
+
+/// 直接问闸门 `{"allow":bool,...}`。运行时没就绪时返回结构化拒绝，
+/// 而不是抛异常 —— 这个函数可能在 ffi 回调里被调用，抛出去会穿到 C 边界。
+Map<String, Object?> gateRaw(String method, String paramsJson) {
+  final b = _activeCore;
+  final rt = _activeRt;
+  if (b == null || rt.address == 0) {
+    return <String, Object?>{
+      'allow': false,
+      'code': 'NO_RUNTIME',
+      'message': '宿主运行时未就绪',
+    };
+  }
+  final m = method.toNativeUtf8();
+  final p = paramsJson.toNativeUtf8();
+  var buf = malloc.allocate<Uint8>(_initialBuf);
+  try {
+    var need = b.gate(rt, m, p, buf, _initialBuf);
+    if (need > _initialBuf) {
+      malloc.free(buf);
+      buf = malloc.allocate<Uint8>(need);
+      need = b.gate(rt, m, p, buf, need);
+    }
+    if (need == 0) {
+      return <String, Object?>{'allow': false, 'code': 'EMPTY_GATE', 'message': '闸门返回 0 字节'};
+    }
+    final end = buf[need - 1] == 0 ? need - 1 : need;
+    final decoded = jsonDecode(utf8.decode(buf.asTypedList(end)));
+    return decoded is Map<String, Object?>
+        ? decoded
+        : <String, Object?>{'allow': false, 'code': 'BAD_GATE', 'message': '闸门返回的不是对象'};
+  } catch (e) {
+    return <String, Object?>{'allow': false, 'code': 'BAD_GATE', 'message': e.toString()};
+  } finally {
+    malloc.free(m);
+    malloc.free(p);
+    malloc.free(buf);
+  }
 }
 
 /// 按协议写回：够就写 + NUL + 返回含 NUL 字节数；不够只返回所需字节数。
@@ -117,6 +194,8 @@ class HostRuntime {
       throw StateError('xianhost_runtime_new 返回空指针');
     }
     _activeHandler = onHostCall;
+    _activeCore = b;
+    _activeRt = rt;
     return HostRuntime._(b, rt, callable);
   }
 
@@ -128,6 +207,48 @@ class HostRuntime {
     if (Platform.isWindows) return 'xianhost_core.dll';
     return 'libxianhost_core.so';
   }
+
+  /// 设置并校验 manifest。返回 0 成功，非 0 是 311，详情在 [lastError]。
+  ///
+  /// **不设 manifest 就没有权限**：闸门对 `core.*` 以外的一切返回
+  /// `NO_MANIFEST`。这是刻意的失败方向 —— 忘了设不能等于全放行。
+  int setManifest(String manifestJson, {String hostVersion = '0.1.0'}) {
+    _ensureAlive();
+    final m = manifestJson.toNativeUtf8();
+    final v = hostVersion.toNativeUtf8();
+    try {
+      return _b.setManifest(_rt, m, v);
+    } finally {
+      malloc.free(m);
+      malloc.free(v);
+    }
+  }
+
+  /// 已校验 manifest 的 id 与 version（没设时是空 Map）。
+  Map<String, Object?> get pluginId {
+    _ensureAlive();
+    final buf = malloc.allocate<Uint8>(4096);
+    try {
+      final need = _b.pluginId(_rt, buf, 4096);
+      if (need == 0) return const {};
+      final end = buf[need - 1] == 0 ? need - 1 : need;
+      final decoded = jsonDecode(utf8.decode(buf.asTypedList(end)));
+      return decoded is Map<String, Object?> ? decoded : const {};
+    } finally {
+      malloc.free(buf);
+    }
+  }
+
+  /// 问闸门这个调用会不会被放行。UI 用它提前禁用按钮，
+  /// 免得用户点了才看到「未授权」。判定仍然只有一份（在 Rust 里）。
+  bool allows(String method, [Object? params]) {
+    final r = gateRaw(method, jsonEncode(params ?? const <String, Object?>{}));
+    return r['allow'] == true;
+  }
+
+  /// 闸门的原始答复，带上拒绝码与声明列表 —— 报错时能告诉用户少写了哪条权限。
+  Map<String, Object?> gate(String method, [Object? params]) =>
+      gateRaw(method, jsonEncode(params ?? const <String, Object?>{}));
 
   /// 加载插件。成功返回 0，失败返回 3xx 并可用 [lastError] 取详情。
   int load(String path, {String dataDir = '.', String config = '{}'}) {
@@ -208,12 +329,14 @@ class HostRuntime {
     _b.unload(_rt);
     _b.runtimeFree(_rt);
     _callable.close();
+    // 注意：_activeCore/_activeRt 在这里清，但 _initialBuf 是编译期常量，
+    // 与实例无关
     _activeHandler = null;
+    _activeCore = null;
+    _activeRt = nullptr;
   }
 
   void _ensureAlive() {
     if (_disposed) throw StateError('HostRuntime 已释放');
   }
-
-  static const _initialBuf = 64 * 1024;
 }

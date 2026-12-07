@@ -71,10 +71,17 @@ impl Permissions {
         if list.iter().any(|p| p == "*") {
             return true;
         }
-        // plugin / ui 命名空间特殊：列表存的是目标 id（plugin）或组件类型（ui），
-        // 但允许任意子操作——只要列表非空，op 这一层就放行，
-        // 具体 target_id / 组件类型校验在 _op 里做（plugin_op / ui_op）
-        if ns == "plugin" || ns == "ui" {
+        // 列表有两种形状，不能一视同仁：
+        //
+        // - **op 维度**（db/fs/kv/clipboard/notify）：列表存的是操作名
+        //   （`["read","write"]` / `["own"]`），要拿 op 去匹配。
+        // - **资源维度**（http/plugin/ui）：列表存的是目标（域名 / 插件 id /
+        //   组件类型），拿 op="get" 去匹配域名只会恒假。
+        //
+        // 这个区分原来漏了 http —— 于是 `permissions.http: ["*.github.com"]`
+        // 的插件永远是 PERMISSION_DENIED，只有 `*` 和 `own` 能用。资源维度的
+        // 具体校验在参数级（`perm::check` 里按 url/id/component 判）。
+        if ns == "plugin" || ns == "ui" || ns == "http" {
             return true;
         }
         // 显式匹配（含 glob 风格 *.github.com）
@@ -106,7 +113,10 @@ impl Permissions {
 
 /// 简单 glob：支持 * 通配符（前后缀匹配）
 /// "*.github.com" 匹配 "api.github.com" / "www.github.com"
-fn match_glob(pattern: &str, value: &str) -> bool {
+///
+/// `pub` 是给 `perm` 用的：http 白名单匹配必须只有一份实现，
+/// 闸门里再抄一遍正则就会「桌面放行的域名移动拒」。
+pub fn match_glob(pattern: &str, value: &str) -> bool {
     if pattern == value {
         return true;
     }
@@ -119,6 +129,55 @@ fn match_glob(pattern: &str, value: &str) -> bool {
         return value.starts_with(prefix);
     }
     false
+}
+
+/// 从 URL 里取出 host：`https://user:pw@api.github.com:443/x?y` → `api.github.com`。
+///
+/// 为什么必须单独一步：`permissions.http` 里写的是**域名模式**
+/// （`"*.github.com"`），而 `host_call("http.get", {url})` 传的是**完整 URL**。
+/// 直接拿模式比完整 URL，`"*.github.com".ends_with(".github.com")` 对
+/// `"https://api.github.com/user"` 恒为假 —— 于是声明了域名也永远被拒。
+///
+/// 不是解析器：不做 punycode、不校验合法性。越界输入只会让 host 变成空串，
+/// 而空串匹配不上任何白名单（fail-closed）。
+pub fn host_of(url: &str) -> &str {
+    let rest = match url.find("://") {
+        Some(i) => &url[i + 3..],
+        // 协议相对写法 `//host/path`（同一份 HTML 里两处都写得起）
+        None => url.strip_prefix("//").unwrap_or(url),
+    };
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // userinfo@
+    let rest = match rest.rfind('@') {
+        Some(i) => &rest[i + 1..],
+        None => rest,
+    };
+    // 端口：只认「最后一个冒号后面全是数字」，避免把 IPv6 的 ::1 切坏
+    match rest.rfind(':') {
+        Some(i) if !rest[i + 1..].is_empty() && rest[i + 1..].chars().all(|c| c.is_ascii_digit()) => {
+            &rest[..i]
+        }
+        _ => rest,
+    }
+}
+
+/// HTTP 白名单匹配。`pattern` 可以写域名模式（`*.github.com`）或完整前缀
+/// （`https://api.github.com`），两种都支持，因为作者两种都会写。
+pub fn http_allowed(patterns: &[String], url: &str) -> bool {
+    let host = host_of(url);
+    patterns.iter().any(|p| {
+        if p == "*" {
+            return true;
+        }
+        if p.contains("://") {
+            // 带协议的写法按**域名相等**比，不能按字符串前缀：
+            // `url.starts_with("https://api.github.com")` 会放过
+            // `https://api.github.com.evil.com/x` —— 攻击者只要注册这个域名。
+            let ph = host_of(p);
+            return !ph.is_empty() && host == ph;
+        }
+        !host.is_empty() && match_glob(p, host)
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

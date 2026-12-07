@@ -101,9 +101,18 @@ pub extern "C" fn plugin_invoke(
     let reply = match method.as_str() {
         // 原样回显参数：验「参数真的从宿主走到了插件」
         "echo" => format!(r#"{{"ok":true,"data":{{"echo":{params}}}}}"#),
-        // 反向调宿主，把宿主回的东西塞进 data：验 ABI v3 的那条反向通道
-        "host.ping" => {
-            let host = call_host("host.ping", r#"{"from":"minimal-plugin"}"#);
+        // 反向调宿主，把宿主回的东西塞进 data：验 ABI v3 的那条反向通道。
+        // `core.ping` 是无需声明权限的只读方法 —— 用 `host.ping` 会撞上闸门的
+        // 「未知命名空间」，那条断言就变成在验「拒绝路径」而不是「通道通」。
+        "ping" => {
+            let host = call_host("core.ping", r#"{"from":"minimal-plugin"}"#);
+            format!(r#"{{"ok":true,"data":{{"host":{host}}}}}"#)
+        }
+        // `relay:fs.read` → 以原样参数反向调 `fs.read`。
+        // 用来验权限闸门：同一份插件代码，换个方法名，宿主的判定就该跟着变。
+        // 不解析 JSON（夹具刻意不带 serde），方法名与参数都原样透传。
+        m if m.starts_with("relay:") => {
+            let host = call_host(&m["relay:".len()..], &params);
             format!(r#"{{"ok":true,"data":{{"host":{host}}}}}"#)
         }
         // 超过宿主的初始 64 KiB 缓冲：验扩容重试协议

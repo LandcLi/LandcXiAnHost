@@ -59,6 +59,9 @@ pub enum HostErrorCode {
     EmptyResult = 308,
     BadUtf8 = 309,
     BadEnvelope = 310,
+    /// manifest 校验没过。3xx 段是宿主侧错误，manifest 是宿主的判断，
+    /// 所以放这里而不是 1xx（插件自己报的）或 2xx（票据拒绝）。
+    ManifestRejected = 311,
 }
 
 impl HostErrorCode {
@@ -78,6 +81,7 @@ impl HostErrorCode {
             Self::EmptyResult => "EMPTY_RESULT",
             Self::BadUtf8 => "BAD_UTF8",
             Self::BadEnvelope => "BAD_ENVELOPE",
+            Self::ManifestRejected => "MANIFEST_REJECTED",
         }
     }
 }

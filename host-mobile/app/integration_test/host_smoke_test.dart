@@ -6,6 +6,7 @@
 //   XIANHOST_CORE=Z:/.../rust/target/debug/xianhost_core.dll \
 //   XIANHOST_PLUGIN=Z:/.../rust/target/debug/minimal_plugin.dll \
 //   flutter test integration_test -d windows
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -36,10 +37,39 @@ void main() {
     expect(echo['ok'], true, reason: '$echo');
     expect((echo['data'] as Map)['echo']['s'], '引擎里');
 
-    final ping = rt.invoke('host.ping');
+    final ping = rt.invoke('ping');
     expect(ping['ok'], true, reason: '$ping');
     // 这条只能来自 Dart 的 handler：Rust 核心不认识这个字符串
     expect((ping['data'] as Map)['host']['host'], 'flutter-engine');
     expect(hostCallCount, 1);
+
+    // 权限层也要在引擎里过一遍：没 manifest 时 fs.read 必须被挡在 handler 之前
+    final denied = rt.invoke('relay:fs.read', {'path': 'x'});
+    expect(((denied['data'] as Map)['host'] as Map)['error']['code'], 'NO_MANIFEST');
+    expect(hostCallCount, 1, reason: '被拒的调用不该进 handler');
+
+    // 设上 manifest 后同一个调用变成放行 —— 正对照
+    final platform = Platform.isAndroid
+        ? 'android'
+        : (Platform.isWindows ? 'win32' : 'linux');
+    final manifest = jsonEncode({
+      'id': 'landc.demo-echo',
+      'name': 'Demo Echo',
+      'version': '0.1.0',
+      'platforms': [platform],
+      'entry': 'minimal_plugin.dll',
+      'binary': {platform: 'minimal_plugin.dll'},
+      'permissions': {
+        'fs': ['own'],
+        'ui': ['statusBar'],
+      },
+    });
+    expect(rt.setManifest(manifest), 0, reason: '${rt.lastError()}');
+    expect(rt.pluginId['id'], 'landc.demo-echo');
+    expect(rt.allows('fs.read'), true);
+    expect(rt.allows('clipboard.read'), false);
+
+    rt.invoke('relay:fs.read', {'path': 'ok.txt'});
+    expect(hostCallCount, 2, reason: '声明过就该进 handler');
   });
 }

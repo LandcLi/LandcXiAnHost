@@ -121,9 +121,13 @@ if missing:
     sys.exit(1)
 
 blob = z.read("assets/flutter_assets/kernel_blob.bin")
-if b"host.ping" not in blob:
-    print("kernel_blob 里没有 'host.ping' —— 包里的不是我们的代码")
-    sys.exit(1)
+# 探针要在 kernel_blob（Dart 侧代码）里出现：字面量方法名与 lookup 名。
+# 用 xianhost_gate 而不只是方法名 —— 它是这一轮新增的绑定，
+# 说明打进包里的 Dart 代码是带权限层的那版，不是上一次的缓存产物。
+for probe in (b"relay:fs.read", b"xianhost_gate"):
+    if probe not in blob:
+        print(f"kernel_blob 里没有 {probe!r} —— 包里的不是这一版 Dart 代码")
+        sys.exit(1)
 
 data = open(apk, "rb").read()
 print(f"APK {len(data)} bytes  sha256 {hashlib.sha256(data).hexdigest()}")
