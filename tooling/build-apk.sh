@@ -122,9 +122,17 @@ if missing:
 
 blob = z.read("assets/flutter_assets/kernel_blob.bin")
 # 探针要在 kernel_blob（Dart 侧代码）里出现：字面量方法名与 lookup 名。
-# 用 xianhost_gate 而不只是方法名 —— 它是这一轮新增的绑定，
-# 说明打进包里的 Dart 代码是带权限层的那版，不是上一次的缓存产物。
-for probe in (b"relay:fs.read", b"xianhost_gate", b"xianhost_install", b"xianhost_list"):
+# 探针要跟着导出面走：每加一个绑定，就把它加进来 —— 否则「APK 断言通过」
+# 只证明包里是某个旧版本。`xianhost_consent` / `xianhost_uninstall_force`
+# 是这一轮新增的两个（授权与依赖保护），缺任一个说明打进包的是旧 Dart 代码。
+for probe in (
+    b"relay:fs.read",
+    b"xianhost_gate",
+    b"xianhost_install",
+    b"xianhost_list",
+    b"xianhost_consent",
+    b"xianhost_uninstall_force",
+):
     if probe not in blob:
         print(f"kernel_blob 里没有 {probe!r} —— 包里的不是这一版 Dart 代码")
         sys.exit(1)
