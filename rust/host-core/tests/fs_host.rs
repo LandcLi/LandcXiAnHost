@@ -101,6 +101,30 @@ fn list_without_path_means_data_dir_root() {
 }
 
 #[test]
+fn list_is_sorted_by_name() {
+    // `read_dir` 的顺序不保证稳定；插件拿到来回跳的文件列表最难查。
+    //
+    // **本机（NTFS）钉不住「有没有排序」**：它的目录索引本来按名字返回，
+    // 所以「去掉排序」这个变异在这里不红（试过）。这条只能钉住「不是乱序/
+    // 不是倒序」—— 而 Android 的 ext4 是按 hash 真正乱序的，那条路走的就是
+    // 这里。**变异不红要说出来，不能当成验过了。**
+    let d = tmp("listorder");
+    let h = FsHost::new(&d);
+    for n in ["c.txt", "a.txt", "b.txt"] {
+        ok(h.dispatch("fs", "write", &json!({"path": n, "text": "x"})));
+    }
+    let r = ok(h.dispatch("fs", "list", &json!({})));
+    let names: Vec<&str> = r["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["a.txt", "b.txt", "c.txt"], "{names:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn stat_missing_is_exists_false_not_error() {
     let d = tmp("stat");
     let h = FsHost::new(&d);

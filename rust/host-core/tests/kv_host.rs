@@ -86,6 +86,25 @@ fn corrupt_file_reads_as_empty_and_can_be_rewritten() {
 }
 
 #[test]
+fn empty_key_is_rejected_on_write_paths() {
+    // 空 key 会在 kv.json 里造一个 `"": ...` 的条目，读的时候又永远命中不了
+    // 任何正常 key —— 属于「静默写坏数据」，写路径上直接拒。
+    let d = tmp("emptykey");
+    let kv = KvHost::new(&d);
+    match kv.dispatch("kv", "set", &json!({"key": "", "value": 1})) {
+        Some(Err(e)) => assert_eq!(e.code, "BAD_PARAMS"),
+        other => panic!("空 key 该被拒: {other:?}"),
+    }
+    match kv.dispatch("kv", "delete", &json!({"key": ""})) {
+        Some(Err(e)) => assert_eq!(e.code, "BAD_PARAMS"),
+        other => panic!("空 key 该被拒: {other:?}"),
+    }
+    // 正对照：非空 key 照常能写
+    val(kv.dispatch("kv", "set", &json!({"key": "k", "value": 1})));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn missing_key_vs_unknown_op() {
     let d = tmp("params");
     let kv = KvHost::new(&d);

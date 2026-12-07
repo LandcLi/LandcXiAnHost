@@ -140,6 +140,14 @@ impl FsHost {
                         }));
                     }
                 }
+                // 按名字排序：`read_dir` 的顺序是文件系统给的（不保证稳定），
+                // 插件拿到的文件列表会「每次都不一样」—— 那种不稳定最难查。
+                entries.sort_by(|a, b| {
+                    a["name"]
+                        .as_str()
+                        .unwrap_or("")
+                        .cmp(b["name"].as_str().unwrap_or(""))
+                });
                 Ok(json!({ "entries": entries }))
             }
             "stat" => {
@@ -222,6 +230,9 @@ impl KvHost {
                 Ok(json!({ "value": obj.get(&key).cloned().unwrap_or(Value::Null) }))
             }
             "set" => {
+                if key.is_empty() {
+                    return Err(HostCallError::new("BAD_PARAMS", "key 不能为空"));
+                }
                 let value = params.get("value").cloned().unwrap_or(Value::Null);
                 let mut obj = self.load();
                 obj.insert(key, value);
@@ -229,6 +240,9 @@ impl KvHost {
                 Ok(json!({ "set": true }))
             }
             "delete" => {
+                if key.is_empty() {
+                    return Err(HostCallError::new("BAD_PARAMS", "key 不能为空"));
+                }
                 let mut obj = self.load();
                 let removed = obj.remove(&key).is_some();
                 if removed {
