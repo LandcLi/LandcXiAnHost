@@ -186,10 +186,16 @@ pub struct PluginManifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// 下面三个在 `validate_manifest` 里都是**可选**（缺了给空值/0.0.0），
+    /// 所以结构体上也必须可选 —— 否则同一个 manifest「能过校验、读不进来」，
+    /// 直接 `from_str` 的地方（如 `list_installed`）会把它当成坏包。
+    #[serde(default)]
     pub min_host_version: String,
     #[serde(default = "default_abi")]
     pub abi: u32,
+    #[serde(default)]
     pub description: String,
+    #[serde(default)]
     pub author: String,
     pub icon: Option<String>,
     /// 结构化权限（v3）。若 manifest 用旧数组格式，迁移映射到此
@@ -205,6 +211,9 @@ pub struct PluginManifest {
     pub platforms: Vec<String>,
     pub entry: String,
     pub binary: std::collections::HashMap<String, String>,
+    /// `validate_manifest` 里缺省用 `ManifestCapabilities::default()`，
+    /// 所以这里也必须可选（同一个理由：能过校验的 manifest 必须能被 serde 读进来）
+    #[serde(default)]
     pub capabilities: ManifestCapabilities,
     /// 对外暴露的方法清单（其他插件可通过 plugin.call 调用）
     /// 用于详情页展示「其他插件可用接口」

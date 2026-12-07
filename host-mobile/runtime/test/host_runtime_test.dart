@@ -112,10 +112,10 @@ void main() {
 
   tearDown(() => rt.dispose());
 
-  test('导出面十一个符号都在（少一个会在加载期就炸）', () {
+  test('导出面十四个符号都在（少一个会在加载期就炸）', () {
     final b = CoreBinding(coreLib);
     expect(b.runtimeNew, isNotNull);
-    expect(CoreBinding.expectedSymbols.length, 11);
+    expect(CoreBinding.expectedSymbols.length, 14);
   });
 
   test('加载最小插件走 ABI v3', () {
@@ -377,6 +377,65 @@ void main() {
 
     final dir = Directory('$plugins${Platform.pathSeparator}landc.demo-echo');
     expect(dir.existsSync(), false, reason: '装失败不许留下安装目录');
+  });
+
+  test('装完能列出来、残留能清掉、卸载后列表空', () {
+    final root = Directory.systemTemp.createTempSync('xh-life');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final zip = _zipPlugin(root);
+    expect(rt.installAndLoad(zip, plugins), 0, reason: '${rt.lastError()}');
+
+    final l = rt.listInstalled(plugins);
+    expect(l['ok'], true, reason: '$l');
+    final list = l['plugins'] as List;
+    expect(list.length, 1, reason: '$list');
+    expect(list.single['id'], 'landc.demo-echo');
+    expect(list.single['version'], '0.1.2');
+    expect(list.single['problem'], isNull, reason: '健康条目不该带 problem');
+    expect((list.single['binary'] as String).isNotEmpty, true);
+
+    // 造一个中间目录，cleanResidue 要删掉它但不碰插件
+    final residue = Directory('$plugins${Platform.pathSeparator}.tmp-demo-1')..createSync();
+    final c = rt.cleanResidue(plugins);
+    expect(c['ok'], true, reason: '$c');
+    expect((c['removed'] as List).length, 1);
+    expect(residue.existsSync(), false);
+    expect(rt.listInstalled(plugins)['plugins'], hasLength(1), reason: '插件不该被清残留删掉');
+
+    // 卸载：先放掉 DLL，否则 Windows 上删不掉
+    rt.unload();
+    final u = rt.uninstall(plugins, 'landc.demo-echo');
+    expect(u['ok'], true, reason: '$u');
+    expect(rt.listInstalled(plugins)['plugins'], isEmpty);
+  });
+
+  test('卸载拒绝穿越 id，且不碰父目录', () {
+    final root = Directory.systemTemp.createTempSync('xh-uninstall-bad');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    _zipPlugin(root);
+    expect(rt.installAndLoad(_zipPlugin(root), plugins), 0, reason: '${rt.lastError()}');
+    rt.unload();
+
+    for (final bad in ['..', '../..', 'landc.demo-echo/..']) {
+      final r = rt.uninstall(plugins, bad);
+      expect(r['ok'], false, reason: '$bad 该被拒: $r');
+      expect(r['code'], 312);
+    }
+    expect(root.existsSync(), true, reason: '父目录不该被删');
+    expect(rt.listInstalled(plugins)['plugins'], hasLength(1), reason: '被拒的卸载不该动到插件');
   });
 
   test('allows() 与应用实际遭遇一致', () {

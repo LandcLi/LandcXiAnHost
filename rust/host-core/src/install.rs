@@ -276,3 +276,146 @@ fn extract_all<R: Read + std::io::Seek>(
     }
     Ok(())
 }
+
+// ---------- 已装插件的查看与移除 ----------
+
+/// 一个安装目录的快照。`problem` 非空表示这个目录**不健康**：
+/// manifest 缺失/坏、或者声明了当前平台却没有那份二进制。
+///
+/// 为什么要能表示「坏」而不是直接跳过：管理界面如果只显示健康的条目，
+/// 用户会看到一个装了一半的插件「消失」了，而磁盘上还占着地方。
+#[derive(Debug, Clone)]
+pub struct PluginSummary {
+    pub id: String,
+    pub version: String,
+    pub dir: PathBuf,
+    pub binary: Option<PathBuf>,
+    pub problem: Option<String>,
+}
+
+/// 数一下装了什么。`plugins_root` 不存在时返回空表（不是错误 ——
+/// 「还没装过东西」是正常状态）。
+pub fn list_installed(plugins_root: &Path) -> Result<Vec<PluginSummary>, InstallError> {
+    if !plugins_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let rd = fs::read_dir(plugins_root)
+        .map_err(|e| InstallError::Io(format!("读 {plugins_root:?}: {e}")))?;
+    let mut out = Vec::new();
+    for e in rd {
+        let e = e.map_err(|e| InstallError::Io(format!("遍历条目: {e}")))?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        // `.tmp-*` / `.trash-*` 是安装器自己的中间目录，不是插件
+        if name.starts_with('.') || !e.path().is_dir() {
+            continue;
+        }
+        let dir = e.path();
+        let mpath = dir.join("manifest.json");
+        let trimmed = match fs::read_to_string(&mpath) {
+            Ok(t) => t,
+            Err(_) => {
+                out.push(PluginSummary {
+                    id: name.clone(),
+                    version: String::new(),
+                    dir,
+                    binary: None,
+                    problem: Some("没有可读的 manifest.json".into()),
+                });
+                continue;
+            }
+        };
+        let m: PluginManifest = match serde_json::from_str(&trimmed) {
+            Ok(m) => m,
+            Err(e) => {
+                out.push(PluginSummary {
+                    id: name.clone(),
+                    version: String::new(),
+                    dir,
+                    binary: None,
+                    problem: Some(format!("manifest 不是合法 JSON: {e}")),
+                });
+                continue;
+            }
+        };
+        // 目录名与 manifest.id 不一致时以 manifest 为准（它是身份），
+        // 但必须标出来：`uninstall(id)` 是按目录名找的，这种目录删不掉。
+        // 正常安装不会出现这种情况 —— 出现就是有人手工摊的，或是被改过。
+        let mismatch = if m.id != name {
+            Some(format!("目录名 {name} 与 manifest.id {} 不一致", m.id))
+        } else {
+            None
+        };
+        let bin_rel = m.binary.get(current_platform()).cloned();
+        let (binary, bin_problem) = match &bin_rel {
+            None => (None, Some(format!("manifest.binary 没有 {}", current_platform()))),
+            Some(rel) => {
+                let p = dir.join(rel);
+                if p.is_file() {
+                    (Some(p), None)
+                } else {
+                    (None, Some(format!("缺二进制 {rel}")))
+                }
+            }
+        };
+        out.push(PluginSummary {
+            id: m.id,
+            version: m.version,
+            dir,
+            binary,
+            problem: mismatch.or(bin_problem),
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+/// 卸载：删掉 `<plugins_root>/<id>` 整个目录。
+///
+/// **id 要当不可信输入处理。** 它最终会拼进路径，所以走一遍 `safe_rel`
+/// 并额外要求「就是一个名字」—— 否则 `uninstall("..")` 能把父目录删掉。
+/// 这不是假想的攻击面：id 来自界面输入、命令行参数、甚至另一个插件。
+pub fn uninstall(plugins_root: &Path, id: &str) -> Result<(), InstallError> {
+    let rel = safe_rel(id)?;
+    if rel.components().count() != 1 {
+        return Err(InstallError::UnsafeEntry(format!("id 必须是单个名字: {id}")));
+    }
+    if id.starts_with('.') {
+        return Err(InstallError::UnsafeEntry(format!("id 不能以 . 开头: {id}")));
+    }
+    let dir = plugins_root.join(&rel);
+    if !dir.is_dir() {
+        return Err(InstallError::BadPackage(format!("{id} 未安装")));
+    }
+    fs::remove_dir_all(&dir).map_err(|e| InstallError::Io(format!("删 {dir:?}: {e}")))?;
+    Ok(())
+}
+
+/// 清掉安装器留下的中间目录（`.tmp-*` / `.trash-*`）。返回删掉的名字。
+///
+/// 为什么需要它：安装失败时的清理只在「当次」执行；进程被杀、断电、
+/// 文件被占用（Windows 上很常见）都会留下半截目录。它们不会被
+/// `list_installed` 认成插件，但会一直占地方。
+pub fn clean_residue(plugins_root: &Path) -> Result<Vec<String>, InstallError> {
+    if !plugins_root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let rd = fs::read_dir(plugins_root)
+        .map_err(|e| InstallError::Io(format!("读 {plugins_root:?}: {e}")))?;
+    let mut removed = Vec::new();
+    for e in rd {
+        let e = e.map_err(|e| InstallError::Io(format!("遍历条目: {e}")))?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with(".tmp-") || name.starts_with(".trash-")) {
+            continue;
+        }
+        let p = e.path();
+        let r = if p.is_dir() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
+        // 删不掉不算失败：可能是另一个进程正在用。如实报告没删掉的更危险，
+        // 所以这里只把真删掉的放进返回值。
+        if r.is_ok() {
+            removed.push(name);
+        }
+    }
+    removed.sort();
+    Ok(removed)
+}

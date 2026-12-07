@@ -143,6 +143,43 @@ class _HostPageState extends State<HostPage> {
     });
   }
 
+  void _listInstalled() {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final r = rt.listInstalled(_rootCtrl.text.trim());
+    setState(() {
+      if (r['ok'] != true) {
+        _error = '列目录失败 code=${r['code']}  ${r['message']}';
+      } else {
+        _error = null;
+        final list = r['plugins'] as List;
+        _result = list.isEmpty
+            ? '（${_rootCtrl.text.trim()} 下没有已安装插件）'
+            : const JsonEncoder.withIndent('  ').convert(list);
+      }
+    });
+  }
+
+  void _cleanResidue() {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final r = rt.cleanResidue(_rootCtrl.text.trim());
+    setState(() {
+      if (r['ok'] != true) {
+        _error = '清残留失败 code=${r['code']}';
+      } else {
+        _error = null;
+        _result = '清掉 ${(r['removed'] as List).length} 个中间目录：${jsonEncode(r['removed'])}';
+      }
+    });
+  }
+
   void _setManifest() {
     final rt = _rt;
     if (rt == null) {
@@ -288,6 +325,22 @@ class _HostPageState extends State<HostPage> {
               onPressed: ready ? _setManifest : null,
               child: const Text('设置 manifest'),
             ),
+          ),
+          const SizedBox(height: 12),
+          _section('已装插件'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              OutlinedButton(
+                onPressed: ready ? _listInstalled : null,
+                child: const Text('列出已装'),
+              ),
+              OutlinedButton(
+                onPressed: ready ? _cleanResidue : null,
+                child: const Text('清残留 .tmp/.trash'),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           _section('调用'),

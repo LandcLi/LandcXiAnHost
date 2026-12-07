@@ -8,6 +8,7 @@
 //! 一条断言覆盖多个失败原因时，改动其中一条会静默通过。
 
 use host_core::manifest::{current_platform, http_allowed, validate_manifest, Permissions};
+use host_core::manifest::PluginManifest as HostManifest;
 use serde_json::{json, Value};
 
 fn platform() -> &'static str {
@@ -178,4 +179,25 @@ fn plugin_namespace_still_defers_target_check_to_caller() {
     assert!(p.allows("plugin", "call"));
     assert!(p.allows("plugin", "anything"), "命名空间层不做目标校验");
     assert!(!p.plugin.iter().any(|x| x == "landc.other"), "目标白名单本身只含声明项");
+}
+
+#[test]
+fn 能过校验的_manifest_也能被直接反序列化() {
+    // 这条防的是一类很隐蔽的分叉：`validate_manifest` 逐字段填默认值，
+    // 而 `PluginManifest` 的 serde 定义是另一套规则。两套不一致时，
+    // 「校验通过」的 manifest 在别处 `from_str::<PluginManifest>` 会失败，
+    // 表现为「装好了但列表里显示成坏包」。
+    let minimal = json!({
+        "id": "landc.min",
+        "name": "Min",
+        "version": "1.0.0",
+        "platforms": [current_platform()],
+        "entry": "plugin.dll",
+        "binary": { current_platform(): "plugin.dll" }
+    });
+    validate_manifest(&minimal, "0.1.0").expect("最小 manifest 该通过校验");
+    let m: HostManifest = serde_json::from_value(minimal).expect("同一个 manifest 该能被 serde 读进来");
+    assert_eq!(m.id, "landc.min");
+    assert_eq!(m.description, "");
+    assert_eq!(m.min_host_version, "");
 }

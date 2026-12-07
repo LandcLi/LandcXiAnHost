@@ -6,7 +6,7 @@ D070 拍定：移动端用 Flutter，**两端 UI 分开、核心一份**。这�
 
 ```
 rust/host-core/        宿主核心：manifest 校验、依赖图、权限闸门、插件加载、缓冲区协议
-rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十一个导出）
+rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十四个导出）
 rust/minimal-plugin/   3 个符号的最小插件（测试夹具，含 relay: 透传）
 host-mobile/runtime/   Dart 侧：加载核心、把 host_call 落到 Dart（纯 Dart，可 dart test）
 host-mobile/app/       Flutter 壳：打开核心 / 设 manifest / 加载插件 / 调用 / 看日志
@@ -28,8 +28,8 @@ bash tooling/build-apk.sh           # 交叉编译 .so → 打 APK → 断言包
 或分开跑：
 
 ```bash
-cd rust && cargo build && cargo test                 # 48 条（闭环 7 / manifest 12 / 闸门 13 / C ABI 6 / 安装 10）
-cd host-mobile/runtime && dart pub get && dart test   # 20 条：Dart 当宿主 + 权限闸门 + 安装
+cd rust && cargo build && cargo test                 # 53 条（闭环 7 / manifest 13 / 闸门 13 / C ABI 6 / 安装与生命周期 14）
+cd host-mobile/runtime && dart pub get && dart test   # 22 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期
 ```
 
 ## 权限怎么落地的
@@ -71,6 +71,23 @@ xianhost_set_manifest(manifest) → xianhost_load(binary)   ← Dart 的 install
   「坏包是否创建了目标目录」都要断言，否则两层校验删了一层也测不出来。
 - **装完的二进制真的能加载**：断言不是「目录存在」，而是 `dlopen` + `invoke` 通。
 
+## 装完之后：列出 / 卸载 / 清残留
+
+```
+xianhost_list(root)              → {ok, plugins:[{id,version,dir,binary,problem}]}
+xianhost_uninstall(root, id)     → {ok} / {ok:false,code:312,message}
+xianhost_cleanup(root)           → {ok, removed:[名字]}
+```
+
+`problem` 非空表示这个目录**不健康**，三种情况各有各的话：没有 manifest、
+manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一致。
+第三种尤其要标出来 —— `uninstall(id)` 是按目录名找的，这种目录删不掉。
+
+`uninstall` 把 `id` 当不可信输入：`safe_rel` + 单段 + 非点开头，三道都用上。
+**这三道互相兜底，删掉任何一道另外两道仍然拦得住**，所以「单道被删」这种变异
+不会红 —— 变异要么删掉全部三道（行为变了，红），要么证明不了什么。
+这不是断言弱，是叠加防御的固有性质，写在这里免得上当。
+
 ## 口径（别把绿当成「移动端能跑」）
 
 | 已验 | 未验 |
@@ -82,7 +99,8 @@ xianhost_set_manifest(manifest) → xianhost_load(binary)   ← Dart 的 install
 | 权限闸门：拒绝发生在 handler 之前、拒绝理由带声明列表 | 权限的**授权流程**（用户点同意/拒绝那一层，还没有） |
 | Flutter 壳 `analyze` 干净、widget test 过 | 插件的安装/解压/目录布局（路径还是手填的） |
 | 安装：合法包装得上、装完能 dlopen、坏包零落地、zip-slip 被拦 | 安装**在真机上**的行为（同一份代码，路径未验） |
-| 交叉编译 arm64-v8a / x86_64，11+3 个导出符号齐 | |
+| 生命周期：列出（含三种不健康）、卸载、清残留、穿越 id 被拒 | 卸载后**重新安装同版本**的完整回归（没验过组合路径） |
+| 交叉编译 arm64-v8a / x86_64，14+3 个导出符号齐 | |
 | APK 里两个 ABI 都有 `.so`，`kernel_blob` 含 `relay:fs.read` 与 `xianhost_gate` | |
 
 **为什么「Flutter 引擎内」要单独一行**：`dart test` 跑的是 Dart VM，`flutter test
@@ -117,4 +135,5 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
 - 真机：`adb install app-debug.apk` → 打开核心 → 加载插件 → 看日志里出现
   `core.ping`。这一步只能由持有设备的人做。
 - 授权流程：现在权限来自 manifest 的声明，用户没有「同意/拒绝」这一步。
-- 安装后的**卸载/升级**：现在重装同 id 是整目录替换，没有版本比较、没有回滚保留。
+- **升级/降级的策略**：重装同 id 是整目录替换，没有版本比较（装一个更旧的版本
+  现在会成功），也没有回滚保留。这是策略问题，得先定「允许降级吗」。

@@ -338,3 +338,124 @@ fn 条目名非法时连目标目录都不创建() {
     assert!(!root.join("evil.txt").exists());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ---------- 列表 / 卸载 / 残留清理 ----------
+
+use host_core::install::{clean_residue, list_installed, uninstall};
+
+fn install_ok(root: &Path) -> String {
+    let zip = root.join("ok.zip");
+    let bytes = plugin_bytes();
+    make_zip(
+        &zip,
+        &[("manifest.json", manifest("{}").as_bytes()), (bin_name().as_str(), &bytes)],
+    );
+    let plugins = root.join("plugins");
+    install_zip(&zip, &plugins).expect("合法包该装上");
+    plugins.to_string_lossy().into_owned()
+}
+
+#[test]
+fn 列出来的条目能装回去且忽略中间目录() {
+    let root = tmpdir("list");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+
+    // 造一个残留，列表必须看不见它
+    std::fs::create_dir_all(plugins.join(".tmp-landc.demo-echo-1")).unwrap();
+
+    let all = list_installed(plugins).expect("列目录");
+    assert_eq!(all.len(), 1, "只该有一个插件: {all:?}");
+    let p = &all[0];
+    assert_eq!(p.id, "landc.demo-echo");
+    assert_eq!(p.version, "0.1.2");
+    assert!(p.problem.is_none(), "健康条目不该带问题: {:?}", p.problem);
+    assert!(p.binary.as_ref().map(|b| b.is_file()).unwrap_or(false));
+
+    // 正对照：不存在的 root 返回空表而不是报错
+    let empty = list_installed(Path::new(&format!("{plugins_s}-nope"))).expect("空目录");
+    assert!(empty.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 坏的安装目录要能被看见并说明原因() {
+    let root = tmpdir("listbroken");
+    let plugins = root.join("plugins");
+    // 三种不健康各有各的原因：
+    //   ① 只有目录、没有 manifest
+    //   ② manifest 说得清，但二进制不在
+    //   ③ 目录名与 manifest.id 不一致（`uninstall` 按目录名找，这种删不掉）
+    std::fs::create_dir_all(plugins.join("landc.half")).unwrap();
+
+    let nobin = plugins.join("landc.nobin");
+    std::fs::create_dir_all(&nobin).unwrap();
+    std::fs::write(
+        nobin.join("manifest.json"),
+        manifest("{}").replace("landc.demo-echo", "landc.nobin"),
+    )
+    .unwrap();
+
+    let mismatch = plugins.join("landc.mismatch");
+    std::fs::create_dir_all(&mismatch).unwrap();
+    std::fs::write(mismatch.join("manifest.json"), manifest("{}")).unwrap();
+
+    let all = list_installed(&plugins).expect("列目录");
+    assert_eq!(all.len(), 3, "{all:?}");
+    for p in &all {
+        assert!(p.problem.is_some(), "{} 该被标成不健康", p.id);
+    }
+    let nobin = all.iter().find(|p| p.id == "landc.nobin").unwrap();
+    assert_eq!(nobin.version, "0.1.2", "manifest 读得出来就该给版本");
+    assert!(nobin.binary.is_none());
+    assert!(nobin.problem.as_ref().unwrap().contains("缺二进制"), "{:?}", nobin.problem);
+    let mm = all.iter().find(|p| p.dir.ends_with("landc.mismatch")).unwrap();
+    assert!(mm.problem.as_ref().unwrap().contains("不一致"), "{:?}", mm.problem);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 卸载删掉目录并拒绝路径穿越() {
+    let root = tmpdir("uninstall");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+
+    // 穿越尝试：全部必须拒，且父目录还在
+    for bad in ["..", "../..", "landc.demo-echo/..", ".tmp-x"] {
+        let e = uninstall(plugins, bad).unwrap_err();
+        assert!(
+            matches!(e, InstallError::UnsafeEntry(_)),
+            "{bad:?} 该被拒，实际 {e:?}"
+        );
+    }
+    assert!(root.exists(), "父目录不该被删");
+
+    // 正对照：正常 id 删得掉，删完列表里没有
+    uninstall(plugins, "landc.demo-echo").expect("正常卸载");
+    assert!(!plugins.join("landc.demo-echo").exists());
+    assert!(list_installed(plugins).unwrap().is_empty());
+
+    // 再删一次是「未安装」，不是成功
+    let e = uninstall(plugins, "landc.demo-echo").unwrap_err();
+    assert!(matches!(e, InstallError::BadPackage(_)), "{e:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn 清残留只删中间目录不碰插件() {
+    let root = tmpdir("clean");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    std::fs::create_dir_all(plugins.join(".tmp-a-1")).unwrap();
+    std::fs::create_dir_all(plugins.join(".trash-a-2")).unwrap();
+    std::fs::write(plugins.join(".tmp-a-file"), b"x").unwrap();
+
+    let removed = clean_residue(plugins).expect("清残留");
+    assert_eq!(removed.len(), 3, "三个残留都该删: {removed:?}");
+    assert!(!plugins.join(".tmp-a-1").exists());
+    assert!(!plugins.join(".tmp-a-file").exists());
+    // 正对照：插件本身还在
+    assert!(plugins.join("landc.demo-echo").is_dir());
+    assert_eq!(list_installed(plugins).unwrap().len(), 1);
+    let _ = std::fs::remove_dir_all(&root);
+}

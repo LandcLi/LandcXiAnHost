@@ -21,6 +21,9 @@
 //!   size_t   xianhost_gate(Runtime*, const char* method, const char* params, char* out, size_t out_len)
 //!   size_t   xianhost_plugin_id(Runtime*, char* out, size_t out_len)
 //!   size_t   xianhost_install(const char* zip, const char* plugins_root, char* out, size_t out_len)
+//!   size_t   xianhost_list(const char* plugins_root, char* out, size_t out_len)
+//!   size_t   xianhost_uninstall(const char* plugins_root, const char* id, char* out, size_t out_len)
+//!   size_t   xianhost_cleanup(const char* plugins_root, char* out, size_t out_len)
 //! ```
 //!
 //! `xianhost_invoke` 用与插件完全相同的缓冲区协议（够则写并返回含 NUL 字节数，
@@ -436,6 +439,124 @@ pub unsafe extern "C" fn xianhost_install(
             e.code(),
             serde_json::to_string(&e.to_string()).unwrap_or_else(|_| "\"\"".into())
         ),
+    };
+    write_out(out, out_len, &s)
+}
+
+fn fail_json(code: u32, msg: &str) -> String {
+    format!(
+        r#"{{"ok":false,"code":{code},"message":{}}}"#,
+        serde_json::to_string(msg).unwrap_or_else(|_| "\"\"".into())
+    )
+}
+
+/// 列出已安装插件。`plugins_root` 不存在时是空表（不是错误）。
+///
+/// 应答 `{"ok":true,"plugins":[{id,version,dir,binary,problem}]}`，
+/// `problem` 非空表示这个目录不健康（manifest 缺失/坏、二进制不在、目录名与 id 不符）。
+///
+/// # Safety
+/// 指针须为有效的 NUL 结尾 UTF-8；`out` 可写 `out_len` 字节。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_list(
+    plugins_root: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(312, "安装目录为空")),
+    };
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        host_core::install::list_installed(std::path::Path::new(&root))
+    }))
+    .unwrap_or_else(|_| Err(host_core::install::InstallError::Io("列目录时宿主侧 panic".into())));
+
+    let s = match r {
+        Ok(list) => {
+            let items: Vec<String> = list
+                .iter()
+                .map(|p| {
+                    format!(
+                        r#"{{"id":{},"version":{},"dir":{},"binary":{},"problem":{}}}"#,
+                        serde_json::to_string(&p.id).unwrap_or_else(|_| "\"\"".into()),
+                        serde_json::to_string(&p.version).unwrap_or_else(|_| "\"\"".into()),
+                        serde_json::to_string(&p.dir.to_string_lossy()).unwrap_or_else(|_| "null".into()),
+                        match &p.binary {
+                            Some(b) => serde_json::to_string(&b.to_string_lossy()).unwrap_or_else(|_| "null".into()),
+                            None => "null".into(),
+                        },
+                        match &p.problem {
+                            Some(x) => serde_json::to_string(x).unwrap_or_else(|_| "null".into()),
+                            None => "null".into(),
+                        }
+                    )
+                })
+                .collect();
+            format!(r#"{{"ok":true,"plugins":[{}]}}"#, items.join(","))
+        }
+        Err(e) => fail_json(e.code(), &e.to_string()),
+    };
+    write_out(out, out_len, &s)
+}
+
+/// 卸载：删掉 `<plugins_root>/<id>`。id 是不可信输入，core 里有三道校验。
+///
+/// # Safety
+/// 同 `xianhost_list`。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_uninstall(
+    plugins_root: *const c_char,
+    id: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(312, "安装目录为空")),
+    };
+    let id_s = match read_str(id) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(312, "id 为空")),
+    };
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        host_core::install::uninstall(std::path::Path::new(&root), &id_s)
+    }))
+    .unwrap_or_else(|_| Err(host_core::install::InstallError::Io("卸载时宿主侧 panic".into())));
+    let s = match r {
+        Ok(()) => r#"{"ok":true}"#.to_string(),
+        Err(e) => fail_json(e.code(), &e.to_string()),
+    };
+    write_out(out, out_len, &s)
+}
+
+/// 清掉安装器留下的 `.tmp-*` / `.trash-*`。
+///
+/// # Safety
+/// 同 `xianhost_list`。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_cleanup(
+    plugins_root: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => return write_out(out, out_len, &fail_json(312, "安装目录为空")),
+    };
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        host_core::install::clean_residue(std::path::Path::new(&root))
+    }))
+    .unwrap_or_else(|_| Err(host_core::install::InstallError::Io("清残留时宿主侧 panic".into())));
+    let s = match r {
+        Ok(names) => {
+            let items: Vec<String> = names
+                .iter()
+                .map(|n| serde_json::to_string(n).unwrap_or_else(|_| "\"\"".into()))
+                .collect();
+            format!(r#"{{"ok":true,"removed":[{}]}}"#, items.join(","))
+        }
+        Err(e) => fail_json(e.code(), &e.to_string()),
     };
     write_out(out, out_len, &s)
 }

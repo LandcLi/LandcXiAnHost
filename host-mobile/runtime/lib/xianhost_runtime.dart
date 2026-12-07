@@ -208,6 +208,65 @@ class HostRuntime {
     return 'libxianhost_core.so';
   }
 
+  /// 读缓冲区的通用形状：调用方给的 `invoke` 只负责调导出，扩容/解码在这里。
+  /// 三个「读 JSON」的导出用同一个，免得每加一个导出就把扩容逻辑抄一遍
+  /// （抄错一处就是「只有某条路径拿不全」）。
+  Map<String, Object?> _readJsonBuf(int Function(Pointer<Uint8>, int) invoke) {
+    var buf = malloc.allocate<Uint8>(_initialBuf);
+    try {
+      var need = invoke(buf, _initialBuf);
+      if (need > _initialBuf) {
+        malloc.free(buf);
+        buf = malloc.allocate<Uint8>(need);
+        need = invoke(buf, need);
+      }
+      if (need == 0) return const {'ok': false, 'code': 312, 'message': '导出返回 0 字节'};
+      final end = buf[need - 1] == 0 ? need - 1 : need;
+      final decoded = jsonDecode(utf8.decode(buf.asTypedList(end)));
+      return decoded is Map<String, Object?>
+          ? decoded
+          : const {'ok': false, 'code': 312, 'message': '导出返回的不是对象'};
+    } finally {
+      malloc.free(buf);
+    }
+  }
+
+  /// 已安装插件列表。每项含 `id`/`version`/`dir`/`binary`/`problem`；
+  /// `problem` 非空表示这个目录不健康（manifest 缺失、二进制不在、目录名与 id 不符）。
+  Map<String, Object?> listInstalled(String pluginsRoot) {
+    _ensureAlive();
+    final r = pluginsRoot.toNativeUtf8();
+    try {
+      return _readJsonBuf((buf, len) => _b.list(r, buf, len));
+    } finally {
+      malloc.free(r);
+    }
+  }
+
+  /// 卸载。`id` 是不可信输入（可能来自界面或另一个插件），核心里有三道校验。
+  Map<String, Object?> uninstall(String pluginsRoot, String id) {
+    _ensureAlive();
+    final r = pluginsRoot.toNativeUtf8();
+    final i = id.toNativeUtf8();
+    try {
+      return _readJsonBuf((buf, len) => _b.uninstall(r, i, buf, len));
+    } finally {
+      malloc.free(r);
+      malloc.free(i);
+    }
+  }
+
+  /// 清掉安装器留下的 `.tmp-*` / `.trash-*`。返回 `{ok, removed:[名字]}`。
+  Map<String, Object?> cleanResidue(String pluginsRoot) {
+    _ensureAlive();
+    final r = pluginsRoot.toNativeUtf8();
+    try {
+      return _readJsonBuf((buf, len) => _b.cleanup(r, buf, len));
+    } finally {
+      malloc.free(r);
+    }
+  }
+
   /// 从 zip 安装插件到 [pluginsRoot]。返回的 Map 里：
   /// `ok` / `id` / `version` / `dir` / `binary` / `manifest`，失败时 `code` 与 `message`。
   ///

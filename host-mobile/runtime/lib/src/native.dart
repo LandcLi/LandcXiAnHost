@@ -56,6 +56,17 @@ typedef _InstallNative = IntPtr Function(
 );
 typedef _Install = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int);
 
+typedef _ListNative = IntPtr Function(Pointer<Utf8> pluginsRoot, Pointer<Uint8> out, IntPtr outLen);
+typedef _List = int Function(Pointer<Utf8>, Pointer<Uint8>, int);
+
+typedef _RootIdNative = IntPtr Function(
+  Pointer<Utf8> pluginsRoot,
+  Pointer<Utf8> id,
+  Pointer<Uint8> out,
+  IntPtr outLen,
+);
+typedef _RootId = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int);
+
 typedef _AbiNative = Uint32 Function(Pointer<Void> rt);
 typedef _Abi = int Function(Pointer<Void>);
 
@@ -76,7 +87,10 @@ class CoreBinding {
             lib.lookupFunction<_SetManifestNative, _SetManifest>('xianhost_set_manifest'),
         gate = lib.lookupFunction<_InvokeNative, _Invoke>('xianhost_gate'),
         pluginId = lib.lookupFunction<_LastErrorNative, _LastError>('xianhost_plugin_id'),
-        install = lib.lookupFunction<_InstallNative, _Install>('xianhost_install');
+        install = lib.lookupFunction<_InstallNative, _Install>('xianhost_install'),
+        list = lib.lookupFunction<_ListNative, _List>('xianhost_list'),
+        uninstall = lib.lookupFunction<_RootIdNative, _RootId>('xianhost_uninstall'),
+        cleanup = lib.lookupFunction<_ListNative, _List>('xianhost_cleanup');
 
   final _RuntimeNew runtimeNew;
   final _Void1 runtimeFree;
@@ -95,6 +109,11 @@ class CoreBinding {
   /// 从 zip 安装。不依赖 Runtime —— 安装发生在加载之前。
   final _Install install;
 
+  /// 已安装列表 / 卸载 / 清残留。同样不依赖 Runtime。
+  final _List list;
+  final _RootId uninstall;
+  final _List cleanup;
+
   /// 导出面快照：缺一个就在加载期炸，而不是等某条路径走到才发现。
   static const expectedSymbols = <String>[
     'xianhost_runtime_new',
@@ -108,5 +127,8 @@ class CoreBinding {
     'xianhost_gate',
     'xianhost_plugin_id',
     'xianhost_install',
+    'xianhost_list',
+    'xianhost_uninstall',
+    'xianhost_cleanup',
   ];
 }
