@@ -419,20 +419,21 @@ pub fn host_shell_uninstall_plugin(
             return false;
         }
     };
+    // 先看依赖者，再决定问什么 —— 原来这里是「先按安全那条卸，失败了再弹一句
+    // 错误」，于是用户看到「有依赖者」之后**无路可走**：界面没有强制卸载的入口，
+    // 后端能力（`uninstall(.., force)`）就在那儿闲着。从报错文本里解析「是不是
+    // 依赖者」太脆，干脆提前查一次。
+    let dependents: Vec<String> = mgr
+        .get_detail(&id)
+        .map(|d| d.dependents.into_iter().map(|x| x.id).collect())
+        .unwrap_or_default();
     drop(mgr);
 
     let force = force.unwrap_or(false);
-    let prompt = if force {
-        format!(
-            "强制卸载「{}」？\n\n依赖它的插件会因此打不开。",
-            manifest.name
-        )
-    } else {
-        format!("卸载「{}」？插件本体将被删除。", manifest.name)
-    };
+    let (title, prompt, force) = uninstall_prompt(&manifest.name, &dependents, force);
     let confirmed = app
         .dialog().message(prompt)
-        .title("卸载插件")
+        .title(title)
         .buttons(MessageDialogButtons::OkCancel)
         .kind(MessageDialogKind::Warning)
         .blocking_show();
@@ -956,4 +957,72 @@ pub fn run_e2e(mgr: &PluginManager) -> bool {
         println!("[E2E] {failed} 项失败");
     }
     failed == 0
+}
+
+
+// ---------- 卸载确认框的「问什么」 ----------
+
+/// 决定卸载确认框的标题、正文，以及要不要走强制那条。
+///
+/// 抽成纯函数是为了**能测**：这段逻辑原来散在命令里，而命令需要一个真的
+/// `AppHandle` 才能弹框 —— 无头环境里一行都验不到，只能靠肉眼读代码。
+/// 判据是三条：有依赖者时标题变「强制卸载？」、正文点名依赖者、
+/// 且 `force` 必须为真（否则点了确定仍然删不掉，用户会以为按钮坏了）。
+fn uninstall_prompt(name: &str, dependents: &[String], force: bool) -> (&'static str, String, bool) {
+    if !dependents.is_empty() {
+        return (
+            "强制卸载？",
+            format!(
+                "「{name}」被这些插件依赖：{}\n\n卸载后它们会打不开。仍要强制卸载吗？",
+                dependents.join("、")
+            ),
+            true,
+        );
+    }
+    if force {
+        return (
+            "卸载插件",
+            format!("强制卸载「{name}」？\n\n依赖它的插件会因此打不开。"),
+            true,
+        );
+    }
+    ("卸载插件", format!("卸载「{name}」？插件本体将被删除。"), false)
+}
+
+#[cfg(test)]
+mod uninstall_prompt_tests {
+    use super::uninstall_prompt;
+
+    #[test]
+    fn 有依赖者时标题变强制且正文点名依赖者() {
+        let (title, body, force) =
+            uninstall_prompt("Demo", &["landc.consumer".to_string()], false);
+        assert_eq!(title, "强制卸载？");
+        assert!(force, "点了确定就得真删掉，否则按钮是坏的");
+        assert!(body.contains("landc.consumer"), "正文没点名是谁依赖: {body}");
+        assert!(body.contains("打不开"), "得说清后果: {body}");
+    }
+
+    #[test]
+    fn 没有依赖者时是普通卸载() {
+        let (title, body, force) = uninstall_prompt("Demo", &[], false);
+        assert_eq!(title, "卸载插件");
+        assert!(!force);
+        assert!(body.contains("卸载「Demo」"), "{body}");
+        assert!(!body.contains("强制"), "没依赖者却问强制，会让用户以为有风险: {body}");
+    }
+
+    #[test]
+    fn 调用方显式要求强制时保持强制() {
+        let (_, body, force) = uninstall_prompt("Demo", &[], true);
+        assert!(force);
+        assert!(body.contains("强制卸载"), "{body}");
+    }
+
+    #[test]
+    fn 多个依赖者全部点名() {
+        let deps = vec!["a.one".to_string(), "b.two".to_string()];
+        let (_, body, _) = uninstall_prompt("Demo", &deps, false);
+        assert!(body.contains("a.one") && body.contains("b.two"), "{body}");
+    }
 }

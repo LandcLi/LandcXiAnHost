@@ -398,8 +398,19 @@ export default function App() {
                     <button className="btn" onClick={() => handleOpenWindow(detail.manifest.id)}>
                       独立窗口
                     </button>
-                    <button className="btn btn-danger" onClick={() => handleUninstall(detail.manifest.id)}>
-                      卸载
+                    {/* 有依赖者时按钮直接说「强制卸载」：否则用户点「卸载」会
+                        突然被问一句「仍要强制卸载吗」—— 那是两个不同的承诺，
+                        按钮上的字得先说清楚。 */}
+                    <button
+                      className="btn btn-danger"
+                      onClick={() => handleUninstall(detail.manifest.id)}
+                      title={
+                        detail.dependents.length > 0
+                          ? `会被这些插件依赖：${detail.dependents.map((d) => d.name).join('、')}`
+                          : undefined
+                      }
+                    >
+                      {detail.dependents.length > 0 ? '强制卸载' : '卸载'}
                     </button>
                   </div>
                 )}

@@ -25,17 +25,24 @@ if [ -n "${LANDC_TOOLCHAIN_ENV:-}" ] && [ -f "$LANDC_TOOLCHAIN_ENV" ]; then
   set -u
 fi
 
-echo "== 1/3 Rust 核心：全量测试（含 path 沙箱边界） =="
+echo "== 1/4 Rust 核心：全量测试（含 path 沙箱边界） =="
 (cd "$REPO/rust" && cargo test --workspace)
 
 # **必须先构建。** 这一段原来是「找到 exe 就直接跑」，于是改完源码跑脚本，
 # 跑的是上一次留下的二进制，输出照样 26/26 全绿 —— 与 D058「变异后仍在测
 # 变异体」是同一个错误：验证动作和被测对象不是同一份。构建失败就结束，
 # 不给「旧二进制替新源码作证」留口子；也不提供 --no-build 这种开关。
-echo "== 2/3 构建桌面二进制 =="
+echo "== 2/4 桌面壳单测（弹框文案这类纯函数） =="
+# 壳里那些「要 AppHandle 才能跑」的逻辑一律抽成纯函数再测（uninstall_prompt 是第一个）。
+# 这一步曾经不存在：`cargo test --workspace` 只覆盖 rust/ 下的 crate，
+# host-tauri/src-tauri 是独立 crate（不在 workspace 里），它的单测没人跑 ——
+# 写了等于没写。
+(cd "$REPO/host-tauri/src-tauri" && cargo test)
+
+echo "== 3/4 构建桌面二进制 =="
 (cd "$REPO/host-tauri/src-tauri" && cargo build)
 
-echo "== 3/3 桌面无头自测：41 条断言 =="
+echo "== 4/4 桌面无头自测：41 条断言 =="
 # 夹具二进制由 e2e 自己从 rust/target/debug 取（XIANHOST_FIXTURE_DLL 可覆盖），
 # 不依赖仓库里的 plugins/ —— 那个目录在 24e4928 里被删掉了（宿主仓库不承载插件源码）。
 BIN="$REPO/host-tauri/src-tauri/target/debug/landc-xian-host.exe"
