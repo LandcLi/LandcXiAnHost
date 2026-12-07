@@ -105,6 +105,7 @@ void main() {
   late HostRuntime rt;
   late List<(String, Object?)> seen;
   var handlerValue = <String, Object?>{'pong': true, 'host': 'dart'};
+  var handlerThrows = false;
 
   setUpAll(() {
     coreLib = DynamicLibrary.open(_debugLib('xianhost_core.dll'));
@@ -115,10 +116,12 @@ void main() {
     hostCallCount = 0;
     hostDeniedCount = 0;
     handlerValue = {'pong': true, 'host': 'dart'};
+    handlerThrows = false;
     rt = HostRuntime.create(
       library: coreLib,
       onHostCall: (method, params) {
         seen.add((method, params));
+        if (handlerThrows) throw StateError('handler 自己炸了');
         return handlerValue;
       },
     );
@@ -164,8 +167,53 @@ void main() {
     // 插件把宿主的答复原样塞进了信封 —— host:'dart' 只可能来自这里，
     // Rust 核心不知道这个字符串。
     final host = (env['data'] as Map)['host'] as Map;
-    expect(host['pong'], true);
-    expect(host['host'], 'dart');
+    // 运行时把 handler 的平铺返回值包成信封（`_asEnvelope`），所以业务字段
+    // 在 `data` 下面 —— 与桌面宿主同一个形状。
+    final data = host['data'] as Map;
+    expect(data['pong'], true);
+    expect(data['host'], 'dart');
+  });
+
+  // ---------- 回复形状 ----------
+  //
+  // 同一个 `host_call`，两端给插件的形状必须一致：桌面宿主永远回
+  // `{ok,data}` / `{ok,error}`。Dart 侧原来把 handler 的返回值**原样**写回，
+  // handler 回平铺对象，插件在手机上就和桌面上看到两种形状。
+
+  test('handler 回平铺对象时，插件收到的是信封（不是平铺）', () {
+    expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
+    expect(rt.setManifest(_manifest('{"clipboard": ["own"]}')), 0);
+    handlerValue = {'pong': true, 'host': 'dart'}; // 故意不带 ok
+    final env = rt.invoke('relay:clipboard.copy', {'text': 'x'});
+    final host = (env['data'] as Map)['host'] as Map;
+    expect(host['ok'], true, reason: '平铺对象该被包成信封: $host');
+    expect((host['data'] as Map)['pong'], true);
+  });
+
+  test('handler 自己回信封时原样透传（不双重包装）', () {
+    expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
+    expect(rt.setManifest(_manifest('{"clipboard": ["own"]}')), 0);
+    handlerValue = {
+      'ok': false,
+      'error': {'code': 'SOMETHING', 'message': '宿主自己判的'},
+    };
+    final env = rt.invoke('relay:clipboard.copy', {'text': 'x'});
+    final host = (env['data'] as Map)['host'] as Map;
+    expect(host['ok'], false, reason: '被包了两层就会变成 ok=true: $host');
+    expect((host['error'] as Map)['code'], 'SOMETHING');
+  });
+
+  test('handler 抛异常时给插件 HOST_ERROR 信封，而不是把异常穿出去', () {
+    expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
+    expect(rt.setManifest(_manifest('{"clipboard": ["own"]}')), 0);
+    handlerThrows = true;
+    final env = rt.invoke('relay:clipboard.copy', {'text': 'x'});
+    // 插件这边不能崩：外层还是它自己的信封
+    expect(env['ok'], true, reason: '插件方法本身没失败: $env');
+    final host = (env['data'] as Map)['host'] as Map;
+    expect(host['ok'], false, reason: '$host');
+    expect((host['error'] as Map)['code'], 'HOST_ERROR');
+    expect('${(host['error'] as Map)['message']}', contains('handler 自己炸了'));
   });
 
   test('core.* 由核心回答，Dart 壳根本没被调到', () {
@@ -189,8 +237,9 @@ void main() {
     handlerValue = {'pong': false, 'host': 'dart', 'extra': 7};
     final env = rt.invoke('relay:clipboard.copy', {'text': 'x'});
     final host = (env['data'] as Map)['host'] as Map;
-    expect(host['pong'], false);
-    expect(host['extra'], 7);
+    final data = host['data'] as Map;
+    expect(data['pong'], false);
+    expect(data['extra'], 7);
   });
 
   // 上一条只覆盖了 ASCII：`{'pong':true}` 的 UTF-16 长度恰好等于 UTF-8 字节数，
@@ -203,7 +252,7 @@ void main() {
     final env = rt.invoke('relay:clipboard.copy', {'text': 'x'});
     expect(env['ok'], true, reason: '$env');
     final host = (env['data'] as Map)['host'] as Map;
-    expect(host['msg'], '宿主返回的中文');
+    expect((host['data'] as Map)['msg'], '宿主返回的中文');
   });
 
   test('超过初始缓冲会扩容并拿全', () {
@@ -296,7 +345,7 @@ void main() {
 
     final env = rt.invoke('relay:clipboard.copy', {'text': '你好'});
     final got = (env['data'] as Map)['host'] as Map;
-    expect(got['pong'], true, reason: '声明过就该放行: $got');
+    expect((got['data'] as Map)['pong'], true, reason: '声明过就该放行: $got');
 
     expect(seen.single.$1, 'clipboard.copy');
     expect((seen.single.$2 as Map)['text'], '你好');

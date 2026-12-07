@@ -48,10 +48,10 @@ echo "== 1/4 Rust 核心：编译 + 闭环测试（真 cdylib） =="
 echo "== 2/4 Dart 依赖 =="
 (cd "$REPO/host-mobile/runtime" && "$DART" pub get)
 
-echo "== 3/4 Dart 当宿主：38 条断言 =="
+echo "== 3/4 Dart 当宿主：41 条断言 =="
 # 权限闸门 / 安装 / 生命周期 / 用户授权 / 撤销即停实例 / 依赖保护 /
 # 重启重开 / 数据目录 / 卸载正在跑的那个 / 升级正在跑的那个 / fs 与 kv 落在核心里 /
-# core.* 由核心回答
+# core.* 由核心回答 / 回复形状归一（信封）
 # 同 check-desktop-host.sh：输出收进变量，不落临时文件（安全删除钩子会拒绝 rm）
 OUT="$(cd "$REPO/host-mobile/runtime" && "$DART" test 2>&1)"
 RC=$?
@@ -59,7 +59,7 @@ printf '%s\n' "$OUT"
 [ "$RC" -eq 0 ] || exit "$RC"
 # 断言数要与脚本里写的一致（理由同 check-desktop-host.sh：没人对数字，
 # 就没人发现那套断言压根没跑）。加/删断言时把 EXPECT_DART 一起改。
-EXPECT_DART=38
+EXPECT_DART=41
 GOT_DART="$(printf '%s' "$OUT" | grep -oE '\+[0-9]+: All tests passed' | grep -oE '[0-9]+' | tail -1)"
 if [ "$GOT_DART" != "$EXPECT_DART" ]; then
   echo "Dart 断言数与预期不一致：实际 $GOT_DART，脚本里写的是 $EXPECT_DART" >&2

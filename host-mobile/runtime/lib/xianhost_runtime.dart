@@ -86,14 +86,38 @@ int _dispatchHostCall(
     return _writeJson(out, outLen, denial);
   }
 
+  final h = _activeHandler;
+  if (h == null) {
+    return _writeJson(out, outLen, <String, Object?>{
+      'ok': false,
+      'error': <String, Object?>{'code': 'NO_HANDLER', 'message': '宿主没有设置 handler'},
+    });
+  }
   Object? result;
   try {
-    final h = _activeHandler;
-    result = h == null ? <String, Object?>{'error': 'no host handler'} : h(m, decoded);
+    result = h(m, decoded);
   } catch (e) {
-    result = <String, Object?>{'error': e.toString()};
+    // handler 抛异常也必须给插件一个**信封**（而不是穿出去或回平铺的 error）：
+    // 插件只写一套解析，形状不一致就得写两套。
+    return _writeJson(out, outLen, <String, Object?>{
+      'ok': false,
+      'error': <String, Object?>{'code': 'HOST_ERROR', 'message': e.toString()},
+    });
   }
-  return _writeJson(out, outLen, result ?? const <String, Object?>{});
+  return _writeJson(out, outLen, _asEnvelope(result));
+}
+
+/// 把 handler 的返回值归一成信封 `{ok, data}` / `{ok, error}`。
+///
+/// 为什么在运行时里做、而不是要求每个 handler 自觉：桌面宿主的回复永远带
+/// 信封（`write_envelope`），而 Dart 侧原来把 handler 的返回值**原样**写回
+/// 插件 —— handler 回一个平铺对象，同一个插件在手机上就和在桌面上看到两种
+/// 形状。归一化放在唯一出口，才不会随某个 handler 的写法漂移（D086 的意图）。
+Map<String, Object?> _asEnvelope(Object? result) {
+  if (result is Map && result['ok'] is bool) {
+    return result.map((k, v) => MapEntry('$k', v));
+  }
+  return <String, Object?>{'ok': true, 'data': result};
 }
 
 /// 调 Rust 的闸门。放行返回 null；拒绝返回给插件看的信封。
