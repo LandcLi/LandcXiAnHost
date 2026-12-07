@@ -10,6 +10,7 @@
 // minimal_plugin.dll）。这一步不跑 Gradle、不连设备 —— 验的是 Dart 宿主
 // 闭环，Android 上的 dlopen 仍是未验项（D070 推翻条件 1）。
 
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -47,26 +48,33 @@ String _manifest(String permissionsJson) => '''
 /// 代价是这套测试要求机器上有 python —— 本仓库的 tooling 本来就依赖它。
 String _zipPlugin(Directory dir,
     {bool withBinary = true,
-    String permsJson = '{"fs": ["own"], "ui": ["statusBar"]}'}) {
+    String id = 'landc.demo-echo',
+    String version = '0.1.2',
+    String permsJson = '{"fs": ["own"], "ui": ["statusBar"]}',
+    Map<String, String>? deps}) {
   final ver = Process.runSync('python', ['--version']);
   if (ver.exitCode != 0) {
     fail('这条测试需要 python 来打包：${ver.stderr}');
   }
-  final zip = '${dir.path}${Platform.pathSeparator}plugin.zip';
+  // 文件名带 id：一个用例里要装两个插件时，共用 plugin.zip 会互相覆盖，
+  // 而第二个「装到的」其实是第一个包 —— 看起来完全正常。
+  final zip = '${dir.path}${Platform.pathSeparator}$id.zip';
   final bin = _debugLib('minimal_plugin.dll');
   final binName = Platform.isWindows ? 'minimal_plugin.dll' : 'libminimal_plugin.so';
   final script = r'''
 import zipfile, json, sys
-zp, binpath, binname, platform, with_bin, perms_json = sys.argv[1:7]
+zp, binpath, binname, platform, with_bin, perms_json, pid, pver, deps_json = sys.argv[1:10]
 m = {
-  "id": "landc.demo-echo",
-  "name": "Demo Echo",
-  "version": "0.1.2",
+  "id": pid,
+  "name": pid,
+  "version": pver,
   "platforms": [platform],
   "entry": binname,
   "binary": {platform: binname},
   "permissions": json.loads(perms_json),
 }
+if deps_json:
+    m["dependencies"] = json.loads(deps_json)
 with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("manifest.json", json.dumps(m, ensure_ascii=False))
     if with_bin == "1":
@@ -82,6 +90,9 @@ print(zp)
     _platform(),
     withBinary ? '1' : '0',
     permsJson,
+    id,
+    version,
+    deps == null ? '' : jsonEncode(deps),
   ]);
   if (r.exitCode != 0) {
     fail('打包失败: ${r.stdout}\n${r.stderr}');
@@ -744,6 +755,84 @@ void main() {
     expect(f['ok'], true, reason: '$f');
     expect(Directory('$plugins${Platform.pathSeparator}$id').existsSync(), false);
     expect(Directory(consumer.path).existsSync(), true, reason: '不该顺手删依赖者');
+  });
+
+  // ---------- 卸载正在跑的那个 ----------
+  //
+  // 两件事必须同时成立：①删得掉（Windows 上 DLL 被映射时删不掉，得先停实例）；
+  // ②被拒的卸载不能有副作用（314 是「不许删」，不是「删不动」，插件还得在跑）。
+  // 这两条方向相反，所以分成两个用例 —— 一个用例里验两件事，红的时候说不清是哪件。
+
+  test('卸载正在跑的那个：实例先停，目录才删得掉', () {
+    final root = Directory.systemTemp.createTempSync('xh-unload-del');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final zip = _zipPlugin(root);
+    final ins = rt.install(zip, plugins);
+    expect(ins['ok'], true, reason: '$ins');
+    final id = ins['id'] as String;
+    expect(rt.grant(plugins, id, allow: true)['ok'], true);
+    expect(rt.installAndLoad(zip, plugins), 0, reason: '${rt.lastError()}');
+
+    // 前提：它真的在跑。没有这一条，「卸载成功」也可能只是卸了个没起来的。
+    expect(rt.abi, 3);
+    expect(rt.invoke('echo', {'s': 'before'})['ok'], true);
+
+    final r = rt.uninstall(plugins, id);
+    expect(r['ok'], true,
+        reason: '已加载的插件也要卸得掉（DLL 还映射着时删不动，必须先停）: $r');
+    expect(rt.abi, 0, reason: '卸完不该还留一个实例在响应 invoke');
+    expect(
+      Directory('$plugins${Platform.pathSeparator}$id').existsSync(),
+      false,
+      reason: '报告成功但目录还在',
+    );
+    final listed = rt.listInstalled(plugins);
+    final ids = ((listed['plugins'] as List?) ?? [])
+        .map((p) => (p as Map)['id'])
+        .toList();
+    expect(ids, isNot(contains(id)), reason: '卸载后还在列表里: $ids');
+  });
+
+  test('被依赖的插件正在跑：卸载被拒，但插件不能被顺手停掉', () {
+    final root = Directory.systemTemp.createTempSync('xh-reject-keep');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final zip = _zipPlugin(root);
+    final ins = rt.install(zip, plugins);
+    final id = ins['id'] as String;
+    expect(rt.grant(plugins, id, allow: true)['ok'], true);
+    expect(rt.installAndLoad(zip, plugins), 0, reason: '${rt.lastError()}');
+    expect(rt.abi, 3);
+
+    // 依赖者只需一个目录 + manifest：判据只看 dependencies
+    final consumer = Directory('$plugins${Platform.pathSeparator}landc.consumer')
+      ..createSync(recursive: true);
+    File('${consumer.path}${Platform.pathSeparator}manifest.json').writeAsStringSync(
+        '{"id":"landc.consumer","name":"Consumer","version":"1.0.0",'
+        '"dependencies":{"$id":">=0.1.2"}}');
+
+    final r = rt.uninstall(plugins, id);
+    expect(r['ok'], false, reason: '$r');
+    expect(r['code'], 314);
+    expect(rt.abi, 3,
+        reason: '被拒的卸载把正在跑的插件停了 —— 用户只是点了个不能点的按钮');
+    expect(rt.invoke('echo', {'s': 'still'})['ok'], true,
+        reason: '实例还得真能响应，不只是 abi 字段没清');
   });
 
   // ---------- 重启后重新打开 ----------

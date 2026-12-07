@@ -293,6 +293,58 @@ class _HostPageState extends State<HostPage> {
     });
   }
 
+  /// 卸载一个已装插件。
+  ///
+  /// 两步走是**故意的**：先走安全那条（有依赖者会 314 被拒），被拒之后才问
+  /// 「要不要强制」。反过来（一上来就问「强制吗」）会让每个卸载都像危险操作。
+  /// 「正在跑的那个」由 `rt.uninstall` 自己停 —— 界面不手动 `unload()`，
+  /// 与撤销授权同一条规矩：顺序写在界面里，第二个调用方就会漏。
+  Future<void> _uninstall(String id) async {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final root = _rootCtrl.text.trim();
+    var r = rt.uninstall(root, id);
+    if (r['ok'] != true && r['code'] == 314) {
+      final forced = await _confirm(
+        '「$id」被其他插件依赖',
+        '${r['message']}\n\n卸载后依赖它的插件会打不开。仍要强制卸载吗？',
+        okText: '强制卸载',
+      );
+      if (forced != true) {
+        setState(() => _error = null);
+        return;
+      }
+      r = rt.uninstallForce(root, id);
+    }
+    if (r['ok'] != true) {
+      setState(() => _error = '卸载失败 code=${r['code']}  ${r['message']}');
+      return;
+    }
+    setState(() {
+      _abi = rt.abi;
+      _installedIds = [for (final x in _installedIds) if (x != id) x];
+      _error = null;
+      _result = '已卸载：$id；数据目录保留（重装后配置还在）。';
+    });
+  }
+
+  Future<bool?> _confirm(String title, String body, {String okText = '确定'}) {
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text(okText)),
+        ],
+      ),
+    );
+  }
+
   void _listInstalled() {
     final rt = _rt;
     if (rt == null) {
@@ -549,6 +601,10 @@ class _HostPageState extends State<HostPage> {
                   TextButton(
                     onPressed: ready ? () => _revokeConsent(id) : null,
                     child: const Text('撤销授权'),
+                  ),
+                  TextButton(
+                    onPressed: ready ? () => _uninstall(id) : null,
+                    child: const Text('卸载'),
                   ),
                 ],
               ),

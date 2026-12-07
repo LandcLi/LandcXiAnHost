@@ -256,9 +256,38 @@ class HostRuntime {
   Map<String, Object?> uninstallForce(String pluginsRoot, String id) =>
       _uninstall(pluginsRoot, id, force: true);
 
+  /// 卸载的两次尝试，顺序是有讲究的。
+  ///
+  /// 第一次**不动实例**：314（还有插件依赖它）是纯策略判断，删除根本没发生 ——
+  /// 如果一上来就 unload，用户点一下「卸载」被拒，插件却已经被停了，
+  /// 而拒的理由是「你不能卸」。被拒的操作不该有副作用。
+  ///
+  /// 删成了之后如果实例还在（Android 上 `unlink` 一个已被映射的 `.so` 是允许的，
+  /// Windows 上则直接 `拒绝访问`），必须放掉实例：留着的话「已卸载」的插件还在
+  /// 继续响应 invoke，而宿主这边认为它已经不在了。
+  ///
+  /// 所以：成功 → 停实例；314 → 原样返回；其它失败且这实例正开着 → 停掉重试
+  /// （Windows 的 DLL 被映射属于这一类）。返回值以最后一次为准，失败原因不被吞。
   Map<String, Object?> _uninstall(String pluginsRoot, String id,
       {required bool force}) {
     _ensureAlive();
+    final first = _uninstallOnce(pluginsRoot, id, force: force);
+    if (first['ok'] == true) {
+      if (_isThisOneLoaded(id)) {
+        unload();
+      }
+      return first;
+    }
+    // 314 = 还有依赖者。这是「不许删」，不是「删不动」。
+    if (first['code'] == 314 || !_isThisOneLoaded(id)) {
+      return first;
+    }
+    unload();
+    return _uninstallOnce(pluginsRoot, id, force: force);
+  }
+
+  Map<String, Object?> _uninstallOnce(String pluginsRoot, String id,
+      {required bool force}) {
     final r = pluginsRoot.toNativeUtf8();
     final i = id.toNativeUtf8();
     try {

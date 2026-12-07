@@ -31,13 +31,35 @@ if [ -z "$DART" ]; then
   fi
 fi
 
-echo "== 1/3 Rust 核心：编译 + 闭环测试（真 cdylib） =="
+# Flutter 只在「跑壳的 widget 测试」那一步需要 —— 显式找，找不到就明确报错，
+# 而不是静默跳过（跳过等于「那几条测试从没跑过」，正是这一步想杜绝的事）。
+FLUTTER="${FLUTTER:-}"
+if [ -z "$FLUTTER" ] && [ -n "${FLUTTER_ROOT:-}" ]; then
+  if [ -x "$FLUTTER_ROOT/bin/flutter.bat" ]; then
+    FLUTTER="$FLUTTER_ROOT/bin/flutter.bat"
+  elif [ -x "$FLUTTER_ROOT/bin/flutter" ]; then
+    FLUTTER="$FLUTTER_ROOT/bin/flutter"
+  fi
+fi
+
+echo "== 1/4 Rust 核心：编译 + 闭环测试（真 cdylib） =="
 (cd "$REPO/rust" && cargo build && cargo test)
 
-echo "== 2/3 Dart 依赖 =="
+echo "== 2/4 Dart 依赖 =="
 (cd "$REPO/host-mobile/runtime" && "$DART" pub get)
 
-echo "== 3/3 Dart 当宿主：32 条断言（权限闸门 + 安装 + 生命周期 + 用户授权 + 撤销即停实例 + 依赖保护 + 重启重开 + 数据目录） =="
+echo "== 3/4 Dart 当宿主：34 条断言 =="
+# 权限闸门 / 安装 / 生命周期 / 用户授权 / 撤销即停实例 / 依赖保护 /
+# 重启重开 / 数据目录 / 卸载正在跑的那个
 (cd "$REPO/host-mobile/runtime" && "$DART" test)
 
-echo "全部通过。注意口径：这是 Windows 上的 Dart VM，不是 Android 设备。"
+echo "== 4/4 Flutter 壳：demoHostCall 的 5 条 =="
+# 这一步原来不存在：壳里的纯函数测试（host_call 不许对没实现的方法回成功）
+# 只有人手跑 `flutter test` 才会跑到。写了不跑等于没写。
+if [ -z "$FLUTTER" ]; then
+  echo "找不到 flutter（设 FLUTTER 或 FLUTTER_ROOT）：壳测试无法运行" >&2
+  exit 1
+fi
+(cd "$REPO/host-mobile/app" && "$FLUTTER" test)
+
+echo "全部通过。注意口径：这是 Windows 上的 Dart VM / Flutter 测试，不是 Android 设备。"
