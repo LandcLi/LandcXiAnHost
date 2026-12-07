@@ -1,0 +1,117 @@
+name: CI
+
+# 为什么这个仓库需要 CI，而不是继续只在本机跑 tooling/ 里的两个脚本：
+#
+# 2026-12-08 之前，这 216 条断言（116 host-core / 4 壳单测 / 50 无头 e2e /
+# 41 Dart / 5 Flutter）只在维护者那一台 Windows 上跑过。LandcNote 已经用两次
+# 连红证明过这意味着什么 —— 本机的绿里含「这台机器的时钟粒度」「这台机器上
+# 恰好留下的旧二进制」这类假成分，而 runner 是干净的：它绿了才叫代码绿了。
+#
+# 设计上刻意**复用 tooling/ 下的两个脚本**，不在这里重写一份断言：
+# 同一件事只许一份实现，否则「脚本里 50 条」与「CI 里 47 条」会各自漂移，
+# 而断言数自检（EXPECT="50/50" / EXPECT_DART=41 / EXPECT_FLUTTER=5）也只
+# 在脚本里才生效。workflow 只负责「把环境摆好、把脚本叫起来」。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # rust/ 是独立的 workspace（host-core / host-mobile-core / minimal-plugin）。
+  # 放 ubuntu 不是图快，是刻意断言一件被反复声称的事：
+  # **core 不依赖 Windows**（桌面与移动共用一份 core 的前提）。
+  # 这条只有在非 Windows 上编译并跑过测试才算成立，本机永远证不了。
+  core:
+    name: Rust 核心（ubuntu，同时验「不依赖 Windows」）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      # --locked：依赖版本必须与入库的 Cargo.lock 完全一致。
+      # 不加它，runner 上偶尔会解析到更新的次版本，症状是「同一份代码昨天绿今天红」。
+      - name: cargo test --workspace
+        run: cargo test --workspace --locked
+
+  # 桌面那一层：Rust 全量 + 壳单测 + 构建 + 50 条无头 e2e。
+  # 用 Git Bash（shell: bash）而不是 PowerShell —— 因为脚本本身就是 bash，
+  # 这样 CI 与本机跑的是同一条命令、同一个退出码语义，而不是「另一套实现」。
+  desktop:
+    name: 桌面宿主（Windows，116+4+50 条）
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # 两个独立 workspace：rust/ 与 host-tauri/src-tauri（后者不在前者里，
+      # 因为它要单独编一份 host-core）。分开缓存，别互相拖慢。
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            rust -> target
+            host-tauri/src-tauri -> target
+
+      # 把「环境缺件」与「代码有 bug」分开。--e2e 是无头的（不建窗口），
+      # 理论上不需要 WebView2 运行时；但镜像会变，且缺件时的症状是进程秒退、
+      # 日志为空，从输出里根本看不出是环境问题。
+      # 这一步**纯诊断、不决定成败**：continue-on-error + 末尾 exit 0。
+      # 教训来自 LandcNote：一个用来解释失败的诊断步骤自己 exit 1，把失败挡住了。
+      - name: 环境指纹（纯诊断，不影响结论）
+        continue-on-error: true
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          "runner:      $env:RUNNER_OS / $env:IMAGE_OS"
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $pv = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+          if ($pv) { "WebView2:    $pv" } else { "WebView2:    (not found - only matters if a window is created)" }
+          "bash:        $((Get-Command bash -ErrorAction SilentlyContinue).Source)"
+          exit 0
+
+      # 脚本自己会先构建再跑二进制（D058 的教训：不许拿上一次留下的 exe 替新源码作证），
+      # 并在结束时核对 50/50 这个数字（D-断言数自检：数字没人对，就没人发现断言没跑）。
+      - name: check-desktop-host.sh（Rust 全量 + 壳单测 + 构建 + 50 条 e2e）
+        shell: bash
+        run: bash tooling/check-desktop-host.sh
+
+  # 移动那一层：Rust 编译 + Dart 41 条（Dart 当 ABI v3 宿主）+ Flutter 壳 5 条。
+  # 必须在 Windows 上跑：Dart 侧通过 DynamicLibrary.open 直接装 xianhost_core.dll，
+  # 测试夹具的 manifest 里 entry 也写死 .dll。这不是懒得做跨平台，是当前形态本身
+  # 绑在宿主平台上 —— Android 上的 dlopen 仍是未验项（见 README 口径表）。
+  mobile:
+    name: 移动宿主（Windows，41+5 条）
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      # 版本跟本机一致（本机 3.50.1 上跑绿过）。不用 `channel: stable` 浮动：
+      # 那会让「今天绿」与「昨天绿」不是同一件事，而这条 job 的价值就是可复现。
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.50.1
+          channel: stable
+          cache: true
+
+      # FLUTTER 显式传进去：脚本找不到 flutter 时会**报错退出**而不是跳过
+      # （跳过等于「那 5 条测试从没跑过」，正是这一步想杜绝的事）。
+      - name: check-mobile-host.sh（Rust + Dart 41 + Flutter 5）
+        shell: bash
+        env:
+          FLUTTER: flutter
+        run: bash tooling/check-mobile-host.sh
