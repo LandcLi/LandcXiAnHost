@@ -143,6 +143,7 @@ manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一�
 | 壳的 `host_call` 只回**明确实现**的三个只读方法，其余 `ok:false`（含 `plugin.call`） | 跨插件调用在移动端**不可用**（runtime 单实例），不是「没接好」 |
 | 依赖保护：有插件依赖时拒绝卸载（314 且带依赖者 id），`_force` 才删 | |
 | 卸载正在跑的那个：先停实例再删（Windows 上 DLL 映射着时删不掉）；被 314 拒绝时**不**停实例 | Android 上「`unlink` 成功但实例还活着」那条分支（Windows 上第一次尝试必失败，走不到） |
+| 升级正在跑的那个：装得进去、装完还能调（覆盖安装靠 `rename` 挪开旧目录，不是先删） | 跑的是**新二进制**这一点（夹具只有一份二进制，`pluginId` 读 manifest，证不了 dlopen 的是新文件） |
 | 重启后重新打开：`loadInstalled` 读回 manifest+binary，未授权仍 313 | |
 | 交叉编译 arm64-v8a / x86_64，19+3 个导出符号齐 | |
 | APK 里两个 ABI 都有 `.so`，`kernel_blob` 含 `relay:fs.read` 与 `xianhost_gate` | |
@@ -202,6 +203,13 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
 13. **不带 `PUB_HOSTED_URL` 跑 `dart test` 会卡在 pub 上。** 仓库的 `pubspec.lock`
    写的是 `pub.flutter-io.cn` 镜像，直连 `pub.dev` 会挂到被 shell 杀掉（症状是
    空输出 + SIGTERM，看着像测试崩了）。跑之前 `export PUB_HOSTED_URL=https://pub.flutter-io.cn`。
+15. **`pluginId` 第三次骗人：它读 `rt.manifest`，不是「实例在跑什么」。** 想验
+    「升级之后跑的是新版本」，用 `expect(pluginId['version'], '0.1.3')` 是自欺 ——
+    `installAndLoad` 在 `load` 之前先 `setManifest`，manifest 早就换成新的了。
+    把 `load` 改成「已加载就直接 return 0」（旧实例继续跑）这条断言照样绿。
+    所以那条用例改名叫「升级正在跑的那个：装得进去，装完还能调」，只钉它会失败/
+    会坏的那一半，并在注释里写明不验什么。**真正能拦住的是把「挪开旧目录」改成
+    「先删旧目录」**（Windows 上删不掉映射中的 DLL，升级直接 312）。
 14. **卸载一个正在跑的插件：删不动，而且「先删后停」在 Android 上是错的。**
     Windows 上 `LoadLibrary` 映射着 DLL，删目录直接 `拒绝访问 (os error 5)` ——
     所以必须先 `unload()`。但**不能无脑先停**：314（有依赖者）是纯策略判断，

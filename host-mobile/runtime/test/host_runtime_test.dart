@@ -835,6 +835,43 @@ void main() {
         reason: '实例还得真能响应，不只是 abi 字段没清');
   });
 
+  // 这条钉的是「**升级一个正在跑的插件不会失败**」，不是「跑的是新二进制」。
+  // 两者的区别很重要：夹具只有一份二进制，版本差异只写在 manifest 里，而
+  // `pluginId` 读的就是 rt.manifest（`setManifest` 写的），所以
+  // `expect(pluginId['version'], '0.1.3')` 只能证明 manifest 换了，
+  // 证明不了 dlopen 的是新文件 —— 这一点先在别的用例上栽过一次（见 D084）。
+  // 真正会被这条拦下的是：把「挪开旧目录」改成「先删旧目录」——
+  // Windows 上删不掉映射中的 DLL，升级就会直接失败。
+  test('升级正在跑的那个：装得进去，装完还能调', () {
+    final root = Directory.systemTemp.createTempSync('xh-upgrade-live');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final v1 = _zipPlugin(root, version: '0.1.2');
+    final ins = rt.install(v1, plugins);
+    final id = ins['id'] as String;
+    expect(rt.grant(plugins, id, allow: true)['ok'], true);
+    expect(rt.installAndLoad(v1, plugins), 0, reason: '${rt.lastError()}');
+    expect(rt.pluginId['version'], '0.1.2');
+
+    // 同 id、新版本：覆盖安装发生在**它正跑着**的时候
+    final v2 = _zipPlugin(root, version: '0.1.3');
+    final rc = rt.installAndLoad(v2, plugins);
+    expect(rc, 0, reason: '升级正在跑的插件失败: ${rt.lastError()}');
+    // manifest 层面的版本确实换了（详情页显示的就是它）——但它**不**能证明
+    // 跑的是新文件，理由见上面那段注释。
+    expect(rt.pluginId['version'], '0.1.3');
+    expect(rt.abi, 3, reason: '升级完实例没了？');
+    expect(rt.invoke('echo', {'s': 'v2'})['ok'], true,
+        reason: '升级完调不动了 —— 那用户看到的就是「升完就坏」');
+  });
+
   // ---------- 重启后重新打开 ----------
   //
   // 移动端原来只有「装 + 立刻加载」：应用一重启，插件还在磁盘上，却没有任何
