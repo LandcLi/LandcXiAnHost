@@ -5,8 +5,8 @@
 #
 # 它不建窗口、不弹框、不连网。验的是「桌面那一层真的能装上、授权、跑起来」：
 # 安装（zip → 目录）→ 授权闸门拦住未加载 → 同意后加载 → echo/ping →
-# host_call 反向链路 + 闸门正反两向 → 升级变宽权限后旧授权不顶用 → 依赖保护拒绝卸载
-# → 强制卸载 → 记录清掉。
+# host_call 反向链路 + 闸门正反两向 → kv 落盘与读回 → 升级变宽权限后旧授权不顶用
+# → 依赖保护拒绝卸载 → 强制卸载 → 记录清掉。
 #
 # 为什么写成无头：`--e2e` 原来挂在 Tauri 的 setup 里，而窗口由 Builder 先建 ——
 # 非交互会话里 WebView2 建不出来，进程卡在建窗口那一步，自测一条都走不到
@@ -42,7 +42,7 @@ echo "== 2/4 桌面壳单测（弹框文案这类纯函数） =="
 echo "== 3/4 构建桌面二进制 =="
 (cd "$REPO/host-tauri/src-tauri" && cargo build)
 
-echo "== 4/4 桌面无头自测：41 条断言 =="
+echo "== 4/4 桌面无头自测：46 条断言 =="
 # 夹具二进制由 e2e 自己从 rust/target/debug 取（XIANHOST_FIXTURE_DLL 可覆盖），
 # 不依赖仓库里的 plugins/ —— 那个目录在 24e4928 里被删掉了（宿主仓库不承载插件源码）。
 BIN="$REPO/host-tauri/src-tauri/target/debug/landc-xian-host.exe"

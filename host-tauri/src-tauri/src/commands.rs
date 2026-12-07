@@ -514,7 +514,7 @@ fn show_error(app: &AppHandle, title: &str, body: &str) {
 /// zip 是手写的（stored，不压缩）：为「造两个条目的夹具」引入 flate2
 /// 不值得 —— 安装器读 stored 与 deflate 是同一套代码。
 fn e2e_fixture_zip() -> Result<(std::path::PathBuf, String), String> {
-    e2e_fixture_zip_with("0.0.1", r#"{"fs":["write"]}"#)
+    e2e_fixture_zip_with("0.0.1", r#"{"fs":["write"],"kv":["own"]}"#)
 }
 
 /// 同 [`e2e_fixture_zip`]，但版本与权限可指定 —— 用来造「升级后权限变宽」的包。
@@ -833,6 +833,51 @@ pub fn run_e2e(mgr: &PluginManager) -> bool {
         denied_code == Some("PERMISSION_DENIED")
     );
 
+    // ---- 5b. kv 也在核心里（D090）----
+    // 这一段之前**没有任何**断言：kv 的实现搬进 core 时，桌面这条路是靠
+    // 「编译过了 + 别的测试没红」撑着的。两个宿主共用一份实现，就该两边都有断言。
+    let r = mgr.invoke(
+        &plugin_id,
+        "relay:kv.set",
+        serde_json::json!({ "key": "theme", "value": "dark" }),
+    );
+    check!("relay:kv.set 内层 host.ok=true", host_ok(&r) == Some(true));
+
+    let r = mgr.invoke(&plugin_id, "relay:kv.get", serde_json::json!({ "key": "theme" }));
+    let kv_value = r
+        .data
+        .as_ref()
+        .and_then(|d| d.get("host"))
+        .and_then(|h| h.get("data"))
+        .and_then(|d| d.get("value"));
+    check!(
+        "relay:kv.get 读回 dark（不是 null）",
+        kv_value == Some(&serde_json::json!("dark"))
+    );
+
+    // 落盘：桌面原来带进程内缓存，缓存能掩盖「写盘失败」。现在没有缓存了，
+    // 所以直接看文件 —— 文件在，才是真的存住了。
+    let kv_file = mgr.data_dir_of(&plugin_id).join("kv.json");
+    check!("kv 落盘到插件数据目录", kv_file.is_file());
+    check!(
+        "kv.json 里有那个值",
+        std::fs::read_to_string(&kv_file)
+            .map(|t| t.contains("dark"))
+            .unwrap_or(false)
+    );
+
+    let r = mgr.invoke(&plugin_id, "relay:kv.get", serde_json::json!({ "key": "nope" }));
+    let missing = r
+        .data
+        .as_ref()
+        .and_then(|d| d.get("host"))
+        .and_then(|h| h.get("data"))
+        .and_then(|d| d.get("value"));
+    check!(
+        "没存过的键给 null（不是报错）",
+        missing == Some(&serde_json::Value::Null)
+    );
+
     // ---- 6. 错误信封 ----
     let r = mgr.invoke(&plugin_id, "nonexistent_method", serde_json::json!({}));
     check!("未知方法 ok=false", !r.ok);
@@ -846,7 +891,7 @@ pub fn run_e2e(mgr: &PluginManager) -> bool {
     // ---- 6b. 升级把权限变宽：旧授权不顶用 ----
     // 这是「绑指纹而不是绑版本」这条设计的兑现处（D079）。按版本记的话，
     // 0.0.1 → 0.0.2 是一次「正常升级」，用户不会被告知多了 fs:read。
-    let widened = match e2e_fixture_zip_with("0.0.2", r#"{"fs":["write","read"]}"#) {
+    let widened = match e2e_fixture_zip_with("0.0.2", r#"{"fs":["write","read"],"kv":["own"]}"#) {
         Ok((z, _)) => Some(z.to_string_lossy().into_owned()),
         Err(e) => {
             check!(format!("造不出「权限变宽」的包: {e}"), false);
