@@ -37,7 +37,7 @@ echo "== 1/3 Rust 核心：编译 + 闭环测试（真 cdylib） =="
 echo "== 2/3 Dart 依赖 =="
 (cd "$REPO/host-mobile/runtime" && "$DART" pub get)
 
-echo "== 3/3 Dart 当宿主：18 条断言（含权限闸门） =="
+echo "== 3/3 Dart 当宿主：20 条断言（含权限闸门与安装） =="
 (cd "$REPO/host-mobile/runtime" && "$DART" test)
 
 echo "全部通过。注意口径：这是 Windows 上的 Dart VM，不是 Android 设备。"

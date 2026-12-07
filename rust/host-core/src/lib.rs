@@ -4,6 +4,7 @@
 //!
 //! - `manifest`：manifest 的形状、校验、权限解析（纯数据，无平台依赖）
 //! - `deps`：依赖图与拓扑排序（纯逻辑）
+//! - `install`：插件安装（.zip → 目录 + 通过校验的 manifest，含 zip-slip 防护）
 //! - `perm`：`host_call` 的权限闸门（方法级 + 参数级，两端唯一的判据）
 //! - `plugin`：dlopen + ABI v2/v3 调用 + 缓冲区协议
 //!
@@ -16,6 +17,7 @@
 //! 两端不会各自漂移成「桌面能调、移动调不到」的两套契约。
 
 pub mod deps;
+pub mod install;
 pub mod manifest;
 pub mod perm;
 pub mod plugin;

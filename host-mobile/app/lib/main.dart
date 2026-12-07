@@ -45,6 +45,8 @@ class _HostPageState extends State<HostPage> {
   late final TextEditingController _coreCtrl;
   late final TextEditingController _pluginCtrl;
   late final TextEditingController _manifestCtrl;
+  late final TextEditingController _zipCtrl;
+  late final TextEditingController _rootCtrl;
   final List<String> _hostCalls = [];
   String _result = '';
   String? _error;
@@ -56,6 +58,10 @@ class _HostPageState extends State<HostPage> {
     _coreCtrl = TextEditingController(text: _defaultCorePath());
     _pluginCtrl = TextEditingController(text: _defaultPluginPath());
     _manifestCtrl = TextEditingController(text: _defaultManifest());
+    _zipCtrl = TextEditingController(text: Platform.environment['XIANHOST_ZIP'] ?? '');
+    _rootCtrl = TextEditingController(
+      text: '${Directory.systemTemp.path}${Platform.pathSeparator}xianhost-plugins',
+    );
   }
 
   /// 开发期默认值：优先读环境变量（`flutter run -d windows` 时从 shell 拿），
@@ -98,6 +104,42 @@ class _HostPageState extends State<HostPage> {
         'fs': ['own'],
         'ui': ['statusBar'],
       },
+    });
+  }
+
+  /// 从 zip 安装：id / 版本 / 权限全部来自包里的 manifest，不手填。
+  /// root 目前是手填的 —— 没有 path_provider 就拿不到 Android 的应用数据目录，
+  /// 而在桌面壳里手填一个临时目录足够把这条链路走通。
+  void _installZip() {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final zip = _zipCtrl.text.trim();
+    if (zip.isEmpty) {
+      setState(() => _error = '填一个 .zip 路径');
+      return;
+    }
+    final r = rt.install(zip, _rootCtrl.text.trim());
+    if (r['ok'] != true) {
+      setState(() => _error = '安装失败 code=${r['code']}  ${r['message']}');
+      return;
+    }
+    _manifestCtrl.text = const JsonEncoder.withIndent('  ').convert(r['manifest']);
+    final rc = rt.setManifest(jsonEncode(r['manifest']));
+    final lrc = rc == 0 ? rt.load(r['binary'] as String, dataDir: r['dir'] as String) : rc;
+    setState(() {
+      _abi = lrc == 0 ? rt.abi : 0;
+      _pluginCtrl.text = r['binary'] as String;
+      if (lrc == 0) {
+        _error = null;
+        _result = '已安装并加载：${jsonEncode(rt.pluginId)}\n'
+            '目录 ${r['dir']}\n'
+            'fs.read → ${rt.allows('fs.read') ? '放行' : '拒绝'}';
+      } else {
+        _error = '安装成功但加载失败 rc=$lrc  ${jsonEncode(rt.lastError())}';
+      }
     });
   }
 
@@ -193,6 +235,8 @@ class _HostPageState extends State<HostPage> {
     _coreCtrl.dispose();
     _pluginCtrl.dispose();
     _manifestCtrl.dispose();
+    _zipCtrl.dispose();
+    _rootCtrl.dispose();
     super.dispose();
   }
 
@@ -222,7 +266,9 @@ class _HostPageState extends State<HostPage> {
           _pathField(_coreCtrl, 'xianhost_core 路径', _openCore, '打开核心'),
           const SizedBox(height: 12),
           _section('插件'),
-          _pathField(_pluginCtrl, '插件二进制路径', _loadPlugin, '加载'),
+          _pathField(_zipCtrl, '插件包 .zip', _installZip, '安装并加载'),
+          _pathField(_rootCtrl, '安装目录', _installZip, '装到这里'),
+          _pathField(_pluginCtrl, '插件二进制路径（手填）', _loadPlugin, '加载'),
           const SizedBox(height: 12),
           _section('权限（manifest）'),
           TextField(

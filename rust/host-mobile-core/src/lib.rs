@@ -20,6 +20,7 @@
 //!   uint32_t xianhost_set_manifest(Runtime*, const char* manifest_json, const char* host_version)
 //!   size_t   xianhost_gate(Runtime*, const char* method, const char* params, char* out, size_t out_len)
 //!   size_t   xianhost_plugin_id(Runtime*, char* out, size_t out_len)
+//!   size_t   xianhost_install(const char* zip, const char* plugins_root, char* out, size_t out_len)
 //! ```
 //!
 //! `xianhost_invoke` 用与插件完全相同的缓冲区协议（够则写并返回含 NUL 字节数，
@@ -366,6 +367,75 @@ pub unsafe extern "C" fn xianhost_plugin_id(rt: *mut Runtime, out: *mut c_char, 
             serde_json::to_string(&m.version).unwrap_or_else(|_| "\"\"".into())
         ),
         None => "{}".to_string(),
+    };
+    write_out(out, out_len, &s)
+}
+
+/// 从 zip 安装插件（不需要 Runtime：安装发生在加载之前）。
+///
+/// 应答 JSON：
+///   成功 `{"ok":true,"id":..,"version":..,"dir":..,"binary":..,"manifest":{...}}`
+///   失败 `{"ok":false,"code":311|312,"message":..}`
+///
+/// 把 `manifest` 一并返回，是因为调用方紧接着要 `xianhost_set_manifest` ——
+/// 让 Dart 侧再读一次文件，中间就多了一个「文件被换掉」的窗口。
+///
+/// # Safety
+/// 两个字符串指针须为有效的 NUL 结尾 UTF-8；`out` 可写 `out_len` 字节。
+#[no_mangle]
+pub unsafe extern "C" fn xianhost_install(
+    zip_path: *const c_char,
+    plugins_root: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let zip = match read_str(zip_path) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            return write_out(
+                out,
+                out_len,
+                r#"{"ok":false,"code":312,"message":"zip 路径为空"}"#,
+            )
+        }
+    };
+    let root = match read_str(plugins_root) {
+        Some(s) if !s.is_empty() => s,
+        _ => {
+            return write_out(
+                out,
+                out_len,
+                r#"{"ok":false,"code":312,"message":"安装目录为空"}"#,
+            )
+        }
+    };
+
+    let reply = catch_unwind(AssertUnwindSafe(|| {
+        host_core::install::install_zip(std::path::Path::new(&zip), std::path::Path::new(&root))
+    }))
+    .unwrap_or_else(|_| {
+        Err(host_core::install::InstallError::Io(
+            "安装时宿主侧 panic".into(),
+        ))
+    });
+
+    let s = match reply {
+        Ok(p) => {
+            // manifest_json 已经是合法 JSON，直接内嵌；其余字段逐个转义
+            format!(
+                r#"{{"ok":true,"id":{},"version":{},"dir":{},"binary":{},"manifest":{}}}"#,
+                serde_json::to_string(&p.id).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&p.version).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&p.dir.to_string_lossy()).unwrap_or_else(|_| "\"\"".into()),
+                serde_json::to_string(&p.binary.to_string_lossy()).unwrap_or_else(|_| "\"\"".into()),
+                p.manifest_json
+            )
+        }
+        Err(e) => format!(
+            r#"{{"ok":false,"code":{},"message":{}}}"#,
+            e.code(),
+            serde_json::to_string(&e.to_string()).unwrap_or_else(|_| "\"\"".into())
+        ),
     };
     write_out(out, out_len, &s)
 }

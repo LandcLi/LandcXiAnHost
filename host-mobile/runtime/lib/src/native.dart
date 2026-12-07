@@ -48,6 +48,14 @@ typedef _SetManifestNative = Uint32 Function(
 );
 typedef _SetManifest = int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>);
 
+typedef _InstallNative = IntPtr Function(
+  Pointer<Utf8> zip,
+  Pointer<Utf8> pluginsRoot,
+  Pointer<Uint8> out,
+  IntPtr outLen,
+);
+typedef _Install = int Function(Pointer<Utf8>, Pointer<Utf8>, Pointer<Uint8>, int);
+
 typedef _AbiNative = Uint32 Function(Pointer<Void> rt);
 typedef _Abi = int Function(Pointer<Void>);
 
@@ -67,7 +75,8 @@ class CoreBinding {
         setManifest =
             lib.lookupFunction<_SetManifestNative, _SetManifest>('xianhost_set_manifest'),
         gate = lib.lookupFunction<_InvokeNative, _Invoke>('xianhost_gate'),
-        pluginId = lib.lookupFunction<_LastErrorNative, _LastError>('xianhost_plugin_id');
+        pluginId = lib.lookupFunction<_LastErrorNative, _LastError>('xianhost_plugin_id'),
+        install = lib.lookupFunction<_InstallNative, _Install>('xianhost_install');
 
   final _RuntimeNew runtimeNew;
   final _Void1 runtimeFree;
@@ -83,6 +92,9 @@ class CoreBinding {
   final _Invoke gate;
   final _LastError pluginId;
 
+  /// 从 zip 安装。不依赖 Runtime —— 安装发生在加载之前。
+  final _Install install;
+
   /// 导出面快照：缺一个就在加载期炸，而不是等某条路径走到才发现。
   static const expectedSymbols = <String>[
     'xianhost_runtime_new',
@@ -95,5 +107,6 @@ class CoreBinding {
     'xianhost_set_manifest',
     'xianhost_gate',
     'xianhost_plugin_id',
+    'xianhost_install',
   ];
 }

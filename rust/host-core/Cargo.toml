@@ -8,3 +8,10 @@ description = "XiAnHost 宿主的共享核心：manifest 校验、依赖图、�
 libloading = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 插件安装：解 .zip。选它而不是自己解，是因为 zip-slip 这类问题的正确做法
+# 是「校验条目名」，而不是「手写一个解压器然后希望它没有别的坑」。
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+# 测试要造 zip（含恶意条目）：用同一个库写，避免「用 A 写、用 B 读」的假通过
+zip = { version = "2", default-features = false, features = ["deflate"] }

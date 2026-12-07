@@ -6,7 +6,7 @@ D070 拍定：移动端用 Flutter，**两端 UI 分开、核心一份**。这�
 
 ```
 rust/host-core/        宿主核心：manifest 校验、依赖图、权限闸门、插件加载、缓冲区协议
-rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十个导出）
+rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十一个导出）
 rust/minimal-plugin/   3 个符号的最小插件（测试夹具，含 relay: 透传）
 host-mobile/runtime/   Dart 侧：加载核心、把 host_call 落到 Dart（纯 Dart，可 dart test）
 host-mobile/app/       Flutter 壳：打开核心 / 设 manifest / 加载插件 / 调用 / 看日志
@@ -28,8 +28,8 @@ bash tooling/build-apk.sh           # 交叉编译 .so → 打 APK → 断言包
 或分开跑：
 
 ```bash
-cd rust && cargo build && cargo test                 # 38 条（闭环 7 / manifest 12 / 闸门 13 / C ABI 6）
-cd host-mobile/runtime && dart pub get && dart test   # 18 条：Dart 当宿主 + 权限闸门
+cd rust && cargo build && cargo test                 # 48 条（闭环 7 / manifest 12 / 闸门 13 / C ABI 6 / 安装 10）
+cd host-mobile/runtime && dart pub get && dart test   # 20 条：Dart 当宿主 + 权限闸门 + 安装
 ```
 
 ## 权限怎么落地的
@@ -54,6 +54,23 @@ host_core::perm::check                 ← 唯一的判据（桌面调同一个�
 失败方向一律 **fail-closed**：没 manifest → 除上面三个方法外全拒（`NO_MANIFEST`）；
 运行时没就绪 / 缓冲区协议异常 → 拒（`NO_RUNTIME` / `BAD_GATE`）。
 
+## 安装：一个 zip 换掉「手填路径」
+
+```
+xianhost_install(zip, plugins_root)          → {ok, id, version, dir, binary, manifest}
+      ↓ 包里取出 manifest.json，走与 setManifest 完全相同的校验
+再解压到 <plugins_root>/<id>/                  → 先解到 .tmp-*，再整体换名
+      ↓
+xianhost_set_manifest(manifest) → xianhost_load(binary)   ← Dart 的 installAndLoad 一步做完
+```
+
+判据落在两处，都做了：
+
+- **坏包一个字节都不落地**：先校验全部条目名（`..`、绝对路径、盘符一律拒），
+  **再**解压。不是「跳过可疑条目」—— 那样会给出一个半好的包。测试里连
+  「坏包是否创建了目标目录」都要断言，否则两层校验删了一层也测不出来。
+- **装完的二进制真的能加载**：断言不是「目录存在」，而是 `dlopen` + `invoke` 通。
+
 ## 口径（别把绿当成「移动端能跑」）
 
 | 已验 | 未验 |
@@ -64,7 +81,8 @@ host_core::perm::check                 ← 唯一的判据（桌面调同一个�
 | 加载失败的 3xx 码与 `lastError` | 真机上权限闸门的行为（同一份代码，路径未验） |
 | 权限闸门：拒绝发生在 handler 之前、拒绝理由带声明列表 | 权限的**授权流程**（用户点同意/拒绝那一层，还没有） |
 | Flutter 壳 `analyze` 干净、widget test 过 | 插件的安装/解压/目录布局（路径还是手填的） |
-| 交叉编译 arm64-v8a / x86_64，10+3 个导出符号齐 | |
+| 安装：合法包装得上、装完能 dlopen、坏包零落地、zip-slip 被拦 | 安装**在真机上**的行为（同一份代码，路径未验） |
+| 交叉编译 arm64-v8a / x86_64，11+3 个导出符号齐 | |
 | APK 里两个 ABI 都有 `.so`，`kernel_blob` 含 `relay:fs.read` 与 `xianhost_gate` | |
 
 **为什么「Flutter 引擎内」要单独一行**：`dart test` 跑的是 Dart VM，`flutter test
@@ -91,10 +109,12 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
    改成 `core.ping`，并给夹具加 `relay:<method>` 以便按需触发任意方法。
 6. **`ListView` 惰性构建会让 widget test 报 `No element`。** 加了 manifest 面板后
    默认 800 高不够，「调用」区根本没 build。测试要自己给一块大屏，别默认窗口够高。
+7. **Windows 上已 `dlopen` 的 DLL 删不掉**（`OS Error: 拒绝访问`）。临时目录清理
+   必须先 `unload` 再删，删不掉也别让清理失败盖住断言结果。
 
 ## 还没做
 
 - 真机：`adb install app-debug.apk` → 打开核心 → 加载插件 → 看日志里出现
   `core.ping`。这一步只能由持有设备的人做。
 - 授权流程：现在权限来自 manifest 的声明，用户没有「同意/拒绝」这一步。
-- 插件的安装/解压/目录布局：现在路径是手填的。
+- 安装后的**卸载/升级**：现在重装同 id 是整目录替换，没有版本比较、没有回滚保留。

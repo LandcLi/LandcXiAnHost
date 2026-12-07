@@ -208,6 +208,56 @@ class HostRuntime {
     return 'libxianhost_core.so';
   }
 
+  /// 从 zip 安装插件到 [pluginsRoot]。返回的 Map 里：
+  /// `ok` / `id` / `version` / `dir` / `binary` / `manifest`，失败时 `code` 与 `message`。
+  ///
+  /// 安装与加载是两件事：安装只看包里的 manifest 与二进制在不在，
+  /// 加载才会 `dlopen`。分开的好处是「装上了但跑不起来」与「包本身就不对」
+  /// 能区分开。
+  Map<String, Object?> install(String zipPath, String pluginsRoot) {
+    _ensureAlive();
+    final z = zipPath.toNativeUtf8();
+    final r = pluginsRoot.toNativeUtf8();
+    var buf = malloc.allocate<Uint8>(_initialBuf);
+    try {
+      var need = _b.install(z, r, buf, _initialBuf);
+      if (need > _initialBuf) {
+        malloc.free(buf);
+        buf = malloc.allocate<Uint8>(need);
+        need = _b.install(z, r, buf, need);
+      }
+      if (need == 0) {
+        return <String, Object?>{'ok': false, 'code': 312, 'message': '安装器返回 0 字节'};
+      }
+      final end = buf[need - 1] == 0 ? need - 1 : need;
+      final decoded = jsonDecode(utf8.decode(buf.asTypedList(end)));
+      return decoded is Map<String, Object?>
+          ? decoded
+          : <String, Object?>{'ok': false, 'code': 312, 'message': '安装器返回的不是对象'};
+    } finally {
+      malloc.free(z);
+      malloc.free(r);
+      malloc.free(buf);
+    }
+  }
+
+  /// 安装并在同一步里设好 manifest、加载二进制。返回 0 或 3xx。
+  ///
+  /// 这是移动端的正常路径：id / 版本 / 权限全部来自包里的 manifest，
+  /// 不让调用方手填。`dataDir` 用安装目录 —— 插件自己的目录，
+  /// 与桌面那边「按 plugin_id 分目录」的效果一致。
+  int installAndLoad(String zipPath, String pluginsRoot) {
+    _ensureAlive();
+    final r = install(zipPath, pluginsRoot);
+    if (r['ok'] != true) {
+      final code = r['code'];
+      return code is int ? code : 312;
+    }
+    final rc = setManifest(jsonEncode(r['manifest']));
+    if (rc != 0) return rc;
+    return load(r['binary'] as String, dataDir: r['dir'] as String);
+  }
+
   /// 设置并校验 manifest。返回 0 成功，非 0 是 311，详情在 [lastError]。
   ///
   /// **不设 manifest 就没有权限**：闸门对 `core.*` 以外的一切返回

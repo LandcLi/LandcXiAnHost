@@ -42,6 +42,50 @@ String _manifest(String permissionsJson) => '''
   "permissions": $permissionsJson
 }''';
 
+/// 造一个插件包。用 python 的 zipfile 而不是自己写 ZIP 字节：
+/// 压缩格式的边角（目录条目、压缩方法）不值得在测试里重新实现一遍。
+/// 代价是这套测试要求机器上有 python —— 本仓库的 tooling 本来就依赖它。
+String _zipPlugin(Directory dir, {bool withBinary = true}) {
+  final ver = Process.runSync('python', ['--version']);
+  if (ver.exitCode != 0) {
+    fail('这条测试需要 python 来打包：${ver.stderr}');
+  }
+  final zip = '${dir.path}${Platform.pathSeparator}plugin.zip';
+  final bin = _debugLib('minimal_plugin.dll');
+  final binName = Platform.isWindows ? 'minimal_plugin.dll' : 'libminimal_plugin.so';
+  final script = r'''
+import zipfile, json, sys
+zp, binpath, binname, platform, with_bin = sys.argv[1:6]
+m = {
+  "id": "landc.demo-echo",
+  "name": "Demo Echo",
+  "version": "0.1.2",
+  "platforms": [platform],
+  "entry": binname,
+  "binary": {platform: binname},
+  "permissions": {"fs": ["own"], "ui": ["statusBar"]},
+}
+with zipfile.ZipFile(zp, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("manifest.json", json.dumps(m, ensure_ascii=False))
+    if with_bin == "1":
+        z.write(binpath, binname)
+print(zp)
+''';
+  final r = Process.runSync('python', [
+    '-c',
+    script,
+    zip,
+    bin,
+    binName,
+    _platform(),
+    withBinary ? '1' : '0',
+  ]);
+  if (r.exitCode != 0) {
+    fail('打包失败: ${r.stdout}\n${r.stderr}');
+  }
+  return zip;
+}
+
 void main() {
   late DynamicLibrary coreLib;
   late HostRuntime rt;
@@ -68,10 +112,10 @@ void main() {
 
   tearDown(() => rt.dispose());
 
-  test('导出面十个符号都在（少一个会在加载期就炸）', () {
+  test('导出面十一个符号都在（少一个会在加载期就炸）', () {
     final b = CoreBinding(coreLib);
     expect(b.runtimeNew, isNotNull);
-    expect(CoreBinding.expectedSymbols.length, 10);
+    expect(CoreBinding.expectedSymbols.length, 11);
   });
 
   test('加载最小插件走 ABI v3', () {
@@ -278,6 +322,61 @@ void main() {
     final r = rt.gate('core.ping');
     expect(r['allow'], false, reason: '没有判据时必须拒绝: $r');
     expect(r['code'], 'NO_RUNTIME');
+  });
+
+  // ---------- 安装 ----------
+  //
+  // 安装这一步的意义：把「手填二进制路径 + 手填 manifest」换成「一个包」。
+  // 所以断言的重点不是「解压成功」，是「装完的 id/权限来自包里，且能直接加载」。
+
+  test('从 zip 装完就能加载：id 与权限都来自包里的 manifest', () {
+    final root = Directory.systemTemp.createTempSync('xh-install-ok');
+    // Windows 上「已 dlopen 的 DLL 删不掉」：先卸载再删，删不掉也不让清理
+    // 失败盖住真正的断言结果。
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final zip = _zipPlugin(root);
+
+    final rc = rt.installAndLoad(zip, '${root.path}${Platform.pathSeparator}plugins');
+    expect(rc, 0, reason: '${rt.lastError()}');
+    expect(rt.abi, 3);
+
+    // id 与版本是包里的，不是手填的
+    expect(rt.pluginId['id'], 'landc.demo-echo');
+    expect(rt.pluginId['version'], '0.1.2');
+    // 权限也是包里的：fs 声明了、clipboard 没声明
+    expect(rt.allows('fs.read'), true);
+    expect(rt.allows('clipboard.read'), false);
+
+    // 真的能调 —— 装完的二进制是好的，不只是目录里有个文件
+    final env = rt.invoke('echo', {'s': '装完就能用'});
+    expect(env['ok'], true, reason: '$env');
+    expect((env['data'] as Map)['echo']['s'], '装完就能用');
+  });
+
+  test('包里缺二进制：安装 312，且没有半装好的目录', () {
+    final root = Directory.systemTemp.createTempSync('xh-install-bad');
+    addTearDown(() {
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final zip = _zipPlugin(root, withBinary: false);
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+
+    final r = rt.install(zip, plugins);
+    expect(r['ok'], false, reason: '$r');
+    expect(r['code'], 312);
+    expect((r['message'] as String).isNotEmpty, true);
+
+    final dir = Directory('$plugins${Platform.pathSeparator}landc.demo-echo');
+    expect(dir.existsSync(), false, reason: '装失败不许留下安装目录');
   });
 
   test('allows() 与应用实际遭遇一致', () {
