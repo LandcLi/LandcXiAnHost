@@ -140,6 +140,7 @@ manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一�
 | 用户授权：同意/拒绝落盘、权限一变就重问、坏记录按没问过处理 | 真机上**撤销**的交互（同一份代码，路径未验） |
 | 撤销授权 = 收回许可 **并停掉已加载实例**（不靠界面记得 `unload`） | |
 | 数据目录 `.data/<id>` 与安装目录分开：覆盖安装不动插件数据 | 真机上「升级后插件还记得自己的库」这条路径 |
+| 壳的 `host_call` 只回**明确实现**的三个只读方法，其余 `ok:false`（含 `plugin.call`） | 跨插件调用在移动端**不可用**（runtime 单实例），不是「没接好」 |
 | 依赖保护：有插件依赖时拒绝卸载（314 且带依赖者 id），`_force` 才删 | |
 | 重启后重新打开：`loadInstalled` 读回 manifest+binary，未授权仍 313 | |
 | 交叉编译 arm64-v8a / x86_64，19+3 个导出符号齐 | |
@@ -189,7 +190,15 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
    宿主一行报错都没有。现在数据在 `<plugins_root>/.data/<id>`（点开头，
    `list_installed` 已跳过点目录），ABI 的 `install` 应答多一个 `dataDir`。
    桌面一直是分开的（`<app_data>/plugin-data/<id>`）—— 又是一次「两件事两种实现」。
-12. **不带 `PUB_HOSTED_URL` 跑 `dart test` 会卡在 pub 上。** 仓库的 `pubspec.lock`
+12. **演示壳的 `host_call` 原来对任何方法都回 `{"pong": true}`。** 也就是插件调
+    `plugin.call`、`fs.write` 都会拿到「成功」，而目标的那个插件一次都没被调用、
+    文件一个字节都没写。**假实现比没有实现更坏**：调用方拿成功回执继续往下走，
+    问题很久以后才以别的形状出现。现在只认三个只读方法（`core.ping` /
+    `core.version` / `core.log`），其余一律 `{"ok":false,"error":{"code":"NOT_IMPLEMENTED"}}`，
+    `plugin.call` 单独给 `NOT_SUPPORTED` 并在消息里说明原因（单实例 runtime）。
+    回执形状与桌面宿主对齐成封套 —— 同一个 `host_call`，两端形状不同就得两套解析。
+    `demoHostCall` 是顶层纯函数，所以 `flutter test` 能直接钉它（4 条，变异 4/4 红）。
+13. **不带 `PUB_HOSTED_URL` 跑 `dart test` 会卡在 pub 上。** 仓库的 `pubspec.lock`
    写的是 `pub.flutter-io.cn` 镜像，直连 `pub.dev` 会挂到被 shell 杀掉（症状是
    空输出 + SIGTERM，看着像测试崩了）。跑之前 `export PUB_HOSTED_URL=https://pub.flutter-io.cn`。
 
@@ -204,6 +213,9 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
   桌面端只有 `tsc --noEmit` + `vite build`（本机起不了 WebView2）。
 - **升级/降级的策略**：重装同 id 是整目录替换，没有版本比较（装一个更旧的版本
   现在会成功），也没有回滚保留。这是策略问题，得先定「允许降级吗」。
+- **跨插件调用（`plugin.call`）在移动端不可用**：Runtime 一次只持有**一个**
+  `PluginInstance`，调另一个就得把当前这个换下去 —— 那不是「调一下」，是改宿主状态。
+  要做得多实例 runtime，属于新能力，不是补个分支。
 - **卸载要不要删 `.data/<id>`**：现在**不删**（与桌面一致，重装后配置与数据还在）。
   反面理由是隐私：用户点了卸载，插件的库还留在磁盘上。这条是产品决定，
   已记进决策等拍板；`clean_residue` 只清安装中间目录，不碰 `.data`。

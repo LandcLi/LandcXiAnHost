@@ -23,4 +23,40 @@ void main() {
     );
     expect(echo.onPressed, isNull, reason: '核心没打开时不该能调插件');
   });
+
+
+  // ---- demoHostCall：壳的 host_call 不许对没实现的方法回「成功」 ----
+  group('demoHostCall', () {
+    test('core.ping 回放行封套', () {
+      final r = demoHostCall('core.ping', null);
+      expect(r['ok'], true);
+      expect((r['data'] as Map)['pong'], true);
+    });
+
+    test('plugin.call 明确拒绝，而不是假装调用成功', () {
+      final r = demoHostCall('plugin.call', {'id': 'landc.other', 'method': 'x'});
+      expect(r['ok'], false, reason: '移动端没有多实例 runtime，这个调用不可能成功');
+      expect((r['error'] as Map)['code'], 'NOT_SUPPORTED');
+    });
+
+    test('没实现的方法一律 ok=false，并带上方法名', () {
+      final r = demoHostCall('fs.write', {'path': 'a', 'text': 'b'});
+      expect(r['ok'], false);
+      final err = r['error'] as Map;
+      expect(err['code'], 'NOT_IMPLEMENTED');
+      expect('${err['message']}', contains('fs.write'));
+    });
+
+    test('回执形状是封套（ok + data/error），插件只写一套解析', () {
+      for (final m in ['core.ping', 'core.version', 'core.log', 'nope.nope']) {
+        final r = demoHostCall(m, null);
+        expect(r.containsKey('ok'), true, reason: '$m 的回执缺 ok，插件没法判成败');
+        expect(
+          r['ok'] == true ? r.containsKey('data') : r.containsKey('error'),
+          true,
+          reason: '$m 的成功/失败封套字段不对',
+        );
+      }
+    });
+  });
 }
