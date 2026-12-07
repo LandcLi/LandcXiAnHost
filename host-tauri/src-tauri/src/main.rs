@@ -13,6 +13,15 @@ use std::sync::Mutex;
 use tauri::Manager;
 
 fn main() {
+    // --e2e：**在构建 Tauri 应用之前**就跑，不建窗口。
+    // 原来它挂在 setup 里，而窗口由 Builder 先建 —— 非交互会话建不出 WebView2，
+    // 进程就卡在建窗口那一步，自测一条都走不到（实测 90 秒超时、日志只有一行
+    // WebView2 错误）。判据：自测不能依赖它要测的东西之外的运行时。
+    if std::env::args().any(|a| a == "--e2e") {
+        let ok = commands::run_e2e_headless();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -36,13 +45,6 @@ fn main() {
                 }
             }
             app.manage(Mutex::new(manager));
-
-            // --e2e 自测模式：不开 GUI，直接跑全链路验证后退出
-            if std::env::args().any(|a| a == "--e2e") {
-                let app_handle = app.handle();
-                commands::run_e2e(&app_handle);
-                std::process::exit(0);
-            }
 
             Ok(())
         })

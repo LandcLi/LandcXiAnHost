@@ -5,7 +5,7 @@ use crate::loader::InvokeEnvelope;
 use crate::manager::{PluginDetail, PluginManager, PluginSummary};
 use serde::Serialize;
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -406,8 +406,12 @@ pub async fn host_shell_open_plugin(id: String, state: State<'_, Mutex<PluginMan
 }
 
 #[tauri::command]
+///
+/// `force`：强制卸载（无视依赖关系）。前端不传就是安全的那条 ——
+/// 有依赖者时返回 `false` 并弹错误，而不是「成功但没删掉」。
 pub fn host_shell_uninstall_plugin(
     id: String,
+    force: Option<bool>,
     app: AppHandle,
     state: State<'_, Mutex<PluginManager>>,
 ) -> bool {
@@ -422,8 +426,17 @@ pub fn host_shell_uninstall_plugin(
     };
     drop(mgr);
 
+    let force = force.unwrap_or(false);
+    let prompt = if force {
+        format!(
+            "强制卸载「{}」？\n\n依赖它的插件会因此打不开。",
+            manifest.name
+        )
+    } else {
+        format!("卸载「{}」？插件本体将被删除。", manifest.name)
+    };
     let confirmed = app
-        .dialog().message(format!("卸载「{}」？插件本体将被删除。", manifest.name))
+        .dialog().message(prompt)
         .title("卸载插件")
         .buttons(MessageDialogButtons::OkCancel)
         .kind(MessageDialogKind::Warning)
@@ -433,8 +446,15 @@ pub fn host_shell_uninstall_plugin(
     }
 
     let mgr = state.lock().unwrap();
-    mgr.uninstall(&id, false); // MVP: 不 purge 数据
-    true
+    match mgr.uninstall(&id, false, force) {
+        // MVP: 不 purge 数据
+        Ok(()) => true,
+        Err(e) => {
+            drop(mgr);
+            show_error(&app, "卸载失败", &e);
+            false
+        }
+    }
 }
 
 // ---------- 插件 WebView（window.host → plugin_*） ----------
@@ -498,13 +518,147 @@ fn format_perms_summary(p: &host_core::manifest::Permissions) -> String {
 
 // ---------- 端到端自测（--e2e） ----------
 
-pub fn run_e2e(app: &AppHandle) {
-    let manager = app.state::<Mutex<PluginManager>>();
-    let mgr = manager.lock().unwrap();
+/// 造一份夹具 zip：manifest + 仓库里编出来的 `minimal_plugin`。
+///
+/// **夹具必须由自测自己造。** 这一套断言原来依赖仓库里的 `plugins/`
+/// （demo-echo / demo-deps / clipboard-history），而那个目录在 24e4928 里
+/// 被整目录删掉了（「宿主仓库不承载插件源码」）—— 于是 `--e2e` 从那以后
+/// 一条都跑不了，却仍然以「全链路验证」的名义留在入口里。
+/// 一个跑不起来、也没人跑的自测，比没有自测更坏：它会让下一个人以为
+/// 这条路径有覆盖。
+///
+/// zip 是手写的（stored，不压缩）：为「造两个条目的夹具」引入 flate2
+/// 不值得 —— 安装器读 stored 与 deflate 是同一套代码。
+fn e2e_fixture_zip() -> Result<(std::path::PathBuf, String), String> {
+    let dll = std::env::var("XIANHOST_FIXTURE_DLL")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::PathBuf::from("../../rust/target/debug/minimal_plugin.dll")
+        });
+    let bytes = std::fs::read(&dll).map_err(|e| {
+        format!(
+            "读夹具二进制 {dll:?} 失败: {e}\n  先跑：cargo build -p minimal-plugin（在 rust/ 下）"
+        )
+    })?;
 
+    let id = "landc.e2e-echo".to_string();
+    let platform = host_core::manifest::current_platform();
+    let bin = if platform.contains("windows") {
+        "minimal_plugin.dll"
+    } else {
+        "libminimal_plugin.so"
+    };
+    // 只声明 fs.write：这样 `relay:fs.write` 该放行、`relay:fs.read`
+    // 该被拒 —— 一条声明能同时验闸门的两个方向。
+    let manifest = format!(
+        r#"{{"id":"{id}","name":"E2E Echo","version":"0.0.1","platforms":["{platform}"],"entry":"{bin}","binary":{{"{platform}":"{bin}"}},"permissions":{{"fs":["write"]}}}}"#
+    );
+
+    let zip = std::env::temp_dir().join(format!("xianhost-e2e-{}.zip", std::process::id()));
+    write_stored_zip(
+        &zip,
+        &[("manifest.json", manifest.as_bytes()), (bin, &bytes)],
+    )?;
+    Ok((zip, id))
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// 写一个 **stored（method=0）** 的 zip：本地头 + 数据 + 中央目录 + EOCD。
+fn write_stored_zip(path: &std::path::Path, entries: &[(&str, &[u8])]) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    let mut meta: Vec<(u32, u32, u32, u16)> = Vec::new(); // offset, crc, size, namelen
+
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32(data);
+        let n = name.as_bytes();
+
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method = stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&0u16.to_le_bytes()); // date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(n.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(n);
+        out.extend_from_slice(data);
+
+        meta.push((offset, crc, data.len() as u32, n.len() as u16));
+    }
+
+    let cd_offset = out.len() as u32;
+    for (i, (name, _)) in entries.iter().enumerate() {
+        let (offset, crc, size, nlen) = meta[i];
+        let n = name.as_bytes();
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0u16.to_le_bytes()); // flags
+        central.extend_from_slice(&0u16.to_le_bytes()); // method
+        central.extend_from_slice(&0u16.to_le_bytes()); // time
+        central.extend_from_slice(&0u16.to_le_bytes()); // date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&nlen.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(n);
+    }
+    let cd_size = central.len() as u32;
+    out.extend_from_slice(&central);
+
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // this disk
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd disk
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    let mut f = std::fs::File::create(path).map_err(|e| format!("建 {path:?}: {e}"))?;
+    f.write_all(&out).map_err(|e| format!("写 {path:?}: {e}"))
+}
+
+/// 无头入口：`--e2e` 用。数据目录用**临时目录**，不碰真实的插件数据 ——
+/// 自测会安装、卸载、写授权记录，落在一个临时根里才不会污染用户那套。
+pub fn run_e2e_headless() -> bool {
+    let dir = std::env::temp_dir().join(format!("xianhost-e2e-data-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let mgr = PluginManager::headless(dir.clone());
+    let ok = run_e2e(&mgr);
+    let _ = std::fs::remove_dir_all(&dir);
+    ok
+}
+
+/// 跑一遍全链路。返回是否全绿。
+pub fn run_e2e(mgr: &PluginManager) -> bool {
     let mut passed = 0;
     let mut failed = 0;
-    let plugin_id = "landc.demo-echo";
 
     macro_rules! check {
         ($name:expr, $cond:expr) => {{
@@ -515,208 +669,192 @@ pub fn run_e2e(app: &AppHandle) {
                 failed += 1;
                 println!("[E2E FAIL] {}", $name);
             }
+            // 每写一条就刷一次：e2e 的输出常被重定向到文件，
+            // 而 stdout 在非终端下是块缓冲 —— 一旦中途卡住或被杀，
+            // 日志会一条都不剩，只剩「卡住了」这个症状。
+            let _ = std::io::Write::flush(&mut std::io::stdout());
         }};
     }
 
-    // 1. 插件已安装
-    check!("插件已安装", mgr.is_installed(plugin_id));
-
-    // 1b. 授权：e2e 是测试夹具，直接以「用户已同意」为前提，不弹框。
-    //     顺序必须在任何 invoke 之前 —— ensure_loaded 会查授权状态，
-    //     没有记录就拒绝加载，后面每条都会连带失败。
-    match mgr.decide_consent(plugin_id, true) {
-        Ok(c) => {
-            check!(
-                "授权记录写入并可回读",
-                matches!(c, host_core::grant::Consent::Granted)
-            );
+    // ---- 0. 夹具 ----
+    let fixture = match e2e_fixture_zip() {
+        Ok(v) => {
+            check!("夹具 zip 造得出（自造，不依赖仓库里的 plugins/）", true);
+            v
         }
-        Err(e) => check!(format!("授权记录写入失败: {}", e.message), false),
+        Err(e) => {
+            check!(format!("夹具 zip 造不出: {e}"), false);
+            println!("[E2E] 中止：没有夹具，后面的断言只会连锁失败");
+            println!("[E2E] {}/{} 通过", passed, passed + failed);
+            return false;
+        }
+    };
+    let (zip_path, plugin_id) = fixture;
+    let zip_s = zip_path.to_string_lossy().into_owned();
+
+    // ---- 1. 安装（与界面同一条路） ----
+    let installed = mgr.install_from_zip(&zip_s);
+    check!("install_from_zip 成功", installed.is_ok());
+    match &installed {
+        Ok(m) => {
+            check!("安装返回的 manifest.id 与包内一致", m.id == plugin_id);
+            check!("安装返回的 manifest.version = 0.0.1", m.version == "0.0.1");
+        }
+        Err(e) => check!(format!("安装失败: {}", e.message), false),
+    }
+    check!("is_installed 认得出它", mgr.is_installed(&plugin_id));
+
+    // ---- 2. 授权闸门：装完不许直接跑 ----
+    // 这一条是本轮（D079）的核心：装上 ≠ 可以加载，得有人说过同意。
+    let consent0 = mgr.consent_of(&plugin_id);
+    check!(
+        "首次授权状态是 needed",
+        matches!(consent0, Ok(host_core::grant::Consent::Needed { .. }))
+    );
+    let added0 = match &consent0 {
+        Ok(host_core::grant::Consent::Needed { added, .. }) => added.clone(),
+        _ => Vec::new(),
+    };
+    check!(
+        "needed 时列出全量声明（含 fs:write）",
+        added0.iter().any(|a| a == "fs:write")
+    );
+
+    let blocked = mgr.invoke(&plugin_id, "echo", serde_json::json!({ "message": "x" }));
+    check!("未授权时 invoke 被拒（不是静默放行）", !blocked.ok);
+    check!(
+        "拒绝理由说的是「尚未授权」",
+        blocked
+            .error
+            .as_ref()
+            .map(|e| e.message.contains("尚未授权"))
+            .unwrap_or(false)
+    );
+
+    // ---- 3. 记下同意，才能加载 ----
+    match mgr.decide_consent(&plugin_id, true) {
+        Ok(c) => check!(
+            "同意后状态变 granted",
+            matches!(c, host_core::grant::Consent::Granted)
+        ),
+        Err(e) => check!(format!("写授权失败: {}", e.message), false),
     }
 
-    // 2. manifest 校验
-    let manifest = mgr.get_manifest(plugin_id);
-    check!("manifest 校验通过", manifest.is_ok());
-
-    // 3. invoke echo（返回 {"echo": params, "serverTimeMs": 0}）
-    let r = mgr.invoke(plugin_id, "echo", serde_json::json!({ "message": "tauri-smoke" }));
+    // ---- 4. 加载 + invoke ----
+    let r = mgr.invoke(&plugin_id, "echo", serde_json::json!({ "message": "tauri-e2e" }));
     check!("echo ok=true", r.ok);
-    check!("echo data.echo.message 回显正确", r.data.as_ref()
-        .and_then(|d| d.get("echo"))
-        .and_then(|e| e.get("message"))
-        .and_then(|m| m.as_str()) == Some("tauri-smoke"));
+    check!(
+        "echo 回显正确",
+        r.data
+            .as_ref()
+            .and_then(|d| d.get("echo"))
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            == Some("tauri-e2e")
+    );
+    let r = mgr.invoke(&plugin_id, "ping", serde_json::json!({}));
+    check!("ping ok=true（core.ping 无需声明）", r.ok);
 
-    // 4. invoke add（返回 {"sum": f64}）
-    let r = mgr.invoke(plugin_id, "add", serde_json::json!({ "a": 17, "b": 25 }));
-    check!("add ok=true", r.ok);
-    check!("add 结果=42", r.data.as_ref()
-        .and_then(|d| d.get("sum"))
-        .and_then(|s| s.as_f64()) == Some(42.0));
+    // ---- 5. host_call 反向链路 + 闸门的两个方向 ----
+    // 夹具的 `relay:` 把宿主信封**原样嵌进** `data.host`，外层恒 ok=true。
+    // 断言必须看嵌套的那一层 —— 只看外层的话，「被拒」和「放行」都是 ok=true，
+    // 这条检查就变成了在验「调用没崩」。
+    let r = mgr.invoke(
+        &plugin_id,
+        "relay:fs.write",
+        serde_json::json!({ "path": "e2e.txt", "text": "hello-e2e" }),
+    );
+    check!("relay:fs.write 外层 ok=true", r.ok);
+    let host_ok = |env: &host_core::plugin::InvokeEnvelope| -> Option<bool> {
+        env.data
+            .as_ref()
+            .and_then(|d| d.get("host"))
+            .and_then(|h| h.get("ok"))
+            .and_then(|v| v.as_bool())
+    };
+    check!(
+        "relay:fs.write 内层 host.ok=true（声明过就放行）",
+        host_ok(&r) == Some(true)
+    );
 
-    // 5. invoke hostInfo（data_dir/config 注入验证）
-    let r = mgr.invoke(plugin_id, "hostInfo", serde_json::json!({}));
-    check!("hostInfo ok=true", r.ok);
-    let data_dir_ok = r.data.as_ref()
-        .and_then(|d| d.get("dataDir"))
-        .and_then(|s| s.as_str())
-        .map(|s| s.contains("landc") || s.contains("Landc"))
-        .unwrap_or(false);
-    check!("hostInfo.dataDir 注入正确", data_dir_ok);
+    let r = mgr.invoke(
+        &plugin_id,
+        "relay:fs.read",
+        serde_json::json!({ "path": "e2e.txt" }),
+    );
+    check!(
+        "relay:fs.read 内层 host.ok=false（fs.read 没声明）",
+        host_ok(&r) == Some(false)
+    );
+    let denied_code = r
+        .data
+        .as_ref()
+        .and_then(|d| d.get("host"))
+        .and_then(|h| h.get("error"))
+        .and_then(|e| e.get("code"))
+        .and_then(|c| c.as_str());
+    check!(
+        "内层拒绝码是 PERMISSION_DENIED",
+        denied_code == Some("PERMISSION_DENIED")
+    );
 
-    // 6. 错误信封：未知方法
-    let r = mgr.invoke(plugin_id, "nonexistent_method", serde_json::json!({}));
-    check!("未知方法返回 ok=false", !r.ok);
-    check!("错误信封有 error.code", r.error.is_some() && r.error.as_ref().unwrap().code == "METHOD_NOT_FOUND");
+    // ---- 6. 错误信封 ----
+    let r = mgr.invoke(&plugin_id, "nonexistent_method", serde_json::json!({}));
+    check!("未知方法 ok=false", !r.ok);
+    // 码由夹具自己给（NO_METHOD），宿主只负责原样带出来。
+    // 断言写死宿主的常量会验错对象 —— 这里要证明的是「插件给的错误没被吞掉」。
+    check!(
+        "插件自报的错误码被原样带出（NO_METHOD）",
+        r.error.as_ref().map(|e| e.code.as_str()) == Some("NO_METHOD")
+    );
 
-    // 7. 配置代管
-    let _ = mgr.config_set(plugin_id, serde_json::json!({ "testKey": "testValue" }));
-    let cfg = mgr.config_get(plugin_id);
-    check!("config 代管 set/get 生效", cfg.get("testKey").and_then(|v| v.as_str()) == Some("testValue"));
+    // ---- 7. 依赖保护（D080）----
+    // 造一个依赖者目录：只写 manifest，声明 dependencies，就够拦住了。
+    let plugins_root = mgr.plugin_dir(&plugin_id).parent().map(|p| p.to_path_buf());
+    if let Some(root) = plugins_root {
+        let consumer = root.join("landc.e2e-consumer");
+        let _ = std::fs::create_dir_all(&consumer);
+        let dep_manifest = format!(
+            r#"{{"id":"landc.e2e-consumer","name":"Consumer","version":"0.0.1","dependencies":{{"{plugin_id}":">=0.0.1"}}}}"#
+        );
+        let _ = std::fs::write(consumer.join("manifest.json"), dep_manifest);
 
-    // 8. 数据目录
-    let dp = mgr.get_data_path(plugin_id);
-    check!("getDataPath 返回非空路径", !dp.is_empty());
+        let denied = mgr.uninstall(&plugin_id, false, false);
+        check!("有依赖者时卸载被拒", denied.is_err());
+        check!(
+            "拒绝理由里带依赖者 id",
+            denied.as_ref().err().map(|e| e.contains("landc.e2e-consumer")).unwrap_or(false)
+        );
+        check!(
+            "被拒之后插件还在（不是先删后报）",
+            mgr.plugin_dir(&plugin_id).is_dir()
+        );
 
-    // 9. ABI v3 host_call 反向调用链路：kv.test（kv.set + kv.get 验证）
-    // 用唯一 key 避免多次 E2E 干扰
-    let unique_val = format!("e2e-{}", std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0));
-    let r = mgr.invoke(plugin_id, "kv.test", serde_json::json!({
-        "key": "e2e.kv.test",
-        "value": unique_val
-    }));
-    check!("kv.test ok=true（host_call 反向链路通）", r.ok);
-    let value_matches = r.data.as_ref()
-        .and_then(|d| d.get("valueMatches"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    check!("kv.test valueMatches=true（kv.set+kv.get 数据一致）", value_matches);
-
-    // 10. ABI v3 host_call：clipboard.ping（读系统剪贴板）
-    let r = mgr.invoke(plugin_id, "clipboard.ping", serde_json::json!({}));
-    check!("clipboard.ping ok=true（host_call 调宿主 clipboard.read 通）", r.ok);
-
-    // ---------- clipboard-history 插件 E2E ----------
-    let cb_id = "landc.clipboard-history";
-    check!("clipboard-history 已安装", mgr.is_installed(cb_id));
-    check!("clipboard-history manifest 校验通过", mgr.get_manifest(cb_id).is_ok());
-
-    // ABI v3 加载 + host_call 链路验证
-    let r = mgr.invoke(cb_id, "hostInfo", serde_json::json!({}));
-    check!("cb hostInfo ok=true", r.ok);
-    let cb_abi_v3 = r.data.as_ref()
-        .and_then(|d| d.get("abi"))
-        .and_then(|v| v.as_i64()) == Some(3);
-    check!("cb hostInfo abi=3", cb_abi_v3);
-    let cb_host_call_ready = r.data.as_ref()
-        .and_then(|d| d.get("hostCallReady"))
-        .and_then(|v| v.as_bool()) == Some(true);
-    check!("cb hostCallReady=true（host_call 链路注入成功）", cb_host_call_ready);
-    let monitor_running = r.data.as_ref()
-        .and_then(|d| d.get("monitorRunning"))
-        .and_then(|v| v.as_bool()) == Some(true);
-    check!("cb monitorRunning=true（plugin_init_v3 自动启动后台监听）", monitor_running);
-
-    // config.set/get（kv 链路）
-    let _ = mgr.invoke(cb_id, "config.set", serde_json::json!({ "key": "maxKeep", "value": 1000 }));
-    let r = mgr.invoke(cb_id, "config.get", serde_json::json!({ "key": "maxKeep" }));
-    check!("cb config.get/set ok=true（kv 链路通）", r.ok);
-    let max_keep_ok = r.data.as_ref()
-        .and_then(|d| d.get("value"))
-        .and_then(|v| v.as_i64()) == Some(1000);
-    check!("cb config maxKeep=1000 回读一致", max_keep_ok);
-
-    // history.count（db 链路）
-    let r = mgr.invoke(cb_id, "history.count", serde_json::json!({}));
-    check!("cb history.count ok=true（db 链路通）", r.ok);
-    let count_field = r.data.as_ref()
-        .and_then(|d| d.get("count"))
-        .and_then(|v| v.as_i64())
-        .map(|n| n >= 0)
-        .unwrap_or(false);
-    check!("cb history.count 返回 count 字段", count_field);
-
-    // history.stop（停止后台监听，避免影响后续）
-    let r = mgr.invoke(cb_id, "history.stop", serde_json::json!({}));
-    check!("cb history.stop ok=true", r.ok);
-
-    // ---------- demo-deps 插件 E2E：依赖 + 跨插件调用 ----------
-    let deps_id = "landc.demo-deps";
-    check!("demo-deps 已安装", mgr.is_installed(deps_id));
-    {
-        use host_core::manifest::validate_manifest;
-        let manifest_path = mgr.plugin_dir(deps_id).join("manifest.json");
-        let raw = std::fs::read_to_string(&manifest_path).unwrap_or_default();
-        let raw_v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
-        let m = validate_manifest(&raw_v, &mgr.host_version());
-        check!("demo-deps manifest 校验通过", m.is_ok());
-        let m = m.unwrap();
-        let dep_count = m.dependencies.len();
-        check!("demo-deps dependencies 声明 1 项", dep_count == 1);
-        let has_demo_echo = m.dependencies.contains_key("landc.demo-echo");
-        check!("demo-deps 依赖 landc.demo-echo", has_demo_echo);
-        let has_plugin_perm = m.permissions.plugin.contains(&"landc.demo-echo".to_string());
-        check!("demo-deps permissions.plugin 含 landc.demo-echo", has_plugin_perm);
+        // 收尾：先删依赖者，再强制卸载
+        let _ = std::fs::remove_dir_all(&consumer);
+        let forced = mgr.uninstall(&plugin_id, false, true);
+        check!("强制卸载成功", forced.is_ok());
+        check!("卸载后目录没了", !mgr.plugin_dir(&plugin_id).is_dir());
+        check!(
+            "授权记录随卸载清掉",
+            mgr.grants().get(&plugin_id).is_none()
+        );
+    } else {
+        check!("拿得到 plugins 根目录", false);
     }
 
-    // 拓扑排序：landc.demo-echo 应排在 landc.demo-deps 前
-    {
-        use host_core::deps::topological_sort;
-        let manifests = mgr.collect_all_manifests();
-        let order = topological_sort(&manifests);
-        check!("topological_sort 成功", order.is_ok());
-        if let Ok(order) = order {
-            let pos_echo = order.iter().position(|x| x == "landc.demo-echo");
-            let pos_deps = order.iter().position(|x| x == "landc.demo-deps");
-            if let (Some(pe), Some(pd)) = (pos_echo, pos_deps) {
-                check!("topo: demo-echo 排在 demo-deps 前面", pe < pd);
-            } else {
-                check!("topo: demo-echo 排在 demo-deps 前面", false);
-            }
-        }
+    // ---- 8. 残留清理 ----
+    if let Some(root) = mgr.plugin_dir("__none__").parent().map(|p| p.to_path_buf()) {
+        let r = host_core::install::clean_residue(&root);
+        check!("clean_residue 不报错", r.is_ok());
     }
 
-    // 递归加载：激活 demo-deps 应自动先加载 demo-echo
-    let r = mgr.invoke(deps_id, "hostInfo", serde_json::json!({}));
-    check!("deps hostInfo ok=true", r.ok);
-    let deps_data_ok = r.data.as_ref()
-        .and_then(|d| d.get("hostCallReady"))
-        .and_then(|v| v.as_bool()) == Some(true);
-    check!("deps hostCallReady=true", deps_data_ok);
-    let deps_list = r.data.as_ref()
-        .and_then(|d| d.get("dependsOn"))
-        .and_then(|v| v.as_array())
-        .map(|a| a.len() == 1)
-        .unwrap_or(false);
-    check!("deps hostInfo 返回 dependsOn=[demo-echo]", deps_list);
-
-    // 验证 demo-echo 也已加载（递归 ensure_loaded 副作用）
-    // 注：检查 loaders map 在外部无法直接访问，但下一步 callEcho 调用 demo-echo 会失败如果未加载
-
-    // 跨插件调用：demo-deps.callEcho → demo-echo.echo
-    let r = mgr.invoke(deps_id, "callEcho", serde_json::json!({ "message": "e2e-cross-call" }));
-    check!("deps.callEcho ok=true（跨插件调用成功）", r.ok);
-    let cross_call_sent = r.data.as_ref()
-        .and_then(|d| d.get("sent"))
-        .and_then(|v| v.as_str()) == Some("e2e-cross-call");
-    check!("deps.callEcho sent=e2e-cross-call", cross_call_sent);
-    let cross_call_recv = r.data.as_ref()
-        .and_then(|d| d.get("received"))
-        .and_then(|v| if v.is_object() { Some(true) } else { None })
-        .unwrap_or(false);
-    check!("deps.callEcho received 是对象（demo-echo.echo 返回）", cross_call_recv);
-
-    // 跨插件调用：demo-deps.callAdd → demo-echo.add
-    let r = mgr.invoke(deps_id, "callAdd", serde_json::json!({ "a": 7, "b": 8 }));
-    check!("deps.callAdd ok=true", r.ok);
-    let add_sum_ok = r.data.as_ref()
-        .and_then(|d| d.get("echoResult"))
-        .and_then(|e| e.get("sum"))
-        .and_then(|v| v.as_f64()) == Some(15.0);
-    check!("deps.callAdd demo-echo.add 返回 sum=15.0", add_sum_ok);
+    // 夹具 zip 留在临时目录没意义
+    let _ = std::fs::remove_file(&zip_path);
 
     println!("[E2E] {}/{} 通过", passed, passed + failed);
     if failed > 0 {
-        println!("[E2E] {} 项失败", failed);
+        println!("[E2E] {failed} 项失败");
     }
+    failed == 0
 }

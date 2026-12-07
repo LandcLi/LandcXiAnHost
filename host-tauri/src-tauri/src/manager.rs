@@ -142,7 +142,10 @@ pub struct PluginDetail {
 }
 
 pub struct PluginManager {
-    app: AppHandle,
+    /// `None` = 无头模式（`--e2e` 用）。窗口相关操作变成空操作，
+    /// 其余路径（安装 / 授权 / 加载 / invoke / 卸载）完全相同。
+    /// 做成 Option 而不是另写一个 manager：自测要验的正是这两条共用的代码。
+    app: Option<AppHandle>,
     plugins_root: PathBuf,
     data_root: PathBuf,
     /// 用户级插件偏好存储路径（<appDataDir>/plugin-prefs.json）
@@ -172,6 +175,17 @@ impl PluginManager {
             .path()
             .app_data_dir()
             .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("landc-xian-host"));
+        Self::with_root(Some(app), data_dir)
+    }
+
+    /// 无头构造：不持有 `AppHandle`，供 `--e2e` 在**不建窗口**的前提下跑同一套代码。
+    /// 这条路径能存在，才是「自测跑得起来」的前提 —— 之前它挂在 setup 里，
+    /// 而非交互会话里连窗口都建不出来，于是自测一步都走不到。
+    pub fn headless(data_dir: PathBuf) -> Self {
+        Self::with_root(None, data_dir)
+    }
+
+    fn with_root(app: Option<AppHandle>, data_dir: PathBuf) -> Self {
         let plugins_root = data_dir.join("plugins");
         let data_root = data_dir.join("plugin-data");
         let prefs_path = data_dir.join("plugin-prefs.json");
@@ -190,7 +204,10 @@ impl PluginManager {
     }
 
     pub fn host_version(&self) -> String {
-        self.app.package_info().version.to_string()
+        match &self.app {
+            Some(a) => a.package_info().version.to_string(),
+            None => env!("CARGO_PKG_VERSION").to_string(),
+        }
     }
 
     pub fn plugin_dir(&self, id: &str) -> PathBuf {
@@ -420,17 +437,37 @@ impl PluginManager {
             .map_err(|e| ManifestError::new(e.to_string()))
     }
 
-    pub fn uninstall(&self, id: &str, purge_data: bool) {
+    /// 卸载。`force=false` 时若还有插件依赖它，**返回 Err 且什么都不动**
+    /// （不关窗、不卸载加载器）—— 用户点一下「卸载」不该产生任何副作用。
+    ///
+    /// 这里以前是 `fn uninstall(...)`，core 的拒绝被 `eprintln` 吞掉，
+    /// 命令照样 `return true`：用户看到「已卸载」，插件还在。
+    pub fn uninstall(&self, id: &str, purge_data: bool, force: bool) -> Result<(), String> {
+        // 先在磁盘上判（core 的同一个函数），再动加载器：
+        // 反过来的话，拒绝卸载会顺手把插件从内存里踢掉，形成一次「没卸载但停止运行」。
+        if !force {
+            let deps = host_core::install::dependents_of(&self.plugins_root, id);
+            if !deps.is_empty() {
+                return Err(format!(
+                    "插件 {id} 还有插件依赖它：{}。先卸载它们，或强制卸载。",
+                    deps.join("、")
+                ));
+            }
+        }
         self.close_windows(id);
         self.deactivate_force(id);
         // 目录删除走 core：id 是不可信输入（它来自前端 invoke 参数），
         // 直接 `plugins_root.join(id)` 会让 `..` 删到 plugins 目录外面去。
-        if let Err(e) = host_core::install::uninstall(&self.plugins_root, id) {
-            eprintln!("[uninstall] {id}: {e}");
-        }
+        let del = if force {
+            host_core::install::uninstall_force(&self.plugins_root, id)
+        } else {
+            host_core::install::uninstall(&self.plugins_root, id)
+        };
+        del.map_err(|e| e.to_string())?;
         if purge_data {
             let _ = fs::remove_dir_all(self.data_dir_of(id));
         }
+        Ok(())
     }
 
     // ---------- 用户授权（grants.json，判定在 host-core）----------
@@ -789,13 +826,17 @@ impl PluginManager {
 
     fn close_windows(&self, id: &str) {
         let label = format!("plugin-{}", id.replace('.', "-"));
-        if let Some(win) = self.app.get_webview_window(&label) {
+        let Some(app) = &self.app else { return };
+        if let Some(win) = app.get_webview_window(&label) {
             let _ = win.destroy();
         }
     }
 
     fn is_running(&self, id: &str) -> bool {
-        self.app.get_webview_window(&format!("plugin-{id}")).is_some()
+        self.app
+            .as_ref()
+            .map(|a| a.get_webview_window(&format!("plugin-{id}")).is_some())
+            .unwrap_or(false)
     }
 
     // ---------- 嵌入视图：返回完整内联 HTML（绕过 iframe 跨域问题） ----------
