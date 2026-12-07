@@ -513,6 +513,16 @@ fn show_error(app: &AppHandle, title: &str, body: &str) {
 /// zip 是手写的（stored，不压缩）：为「造两个条目的夹具」引入 flate2
 /// 不值得 —— 安装器读 stored 与 deflate 是同一套代码。
 fn e2e_fixture_zip() -> Result<(std::path::PathBuf, String), String> {
+    e2e_fixture_zip_with("0.0.1", r#"{"fs":["write"]}"#)
+}
+
+/// 同 [`e2e_fixture_zip`]，但版本与权限可指定 —— 用来造「升级后权限变宽」的包。
+/// 文件名带上版本：两次调用不能互相覆盖（同一个临时路径会让第二条断言
+/// 装到的还是第一份包，而它看起来完全正常）。
+fn e2e_fixture_zip_with(
+    version: &str,
+    perms_json: &str,
+) -> Result<(std::path::PathBuf, String), String> {
     let dll = std::env::var("XIANHOST_FIXTURE_DLL")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| {
@@ -531,13 +541,16 @@ fn e2e_fixture_zip() -> Result<(std::path::PathBuf, String), String> {
     } else {
         "libminimal_plugin.so"
     };
-    // 只声明 fs.write：这样 `relay:fs.write` 该放行、`relay:fs.read`
+    // 默认只声明 fs.write：这样 `relay:fs.write` 该放行、`relay:fs.read`
     // 该被拒 —— 一条声明能同时验闸门的两个方向。
     let manifest = format!(
-        r#"{{"id":"{id}","name":"E2E Echo","version":"0.0.1","platforms":["{platform}"],"entry":"{bin}","binary":{{"{platform}":"{bin}"}},"permissions":{{"fs":["write"]}}}}"#
+        r#"{{"id":"{id}","name":"E2E Echo","version":"{version}","platforms":["{platform}"],"entry":"{bin}","binary":{{"{platform}":"{bin}"}},"permissions":{perms_json}}}"#
     );
 
-    let zip = std::env::temp_dir().join(format!("xianhost-e2e-{}.zip", std::process::id()));
+    let zip = std::env::temp_dir().join(format!(
+        "xianhost-e2e-{}-{version}.zip",
+        std::process::id()
+    ));
     write_stored_zip(
         &zip,
         &[("manifest.json", manifest.as_bytes()), (bin, &bytes)],
@@ -828,6 +841,71 @@ pub fn run_e2e(mgr: &PluginManager) -> bool {
         "插件自报的错误码被原样带出（NO_METHOD）",
         r.error.as_ref().map(|e| e.code.as_str()) == Some("NO_METHOD")
     );
+
+    // ---- 6b. 升级把权限变宽：旧授权不顶用 ----
+    // 这是「绑指纹而不是绑版本」这条设计的兑现处（D079）。按版本记的话，
+    // 0.0.1 → 0.0.2 是一次「正常升级」，用户不会被告知多了 fs:read。
+    let widened = match e2e_fixture_zip_with("0.0.2", r#"{"fs":["write","read"]}"#) {
+        Ok((z, _)) => Some(z.to_string_lossy().into_owned()),
+        Err(e) => {
+            check!(format!("造不出「权限变宽」的包: {e}"), false);
+            None
+        }
+    };
+    if let Some(z) = widened {
+        let up = mgr.install_from_zip(&z);
+        check!("同 id 覆盖安装（0.0.1 → 0.0.2）成功", up.is_ok());
+        match up {
+            Ok(m) => check!("覆盖安装后的版本是 0.0.2", m.version == "0.0.2"),
+            Err(e) => check!(format!("覆盖安装失败: {}", e.message), false),
+        }
+
+        let after_up = mgr.consent_of(&plugin_id);
+        let added_up: Vec<String> = match &after_up {
+            Ok(host_core::grant::Consent::Needed { added, .. }) => added.clone(),
+            _ => Vec::new(),
+        };
+        check!(
+            "权限变宽后状态回到 needed",
+            matches!(after_up, Ok(host_core::grant::Consent::Needed { .. }))
+        );
+        check!(
+            "needed 里指出新增的是 fs:read",
+            added_up.iter().any(|a| a == "fs:read")
+        );
+        check!(
+            "只加了权限不该被当成「移除」",
+            matches!(&after_up, Ok(host_core::grant::Consent::Needed { removed, .. }) if removed.is_empty())
+        );
+
+        let blocked_up = mgr.invoke(&plugin_id, "echo", serde_json::json!({ "message": "x" }));
+        check!("旧授权不顶用：变宽后 invoke 被拒", !blocked_up.ok);
+        check!(
+            "拒绝理由仍说「尚未授权」",
+            blocked_up
+                .error
+                .as_ref()
+                .map(|e| e.message.contains("尚未授权"))
+                .unwrap_or(false)
+        );
+
+        // 同意之后要真的恢复（否则上面那条「被拒」可能只是因为升级把插件弄坏了）
+        let _ = mgr.decide_consent(&plugin_id, true);
+        let after_ok = mgr.invoke(&plugin_id, "echo", serde_json::json!({ "message": "v2" }));
+        check!("重新确认变宽的权限后能跑（正对照）", after_ok.ok);
+        check!(
+            "跑的是新版本装的那份（fs.read 现在也放行）",
+            {
+                let r = mgr.invoke(&plugin_id, "relay:fs.read", serde_json::json!({ "path": "e2e.txt" }));
+                r.data
+                    .as_ref()
+                    .and_then(|d| d.get("host"))
+                    .and_then(|h| h.get("ok"))
+                    .and_then(|v| v.as_bool())
+                    == Some(true)
+            }
+        );
+    }
 
     // ---- 7. 依赖保护（D080）----
     // 造一个依赖者目录：只写 manifest，声明 dependencies，就够拦住了。
