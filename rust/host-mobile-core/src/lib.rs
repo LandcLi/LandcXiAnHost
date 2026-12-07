@@ -52,6 +52,110 @@ pub struct Runtime {
     /// 一切返回 NO_MANIFEST。宁可全拒，也不能因为「Dart 忘了调 set_manifest」
     /// 而变成全放行。
     manifest: Option<PluginManifest>,
+    /// 本轮加载时给插件的那对 `(ctx, 函数指针)` —— 指向下面这个 Box 里的
+    /// `LocalHost`，不是 Dart 的。**必须和 `plugin` 同生共死**：插件手里存着
+    /// 这个指针，实例还活着时它就不能被释放。
+    local: Option<Box<LocalHost>>,
+}
+
+/// 转发用的 ctx：核心里能自己答的（`fs`）自己答，剩下的交给 Dart。
+///
+/// 为什么要包一层：原来 `(ctx, fn)` 是 Dart 的 `NativeCallable`，插件调
+/// `fs.read` 会一路落到 Dart 壳里，而壳里只有 `core.*` 和一句
+/// `NOT_IMPLEMENTED` —— 声明了 `permissions.fs` 的插件在移动端什么也做不了。
+/// 把 `fs` 挪进 core 之后，两端跑的是同一份实现（`host_core::hostcall`），
+/// 桌面与手机不会再各长一套。
+struct LocalHost {
+    data_dir: std::path::PathBuf,
+    perms: host_core::manifest::Permissions,
+    /// 有没有**已校验**的 manifest。没有时除 `core.*` 外一律 `NO_MANIFEST` ——
+    /// 与 `xianhost_gate` 保持同一个码，否则同一个拒绝在两条路径上说法不同。
+    has_manifest: bool,
+    dart_ctx: usize,
+    dart_call: HostCallFn,
+}
+
+fn envelope_ok(v: &serde_json::Value) -> String {
+    serde_json::json!({ "ok": true, "data": v }).to_string()
+}
+
+fn envelope_err(code: &str, message: &str) -> String {
+    serde_json::json!({ "ok": false, "error": { "code": code, "message": message } }).to_string()
+}
+
+/// 插件的 `host_call` 落到这里：先过闸门，再看是不是核心里能答的，最后才转给 Dart。
+///
+/// 闸门放在这里而不是等 Dart 调 `xianhost_gate`：Dart 忘调一次就是全放行，
+/// 而这种「忘调」不会有任何报错。判定仍然只有一份（`host_core::perm::check`），
+/// 这里只是把它放在必经之路上。
+unsafe extern "C" fn host_call_local(
+    ctx: *mut c_void,
+    method: *const c_char,
+    params: *const c_char,
+    out: *mut c_char,
+    out_len: usize,
+) -> usize {
+    let Some(local) = (ctx as *const LocalHost).as_ref() else {
+        return write_out(out, out_len, &envelope_err("NO_CTX", "host_call 的 ctx 为空"));
+    };
+    let m = read_str(method).unwrap_or_default();
+    let raw = read_str(params).unwrap_or_else(|| "{}".to_string());
+    let p: serde_json::Value = serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+
+    if !local.has_manifest && !ALWAYS_ALLOWED.contains(&m.as_str()) {
+        return write_out(
+            out,
+            out_len,
+            &envelope_err("NO_MANIFEST", "未设置 manifest，除 core.* 外一律拒绝"),
+        );
+    }
+    let (ns, op) = match perm::check(&local.perms, &m, &p) {
+        Ok(x) => x,
+        Err(d) => {
+            return write_out(out, out_len, &envelope_err(d.code(), &d.message()));
+        }
+    };
+    let host = host_core::hostcall::FsHost::new(&local.data_dir);
+    match host.dispatch(ns, op, &p) {
+        Some(Ok(v)) => write_out(out, out_len, &envelope_ok(&v)),
+        Some(Err(e)) => write_out(out, out_len, &envelope_err(e.code, &e.message)),
+        // 核心不认识这个命名空间（db/http/ui/plugin…）：原样交给 Dart，
+        // 由壳自己实现 —— 注入式设计对这部分仍然成立。
+        None => (local.dart_call)(
+            local.dart_ctx as *mut c_void,
+            method,
+            params,
+            out,
+            out_len,
+        ),
+    }
+}
+
+impl Runtime {
+    /// 给这次加载准备好的 bridge：ctx 指向 `self.local` 里的 `LocalHost`。
+    ///
+    /// 顺序不能反：先把 Box 放进 `Runtime`（堆地址稳定），再取它的指针 ——
+    /// 反过来先取指针再移动 Box 就是悬垂指针，而它只在插件真调 host_call 时炸。
+    fn make_bridge(
+        &mut self,
+        data_dir: &str,
+        perms: host_core::manifest::Permissions,
+        has_manifest: bool,
+    ) -> HostBridge {
+        let Some(dart) = self.bridge else {
+            return HostBridge { ctx: 0, call: no_host_call };
+        };
+        let boxed = Box::new(LocalHost {
+            data_dir: std::path::PathBuf::from(data_dir),
+            perms,
+            has_manifest,
+            dart_ctx: dart.ctx,
+            dart_call: dart.call,
+        });
+        let ctx = (&*boxed as *const LocalHost) as *mut c_void as usize;
+        self.local = Some(boxed);
+        HostBridge { ctx, call: host_call_local }
+    }
 }
 
 impl Runtime {
@@ -61,6 +165,7 @@ impl Runtime {
             bridge: call.map(|c| HostBridge { ctx: ctx as usize, call: c }),
             last: None,
             manifest: None,
+            local: None,
         }
     }
 }
@@ -163,7 +268,15 @@ pub unsafe extern "C" fn xianhost_load(
         };
         let data_dir = read_str(data_dir).unwrap_or_default();
         let config = read_str(config).unwrap_or_else(|| "{}".to_string());
-        let bridge = rt.bridge.unwrap_or(HostBridge { ctx: 0, call: no_host_call });
+        // 这里给插件的不是 Dart 的 (ctx, fn)，而是核心里那层转发（见 LocalHost）。
+        // 没 manifest 就用空权限（fail-closed），不给「还没 set_manifest」留口子。
+        let perms = rt
+            .manifest
+            .as_ref()
+            .map(|m| m.permissions.clone())
+            .unwrap_or_default();
+        let has_manifest = rt.manifest.is_some();
+        let bridge = rt.make_bridge(&data_dir, perms, has_manifest);
         PluginInstance::load(&path, &data_dir, &config, bridge)
             .map_err(|e| (e.code.code(), e.message))
     }));
@@ -301,7 +414,7 @@ pub unsafe extern "C" fn xianhost_set_manifest(
         }
     };
 
-    match validate_manifest(&parsed, &host_version) {
+    let outcome = match validate_manifest(&parsed, &host_version) {
         Ok(m) => {
             rt.manifest = Some(m);
             rt.last = None;
@@ -311,7 +424,24 @@ pub unsafe extern "C" fn xianhost_set_manifest(
             rt.last = Some((311, "MANIFEST_REJECTED", e.message));
             311
         }
+    };
+    // 插件可能**已经加载**了（ABI 允许先 load 再 set_manifest）。加载时给它的
+    // ctx 里存的是当时的权限快照，不同步的话，之后 set_manifest 就只改了
+    // `rt.manifest`、插件手里的那份还是旧的 —— 表现为「刚设的权限不生效」，
+    // 或者更糟：311 之后仍然按旧权限放行。
+    if let Some(local) = rt.local.as_mut() {
+        match rt.manifest.as_ref() {
+            Some(m) => {
+                local.perms = m.permissions.clone();
+                local.has_manifest = true;
+            }
+            None => {
+                local.perms = host_core::manifest::Permissions::default();
+                local.has_manifest = false;
+            }
+        }
     }
+    outcome
 }
 
 /// 权限闸门。返回 `{"allow":true,"ns":..,"op":..}` 或
@@ -581,7 +711,10 @@ pub unsafe extern "C" fn xianhost_load_installed(
                 format!("插件 {} 尚未授权，装载前需要用户同意", inst.id),
             ));
         }
-        let bridge = rt.bridge.unwrap_or(HostBridge { ctx: 0, call: no_host_call });
+        // manifest 在这一步才拿到（resolve_installed 读的），所以权限从这里传进去；
+        // 不能用 rt.manifest —— 它要等下面 `Ok(..)` 才被赋值。
+        let perms = inst.manifest.permissions.clone();
+        let bridge = rt.make_bridge(&inst.data_dir.to_string_lossy(), perms, true);
         let instance = PluginInstance::load(
             &inst.binary.to_string_lossy(),
             // 数据目录与安装目录分开（见 `install::data_dir`）：这里原来传的是

@@ -256,38 +256,43 @@ void main() {
     expect(denied.toString(), contains('manifest'));
 
     // 关键：应用层一次都没被调到 —— 拒绝必须发生在 handler 之前，
-    // 否则 handler 里可能已经读了文件才被拒
+    // 否则 handler 里可能已经读了文件才被拒。
+    // 注意 `hostDeniedCount` 现在是 0：闸门在**核心里**（host_call 转发的第一层），
+    // Dart 的 `_dispatchHostCall` 根本没进去。比原来更强的断言。
     expect(seen.length, 1, reason: 'fs.read 不该走到应用 handler: $seen');
-    expect(hostDeniedCount, 1);
+    expect(hostDeniedCount, 0, reason: '拒绝该发生在核心里，不是 Dart 那层');
   });
 
-  test('声明了 fs.own 后同一个调用变成放行，且参数原样到应用层', () {
+  // 这里用 `clipboard` 而不是 `fs`：`fs` 现在由**核心**实现（`host_core::hostcall`），
+  // 根本不会走到应用层 —— 用 `fs` 验「参数原样到应用层」会验成「核心自己处理了」。
+  // clipboard 仍然是注入的，正好用来验「闸门放行 + 参数原样送达」。
+  test('声明了 clipboard.own 后同一个调用变成放行，且参数原样到应用层', () {
     expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
-    expect(rt.setManifest(_manifest('{"fs": ["own"]}')), 0, reason: '${rt.lastError()}');
+    expect(rt.setManifest(_manifest('{"clipboard": ["own"]}')), 0, reason: '${rt.lastError()}');
 
-    final env = rt.invoke('relay:fs.read', {'path': '/data/plugin/a.txt'});
+    final env = rt.invoke('relay:clipboard.copy', {'text': '你好'});
     final got = (env['data'] as Map)['host'] as Map;
     expect(got['pong'], true, reason: '声明过就该放行: $got');
 
-    expect(seen.single.$1, 'fs.read');
-    expect((seen.single.$2 as Map)['path'], '/data/plugin/a.txt');
+    expect(seen.single.$1, 'clipboard.copy');
+    expect((seen.single.$2 as Map)['text'], '你好');
     expect(hostDeniedCount, 0);
   });
 
   test('声明之外的命名空间仍然拒，且理由里带声明列表', () {
     expect(rt.load(_debugLib('minimal_plugin.dll')), 0);
-    expect(rt.setManifest(_manifest('{"fs": ["own"]}')), 0);
+    expect(rt.setManifest(_manifest('{"clipboard": ["own"]}')), 0);
 
-    final env = rt.invoke('relay:clipboard.read', {});
+    final env = rt.invoke('relay:db.query', {});
     final denied = (env['data'] as Map)['host'] as Map;
     expect(denied['ok'], false);
     expect((denied['error'] as Map)['code'], 'PERMISSION_DENIED');
-    expect(denied.toString(), contains('permissions.clipboard'));
+    expect(denied.toString(), contains('permissions.db'));
     expect(seen, isEmpty);
 
-    // 同一份 manifest 下 fs.read 仍然是通的（不是整体变成拒绝）
-    rt.invoke('relay:fs.read', {'path': 'x'});
-    expect(seen.single.$1, 'fs.read');
+    // 同一份 manifest 下 clipboard 仍然是通的（不是整体变成拒绝）
+    rt.invoke('relay:clipboard.read', {});
+    expect(seen.single.$1, 'clipboard.read');
   });
 
   test('http 按域名白名单判，路径里的域名骗不过去', () {
@@ -870,6 +875,56 @@ void main() {
     expect(rt.abi, 3, reason: '升级完实例没了？');
     expect(rt.invoke('echo', {'s': 'v2'})['ok'], true,
         reason: '升级完调不动了 —— 那用户看到的就是「升完就坏」');
+  });
+
+  // ---------- fs 落在核心里 ----------
+  //
+  // 这一段以前在移动端是空的：插件调 `fs.write` 会一路落到 Dart 壳，
+  // 拿到 `NOT_IMPLEMENTED` —— 声明了 `permissions.fs` 却什么也做不了。
+  // 现在 `fs` 在 `host_core::hostcall`（桌面与手机同一份），核心里那层转发
+  // 先过闸门再分派。下面的断言都是「插件视角」：只调 relay，不碰内部 API。
+
+  test('fs 在核心里：relay:fs.write 真的写进 .data，越界与非声明都被拒', () {
+    final root = Directory.systemTemp.createTempSync('xh-fs');
+    final plugins = '${root.path}${Platform.pathSeparator}plugins';
+    addTearDown(() {
+      try {
+        rt.unload();
+      } catch (_) {}
+      try {
+        root.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    // 只声明 write：read 必须被拦，这样同一条用例能验闸门的两个方向
+    final zip = _zipPlugin(root, permsJson: '{"fs": ["write"]}');
+    final ins = rt.install(zip, plugins);
+    final id = ins['id'] as String;
+    expect(rt.grant(plugins, id, allow: true)['ok'], true);
+    expect(rt.installAndLoad(zip, plugins), 0, reason: '${rt.lastError()}');
+
+    Map<String, Object?> host(Map<String, Object?> env) =>
+        ((env['data'] as Map)['host'] as Map).cast<String, Object?>();
+    Map<String, Object?> innerErr(Map<String, Object?> env) =>
+        (host(env)['error'] as Map).cast<String, Object?>();
+
+    final w = rt.invoke('relay:fs.write', {'path': 'note.txt', 'text': '你好'});
+    expect(host(w)['ok'], true, reason: '核心里该有 fs.write 了: $w');
+    final dataDir = ins['dataDir'] as String;
+    final f = File('$dataDir${Platform.pathSeparator}note.txt');
+    expect(f.existsSync(), true, reason: '报告成功但文件不在 $dataDir');
+    expect(f.readAsStringSync(), '你好');
+
+    // 拒绝方向：只声明了 write
+    final r = rt.invoke('relay:fs.read', {'path': 'note.txt'});
+    expect(host(r)['ok'], false, reason: '没声明 read 却放行了: $r');
+    expect(innerErr(r)['code'], 'PERMISSION_DENIED');
+
+    // 沙箱：`..` 一律拒（这条判据在 host-core，两端共用）
+    final esc = rt.invoke('relay:fs.write', {'path': '../escaped.txt', 'text': 'x'});
+    expect(host(esc)['ok'], false, reason: '越界写放行了: $esc');
+    expect(innerErr(esc)['code'], 'PATH_FORBIDDEN');
+    expect(File('${root.path}${Platform.pathSeparator}escaped.txt').existsSync(), false,
+        reason: '拒绝之前已经把文件写出去了');
   });
 
   // ---------- 重启后重新打开 ----------

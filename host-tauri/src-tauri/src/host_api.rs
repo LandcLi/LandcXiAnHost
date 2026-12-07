@@ -291,86 +291,23 @@ impl HostApi {
 
     // ---------- FS ----------
     /// 把相对路径解析为绝对路径，校验仍在插件数据目录内
-    fn resolve_fs_path(&self, plugin_id: &str, rel: &str) -> Result<PathBuf, HostError> {
-        let data_dir = self.app_data_dir.join("plugin-data").join(plugin_id);
-        let _ = std::fs::create_dir_all(&data_dir);
-        if rel.contains("..") {
-            return Err(HostError::new("PATH_FORBIDDEN", "路径不得包含 .."));
-        }
-        let abs = data_dir.join(rel);
-        // canonicalize 防符号链接逃逸。
-        //
-        // **两边都要去掉 Windows 的 `\\?\` 前缀再比。** 目标文件往往还不存在
-        // （写新文件就是这种情况），`canonicalize` 失败后只能回落到未规范化的
-        // `abs`；而 `data_dir` 是存在的、规范化后带 `\\?\` 前缀 —— 两个路径
-        // 一个带前缀一个不带，`starts_with` 永远为假，于是「写新文件」100% 报
-        // PATH_FORBIDDEN，而「写已存在的文件」正常。这个不对称只有真跑一次
-        // 才看得见（本仓库的 e2e 就是这么抓到的）。
-        let canon_data = data_dir.canonicalize().unwrap_or_else(|_| data_dir.clone());
-        let canon_abs = abs.canonicalize().unwrap_or_else(|_| abs.clone());
-        if !host_core::path::is_within(&canon_data, &canon_abs) {
-            return Err(HostError::new("PATH_FORBIDDEN", "path 超出插件数据目录"));
-        }
-        Ok(abs)
+    /// `fs` 的实现搬进了 `host_core::hostcall` —— 这里只剩「数据目录在哪」。
+    ///
+    /// 原来这段（resolve + read/write/list/stat，约 80 行）只长在桌面壳里，
+    /// 移动端因此完全没有 fs：插件调 `fs.read` 一路落到 Dart 壳，拿到
+    /// `NOT_IMPLEMENTED`。同一件事两种实现，其中一种不存在（D089）。
+    fn fs_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
+        let host = host_core::hostcall::FsHost::new(self.plugin_data_dir(plugin_id));
+        host.dispatch("fs", op, &params)
+            .unwrap_or_else(|| Err(host_core::hostcall::HostCallError::new(
+                "UNKNOWN_NS", "fs_op 收到的不是 fs 命名空间",
+            )))
+            .map_err(|e| HostError::new(e.code, e.message))
     }
 
-    fn fs_op(&self, plugin_id: &str, op: &str, params: Value) -> Result<Value, HostError> {
-        match op {
-            "read" => {
-                let rel = params.get("path").and_then(|v| v.as_str())
-                    .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 path"))?;
-                let abs = self.resolve_fs_path(plugin_id, rel)?;
-                let text = std::fs::read_to_string(&abs)
-                    .map_err(|e| HostError::new("IO", format!("read: {e}")))?;
-                Ok(serde_json::json!({ "text": text, "size": text.len() }))
-            }
-            "write" => {
-                let rel = params.get("path").and_then(|v| v.as_str())
-                    .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 path"))?;
-                let text = params.get("text").and_then(|v| v.as_str())
-                    .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 text"))?;
-                let abs = self.resolve_fs_path(plugin_id, rel)?;
-                if let Some(p) = abs.parent() {
-                    let _ = std::fs::create_dir_all(p);
-                }
-                std::fs::write(&abs, text)
-                    .map_err(|e| HostError::new("IO", format!("write: {e}")))?;
-                Ok(serde_json::json!({ "written": true, "size": text.len() }))
-            }
-            "list" => {
-                let rel = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                let abs = self.resolve_fs_path(plugin_id, rel)?;
-                let mut entries = Vec::new();
-                if abs.is_dir() {
-                    for e in std::fs::read_dir(&abs)
-                        .map_err(|e| HostError::new("IO", format!("list: {e}")))?
-                    {
-                        let e = e.map_err(|e| HostError::new("IO", format!("entry: {e}")))?;
-                        let meta = e.metadata().ok();
-                        entries.push(serde_json::json!({
-                            "name": e.file_name().to_string_lossy(),
-                            "isDir": meta.as_ref().map(|m| m.is_dir()).unwrap_or(false),
-                            "isFile": meta.as_ref().map(|m| m.is_file()).unwrap_or(false),
-                            "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                        }));
-                    }
-                }
-                Ok(serde_json::json!({ "entries": entries }))
-            }
-            "stat" => {
-                let rel = params.get("path").and_then(|v| v.as_str())
-                    .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 path"))?;
-                let abs = self.resolve_fs_path(plugin_id, rel)?;
-                let meta = std::fs::metadata(&abs);
-                Ok(serde_json::json!({
-                    "exists": meta.is_ok(),
-                    "isFile": meta.as_ref().map(|m| m.is_file()).unwrap_or(false),
-                    "isDir": meta.as_ref().map(|m| m.is_dir()).unwrap_or(false),
-                    "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                }))
-            }
-            _ => Err(HostError::new("UNKNOWN_OP", format!("未知 fs 操作: {op}"))),
-        }
+    /// 桌面这边的插件数据目录：`<app_data>/plugin-data/<id>`。
+    fn plugin_data_dir(&self, plugin_id: &str) -> PathBuf {
+        self.app_data_dir.join("plugin-data").join(plugin_id)
     }
 
     // ---------- HTTP ----------

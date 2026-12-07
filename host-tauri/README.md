@@ -116,6 +116,10 @@ npm run tauri:build
 
 ## 架构要点
 
+- **`fs` 在核心里**（`host_core::hostcall`，D089）：`host_api::fs_op` 只负责
+  把「数据目录在哪」告诉它。原来这段（resolve + read/write/list/stat，约 80 行）
+  是桌面独有的私有实现，移动端因此完全没有 `fs` —— 插件调 `fs.read` 拿到
+  `NOT_IMPLEMENTED`，而界面上一个报错都没有。
 - **统一 C ABI**（v2.1，缓冲区模式）：`plugin_init` / `plugin_invoke(method, params, out, out_len)` / `plugin_dispose`。宿主提供缓冲区，跨边界零内存所有权转移。
 - **libloading 直连**：宿主直接 dlopen 插件 cdylib 调 C ABI，无中间层。
 - **plugin:// 自定义协议**：安全加载插件 webui 静态资源，防路径逃逸。

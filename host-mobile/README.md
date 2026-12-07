@@ -144,6 +144,7 @@ manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一�
 | 依赖保护：有插件依赖时拒绝卸载（314 且带依赖者 id），`_force` 才删 | |
 | 卸载正在跑的那个：先停实例再删（Windows 上 DLL 映射着时删不掉）；被 314 拒绝时**不**停实例 | Android 上「`unlink` 成功但实例还活着」那条分支（Windows 上第一次尝试必失败，走不到） |
 | 升级正在跑的那个：装得进去、装完还能调（覆盖安装靠 `rename` 挪开旧目录，不是先删） | 跑的是**新二进制**这一点（夹具只有一份二进制，`pluginId` 读 manifest，证不了 dlopen 的是新文件） |
+| `fs` 在核心里：`relay:fs.write` 真的写进 `.data/<id>`，未声明的 `read` 被拒（`PERMISSION_DENIED`），`..` 被拒（`PATH_FORBIDDEN`）且外面没有落文件 | 真机上的文件权限（同一份代码，路径未验） |
 | 重启后重新打开：`loadInstalled` 读回 manifest+binary，未授权仍 313 | |
 | 交叉编译 arm64-v8a / x86_64，19+3 个导出符号齐 | |
 | APK 里两个 ABI 都有 `.so`，`kernel_blob` 含 `relay:fs.read` 与 `xianhost_gate` | |
@@ -154,6 +155,22 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
 `Unable to find suitable Visual Studio toolchain`（`flutter doctor` 的 VS 检查也被
 沙箱拦了 `reg.exe`），所以**这条路本机走不通**，代码留在 `app/integration_test/`，
 换一台有 VS 的机器能直接跑。
+
+## host_call 现在分两层
+
+| 层 | 谁实现 | 有哪些 |
+| --- | --- | --- |
+| 核心（`host_core::hostcall`） | 两端同一份 Rust | `fs`（read/write/list/stat + 沙箱） |
+| 注入（`HostBridge`） | 桌面 `host_api` / 移动 Dart 壳 | `db` `http` `clipboard` `notify` `kv` `ui` `plugin` `core` |
+
+移动端的 `xianhost_load` 给插件的**不是** Dart 的 `(ctx, fn)`，而是核心里那层
+转发（`LocalHost`）：先过 `perm::check`，再看是不是核心里能答的，剩下才转给 Dart。
+闸门放在这里是因为 Dart 忘调一次 `xianhost_gate` 就是全放行，而那种「忘调」
+不会有任何报错。
+
+**为什么 `fs` 要进核心**：它原来只长在桌面壳里（约 80 行私有方法）。移动端因此
+完全没有 `fs` —— 声明了 `permissions.fs` 的插件调 `fs.read` 会一路落到 Dart 壳，
+拿到 `NOT_IMPLEMENTED`。同一件事两种实现，其中一种不存在。
 
 ## 已经踩过的坑
 
