@@ -105,7 +105,7 @@ fn safe_rel(name: &str) -> Result<PathBuf, InstallError> {
 }
 
 /// 唯一的临时名来源：进程 id + 纳秒。够用且不引依赖。
-fn unique_suffix() -> String {
+pub(crate) fn unique_suffix() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -392,6 +392,11 @@ pub fn uninstall(plugins_root: &Path, id: &str) -> Result<(), InstallError> {
         return Err(InstallError::BadPackage(format!("{id} 未安装")));
     }
     fs::remove_dir_all(&dir).map_err(|e| InstallError::Io(format!("删 {dir:?}: {e}")))?;
+    // 授权记录跟着插件走。不在这里做的话，每个宿主都得自己记得删 ——
+    // 忘了删的后果不是「多一条垃圾」：下次装回同一个包，权限指纹一模一样，
+    // 宿主会认定「用户已经同意过」而跳过询问。目录删成功之后才清记录，
+    // 清失败也只影响那一条记录，不改变「已卸载」这个事实。
+    let _ = crate::grant::forget_after_uninstall(plugins_root, id);
     Ok(())
 }
 

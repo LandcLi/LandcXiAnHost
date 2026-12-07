@@ -16,7 +16,7 @@ pub const HOST_ABI: u32 = 3;
 /// 结构化权限声明：每个命名空间一组权限项
 /// - "own" / "own_data_dir" — 限定在自己命名空间（数据目录/plugin.db）
 /// - 显式条目（如 "https://api.github.com" / "read" / "write"）— 白名单
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Permissions {
     #[serde(default)]
