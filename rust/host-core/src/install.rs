@@ -53,15 +53,20 @@ pub enum InstallError {
     UnsafeEntry(String),
     /// manifest 声明了当前平台的二进制，但包里没有
     MissingBinary(String),
+    /// 还有别的插件依赖它 —— 删了会让依赖者打不开
+    HasDependents(Vec<String>),
 }
 
 impl InstallError {
     /// 3xx：311 = manifest 被拒（与 `HostErrorCode::ManifestRejected` 同值），
     /// 312 = 安装失败。分开的理由：前者用户可以改 manifest 重试，
     /// 后者要重新打包。
+    /// 314 单独给「还有插件依赖它」：这不是包装坏了（311/312），
+    /// 是「你得先决定那些依赖者怎么办」。混成 312 会让用户去重新打包。
     pub fn code(&self) -> u32 {
         match self {
             InstallError::ManifestRejected(_) => 311,
+            InstallError::HasDependents(_) => 314,
             _ => 312,
         }
     }
@@ -75,6 +80,9 @@ impl std::fmt::Display for InstallError {
             InstallError::ManifestRejected(m) => write!(f, "manifest 被拒: {m}"),
             InstallError::UnsafeEntry(m) => write!(f, "条目名非法: {m}"),
             InstallError::MissingBinary(m) => write!(f, "包内缺二进制: {m}"),
+            InstallError::HasDependents(ids) => {
+                write!(f, "还有插件依赖它: {}", ids.join(", "))
+            }
         }
     }
 }
@@ -379,7 +387,45 @@ pub fn list_installed(plugins_root: &Path) -> Result<Vec<PluginSummary>, Install
 /// **id 要当不可信输入处理。** 它最终会拼进路径，所以走一遍 `safe_rel`
 /// 并额外要求「就是一个名字」—— 否则 `uninstall("..")` 能把父目录删掉。
 /// 这不是假想的攻击面：id 来自界面输入、命令行参数、甚至另一个插件。
+/// 查出「谁依赖 [id]」。
+///
+/// 只看**已安装目录里的 manifest**，不看加载状态：依赖者此刻没加载，
+/// 不代表它下次打开时不缺东西。上一版桌面的检查只在「依赖者已加载」时
+/// 才拦（`check_unload_safe`），而那个函数根本没人调 —— 等于没保护。
+///
+/// 解析刻意宽松：只取 `dependencies` 的键名，不走 `validate_manifest`。
+/// 依赖者的 manifest 可能因为别的原因校验不过，但它声明的依赖关系仍然
+/// 是真实存在的，不能因为「它自己不健康」就把它依赖的东西删掉。
+pub fn dependents_of(plugins_root: &Path, id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(plugins_root) else { return out };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || name == id {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(p.join("manifest.json")) else { continue };
+        let Ok(raw) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        let Some(deps) = raw.get("dependencies").and_then(|d| d.as_object()) else { continue };
+        if deps.contains_key(id) {
+            out.push(name);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// 卸载插件。**默认不允许删掉「还有插件依赖它」的那个** —— 删了之后依赖者
+/// 下次打开会因为缺依赖而失败，而用户当时的动作看起来只是「卸载一个插件」。
+///
+/// 需要强行删时调 [uninstall_force]，把「我知道会连累谁」这个决定留在调用方
+/// （覆盖安装、撤销授权这类场景）。
 pub fn uninstall(plugins_root: &Path, id: &str) -> Result<(), InstallError> {
+    // 先做 id 的三道校验，再扫目录：非法的 id 不该触发任何磁盘遍历。
     let rel = safe_rel(id)?;
     if rel.components().count() != 1 {
         return Err(InstallError::UnsafeEntry(format!("id 必须是单个名字: {id}")));
@@ -387,7 +433,27 @@ pub fn uninstall(plugins_root: &Path, id: &str) -> Result<(), InstallError> {
     if id.starts_with('.') {
         return Err(InstallError::UnsafeEntry(format!("id 不能以 . 开头: {id}")));
     }
-    let dir = plugins_root.join(&rel);
+    let deps = dependents_of(plugins_root, id);
+    if !deps.is_empty() {
+        return Err(InstallError::HasDependents(deps));
+    }
+    remove_installed(plugins_root, id, &rel)
+}
+
+/// 不管依赖关系，直接删。[uninstall] 的强制版。
+pub fn uninstall_force(plugins_root: &Path, id: &str) -> Result<(), InstallError> {
+    let rel = safe_rel(id)?;
+    if rel.components().count() != 1 {
+        return Err(InstallError::UnsafeEntry(format!("id 必须是单个名字: {id}")));
+    }
+    if id.starts_with('.') {
+        return Err(InstallError::UnsafeEntry(format!("id 不能以 . 开头: {id}")));
+    }
+    remove_installed(plugins_root, id, &rel)
+}
+
+fn remove_installed(plugins_root: &Path, id: &str, rel: &Path) -> Result<(), InstallError> {
+    let dir = plugins_root.join(rel);
     if !dir.is_dir() {
         return Err(InstallError::BadPackage(format!("{id} 未安装")));
     }

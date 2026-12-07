@@ -341,7 +341,9 @@ fn 条目名非法时连目标目录都不创建() {
 
 // ---------- 列表 / 卸载 / 残留清理 ----------
 
-use host_core::install::{clean_residue, list_installed, uninstall};
+use host_core::install::{
+    clean_residue, dependents_of, list_installed, uninstall, uninstall_force,
+};
 
 fn install_ok(root: &Path) -> String {
     let zip = root.join("ok.zip");
@@ -509,4 +511,91 @@ fn 返回值里带着校验过的结构体() {
     assert_eq!(got.manifest.id, got.id);
     assert_eq!(got.manifest.version, got.version);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---------- 依赖保护 ----------
+//
+// 这一组钉的是：**删掉一个还有插件依赖它的东西，默认不允许**。
+// 上一版桌面有个 `check_unload_safe`，但调它的 `deactivate` 从没人调，
+// 而且它只在「依赖者已加载」时才拦 —— 等于没保护。判据搬到这里，
+// 只看磁盘上的 manifest（依赖者没加载也照样缺东西）。
+
+/// 直接往 plugins 目录里写一个插件目录（不走 zip），用来造依赖者。
+/// `manifest_extra` 原样拼进 manifest，便于造「不健康但声明了依赖」的形态。
+fn write_plugin_dir(plugins: &Path, id: &str, manifest_extra: &str) -> PathBuf {
+    let d = plugins.join(id);
+    std::fs::create_dir_all(&d).unwrap();
+    let p = current_platform();
+    let m = format!(
+        r#"{{"id":"{id}","name":"{id}","version":"1.0.0","platforms":["{p}"],"entry":"{bin}","binary":{{"{p}":"{bin}"}}{extra},"permissions":{{}}}}"#,
+        id = id,
+        p = p,
+        bin = bin_name(),
+        extra = manifest_extra
+    );
+    std::fs::write(d.join("manifest.json"), m).unwrap();
+    d
+}
+
+#[test]
+fn 有依赖者时拒绝卸载并说清是谁() {
+    let root = tmpdir("deps-block");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    write_plugin_dir(plugins, "landc.consumer", r#","dependencies":{"landc.demo-echo":">=0.1.0"}"#);
+
+    let e = uninstall(plugins, "landc.demo-echo").unwrap_err();
+    assert_eq!(e.code(), 314, "「有依赖者」要能与包装坏区分开: {e:?}");
+    match &e {
+        InstallError::HasDependents(ids) => assert_eq!(ids, &vec!["landc.consumer".to_string()]),
+        other => panic!("该报依赖者，实际 {other:?}"),
+    }
+    // 拒绝时目录必须还在 —— 先删后报等于已经造成了损坏
+    assert!(plugins.join("landc.demo-echo").is_dir(), "拒绝时不该已经删掉");
+
+    // 正对照：依赖者不在了就能卸，否则这条只是在验「永远拒」
+    uninstall(plugins, "landc.consumer").expect("删依赖者");
+    uninstall(plugins, "landc.demo-echo").expect("没有依赖者就该删得掉");
+}
+
+#[test]
+fn 依赖者的_manifest_自身不健康也算依赖() {
+    let root = tmpdir("deps-sick");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    // 缺 entry/binary：validate_manifest 会拒，但它的依赖声明仍是真的
+    let d = plugins.join("landc.sick");
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("manifest.json"),
+        r#"{"id":"landc.sick","name":"Sick","version":"1.0.0","dependencies":{"landc.demo-echo":">=0.1.0"}}"#,
+    )
+    .unwrap();
+
+    assert_eq!(dependents_of(plugins, "landc.demo-echo"), vec!["landc.sick".to_string()]);
+    let e = uninstall(plugins, "landc.demo-echo").unwrap_err();
+    assert!(matches!(e, InstallError::HasDependents(_)), "{e:?}");
+}
+
+#[test]
+fn 强制卸载无视依赖且不碰依赖者() {
+    let root = tmpdir("deps-force");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    write_plugin_dir(plugins, "landc.consumer", r#","dependencies":{"landc.demo-echo":">=0.1.0"}"#);
+
+    uninstall_force(plugins, "landc.demo-echo").expect("强制卸载");
+    assert!(!plugins.join("landc.demo-echo").exists());
+    assert!(plugins.join("landc.consumer").is_dir(), "不该顺手删依赖者");
+}
+
+#[test]
+fn 自指依赖不算依赖者也不锁住自己() {
+    let root = tmpdir("deps-self");
+    let plugins_s = install_ok(&root);
+    let plugins = Path::new(&plugins_s);
+    write_plugin_dir(plugins, "landc.self", r#","dependencies":{"landc.self":">=1"}"#);
+
+    assert!(dependents_of(plugins, "landc.self").is_empty(), "自己不算自己的依赖者");
+    uninstall(plugins, "landc.self").expect("自指依赖不能把自己锁死");
 }
