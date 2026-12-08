@@ -1283,3 +1283,48 @@ fn inject_postmessage_bridge(html: &mut String, plugin_id: &str) {
         html.push_str(&bridge);
     }
 }
+
+#[cfg(test)]
+mod web_entry_tests {
+    //! `ensure_web_entry` 的两条判据：**能打开的放行**、**不能打开的说明白去哪**。
+    //!
+    //! 为什么要有单测：这个函数守的是「点了按钮不要白屏」，而白屏只有真窗口里才看得见
+    //! （窗口级验证在 `tooling/window-verify.mjs`，CI 上跑不了）。文案本身可以在这里钉 ——
+    //! 窗口脚本验的是「界面里出现了这句话」，这里验的是「这句话说的是对的」。
+
+    use super::ensure_web_entry;
+    use host_core::manifest::{current_platform, validate_manifest, PluginManifest};
+
+    fn man(entry: &str, panels_json: &str) -> PluginManifest {
+        let p = current_platform();
+        let json = format!(
+            r#"{{ "id":"landc.note","name":"LandcNote","version":"0.1.0",
+                   "platforms":["{p}"],"entry":"{entry}",
+                   "binary":{{"{p}":"note_plugin.dll"}}{panels_json} }}"#
+        );
+        let v: serde_json::Value = serde_json::from_str(&json).expect("夹具 JSON 要合法");
+        validate_manifest(&v, "9.9.9").expect("夹具要过 manifest 校验")
+    }
+
+    #[test]
+    fn html_入口放行() {
+        assert!(ensure_web_entry(&man("webui/index.html", "")).is_ok());
+        assert!(ensure_web_entry(&man("index.HTM", "")).is_ok(), "后缀大小写不该影响判断");
+    }
+
+    #[test]
+    fn 二进制入口被拒并点名面板() {
+        let panels = r#","panels":[{"id":"notes","title":"笔记","entry":"webui/panel.html"}]"#;
+        let e = ensure_web_entry(&man("note_plugin.dll", panels)).unwrap_err();
+        assert!(e.contains("没有嵌入页"), "要说清是哪种问题：{e}");
+        assert!(e.contains("note_plugin.dll"), "要把 manifest.entry 原样带出来：{e}");
+        assert!(e.contains("笔记"), "要指出该去哪：{e}");
+    }
+
+    #[test]
+    fn 没有面板时说法不同() {
+        let e = ensure_web_entry(&man("svc.node", "")).unwrap_err();
+        assert!(e.contains("服务端型插件"), "没有面板的插件要按服务端型解释：{e}");
+        assert!(!e.contains("底部"), "没有面板却说「去底部」，会让用户找不到东西：{e}");
+    }
+}
