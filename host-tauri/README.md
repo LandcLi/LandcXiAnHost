@@ -90,6 +90,19 @@ node ../tooling/window-verify.mjs
 
 数据目录用临时目录，跑完删掉 —— 自测会安装、卸载、写授权，不能落在用户那套里。
 
+### 三种产物：一条命令
+
+```bash
+bash ../tooling/build-artifacts.sh /tmp/out
+# → landc.note.zip / landc-xian-host(.exe) / standalone(.exe) + ARTIFACTS.md
+```
+
+三份分别是：插件包（宿主 dlopen）、**独立桌面程序**（插件代码链接在 exe 里）、
+独立程序 + 模块导出（`rlib` 编进普通 exe，可走 C ABI 也可
+`use note_plugin::api::NoteApi` —— 那个 API **不依赖进程全局**，不必先
+`plugin_init_v3`）。脚本**只构建、不断言**；三份行为等价的判据只有一处：
+`../tooling/equiv-note-plugin.sh`（38 项，四种入口喂同一个判据文件）。
+
 ### 编译期内嵌插件（`--features embed-note`）
 
 同一条插件工程要能出三种产物：**插件 zip**、**独立桌面程序**、**独立程序 + 模块导出**
@@ -193,11 +206,13 @@ int    plugin_dispose();
   明确说「没有嵌入页，去底部「笔记」标签」而不是给个白页面。变异 `no-fixture` /
   `broken-panel` 各让 3 条断言变红；手工变异「去掉 `ensure_web_entry`」让 2 条**文案**
   断言变红（「有没有报错」那条仍是绿的 —— 读 dll 失败也会报错，所以文案必须单独断言）。
-- 三种产物等价 **30 项** ✅（2026-12-09，`../tooling/equiv-note-plugin.sh`）：同一条命令
-  出 zip / 独立程序 / 桌面内嵌三份，业务判据是**一个文件**
-  （`../tooling/check-form-parity.py`），不是三套脚本各写一遍 ——
-  第 9 步「桌面内嵌」跑同一个函数，另有 3 条形态自身判据（资源铺到位 / 二进制不落盘 /
-  内嵌也要授权）+ 1 条变异（`mutant-dlopen` 下探针必须红且理由是 `dlopen`）。
+- 三种产物等价 **38 项** ✅（2026-12-09，`../tooling/equiv-note-plugin.sh`）：同一条命令
+  出 zip / 独立桌面程序 / 独立程序三份，业务判据是**一个文件**
+  （`../tooling/check-form-parity.py`，5 条），喂给**四个入口**：装进来的 zip（dlopen）/
+  桌面内嵌 / 独立程序 / 其中的模块 API —— 不是三套脚本各写一遍。
+  另有形态自身判据（内嵌「dll 不许落盘」、装进来的「dll 必须在盘上」—— 两条互斥，
+  混进共同判据就会互相冒充）+ 模块导出的 2 条（不必先 init / 两个出口同一个库）
+  + 1 条变异（`mutant-dlopen` 下探针必须红且理由是 `dlopen`）。
 
 ## 踩坑记录
 
