@@ -20,6 +20,37 @@ if [ -n "${LANDC_TOOLCHAIN_ENV:-}" ] && [ -f "$LANDC_TOOLCHAIN_ENV" ]; then
   set -u
 fi
 
+# --- 先定位 flutter，再从它推 FLUTTER_ROOT，最后用**它自带的 dart** -----------
+# 顺序不能反。这一步原来直接看 FLUTTER_ROOT：CI 上只传了 `FLUTTER=flutter`，
+# 于是 FLUTTER_ROOT 为空、DART 回落到 PATH 里的 `dart`——而 windows runner 预装
+# 了一份新版 Dart。后果在 2026-12-08 现形：`dart test` 的 reporter 换了格式
+# （`🎉 41 tests passed.`），脚本的断言数正则抓不到数字，41 条**全过却 exit 1**，
+# 而且用的根本不是本机那版（可复现性也没了）。
+FLUTTER="${FLUTTER:-}"
+if [ -z "$FLUTTER" ] && [ -n "${FLUTTER_ROOT:-}" ]; then
+  if [ -x "$FLUTTER_ROOT/bin/flutter.bat" ]; then
+    FLUTTER="$FLUTTER_ROOT/bin/flutter.bat"
+  elif [ -x "$FLUTTER_ROOT/bin/flutter" ]; then
+    FLUTTER="$FLUTTER_ROOT/bin/flutter"
+  fi
+fi
+if [ -z "$FLUTTER" ]; then
+  FLUTTER="$(command -v flutter || true)"
+fi
+# 裸名（PATH 里的 `flutter`）先解析成真实路径，否则算不出根目录。
+if [ -n "$FLUTTER" ] && [ ! -e "$FLUTTER" ]; then
+  FLUTTER="$(command -v "$FLUTTER" || true)"
+fi
+# Windows 上优先用同目录的 .bat：`command -v flutter` 常返回无扩展名的 sh 版，
+# 它在部分 git bash 里会走错分支（本机脚本一直用 flutter.bat）。
+if [ -n "$FLUTTER" ] && [ -f "$FLUTTER.bat" ]; then
+  FLUTTER="$FLUTTER.bat"
+fi
+# FLUTTER_ROOT 没设就从 flutter 的位置推：<root>/bin/flutter[.bat] → <root>
+if [ -z "${FLUTTER_ROOT:-}" ] && [ -n "$FLUTTER" ]; then
+  FLUTTER_ROOT="$(cd "$(dirname "$FLUTTER")/.." 2>/dev/null && pwd)" || FLUTTER_ROOT=""
+fi
+
 DART="${DART:-}"
 if [ -z "$DART" ]; then
   if [ -n "${FLUTTER_ROOT:-}" ] && [ -x "$FLUTTER_ROOT/bin/cache/dart-sdk/bin/dart.exe" ]; then
@@ -31,38 +62,50 @@ if [ -z "$DART" ]; then
   fi
 fi
 
-# Flutter 只在「跑壳的 widget 测试」那一步需要 —— 显式找，找不到就明确报错，
-# 而不是静默跳过（跳过等于「那几条测试从没跑过」，正是这一步想杜绝的事）。
-FLUTTER="${FLUTTER:-}"
-if [ -z "$FLUTTER" ] && [ -n "${FLUTTER_ROOT:-}" ]; then
-  if [ -x "$FLUTTER_ROOT/bin/flutter.bat" ]; then
-    FLUTTER="$FLUTTER_ROOT/bin/flutter.bat"
-  elif [ -x "$FLUTTER_ROOT/bin/flutter" ]; then
-    FLUTTER="$FLUTTER_ROOT/bin/flutter"
-  fi
-fi
-
 echo "== 1/4 Rust 核心：编译 + 闭环测试（真 cdylib） =="
 (cd "$REPO/rust" && cargo build && cargo test)
 
 echo "== 2/4 Dart 依赖 =="
 (cd "$REPO/host-mobile/runtime" && "$DART" pub get)
 
+# 断言数要与脚本里写的一致（理由同 check-desktop-host.sh：没人对数字，
+# 就没人发现那套断言压根没跑）。加/删断言时把 EXPECT_DART 一起改。
+#
+# **两种输出格式都要认**：旧 reporter 给 `+41: All tests passed!`，新 reporter
+# 给 `🎉 41 tests passed.`。只认一种的代价是「41 条全过却 exit 1」——
+# 2026-12-08 CI 上真的发生了，而且报错只说「实际 」，看不出是格式问题。
+count_tests() {
+  printf '%s' "$1" | grep -oE '\+[0-9]+: All tests passed' | grep -oE '[0-9]+' | tail -1
+}
+
+# 实际在用的 dart 版本必须打出来：这次故障的第一个盲点就是「没人知道
+# 用的是哪一版 dart」，而输出格式、语言版本都跟着它变。
+echo "dart: $("$DART" --version 2>&1 | head -1)"
+
 echo "== 3/4 Dart 当宿主：41 条断言 =="
 # 权限闸门 / 安装 / 生命周期 / 用户授权 / 撤销即停实例 / 依赖保护 /
 # 重启重开 / 数据目录 / 卸载正在跑的那个 / 升级正在跑的那个 / fs 与 kv 落在核心里 /
 # core.* 由核心回答 / 回复形状归一（信封）
 # 同 check-desktop-host.sh：输出收进变量，不落临时文件（安全删除钩子会拒绝 rm）
+#
+# `set +e` 包住赋值是必须的：`set -e` 下 `OUT="$(...)"` 一旦失败，脚本**当场退出**，
+# 后面的 `RC=$?` 永远读到 0，而且失败输出一行都不会打印 —— CI 里只剩一个 exit code。
+set +e
 OUT="$(cd "$REPO/host-mobile/runtime" && "$DART" test 2>&1)"
 RC=$?
+set -e
 printf '%s\n' "$OUT"
 [ "$RC" -eq 0 ] || exit "$RC"
-# 断言数要与脚本里写的一致（理由同 check-desktop-host.sh：没人对数字，
-# 就没人发现那套断言压根没跑）。加/删断言时把 EXPECT_DART 一起改。
 EXPECT_DART=41
-GOT_DART="$(printf '%s' "$OUT" | grep -oE '\+[0-9]+: All tests passed' | grep -oE '[0-9]+' | tail -1)"
+GOT_DART="$(count_tests "$OUT")"
+if [ -z "$GOT_DART" ]; then
+  # 新 reporter 的收尾：`🎉 41 tests passed.`
+  GOT_DART="$(printf '%s' "$OUT" | grep -oE '[0-9]+ tests passed' | grep -oE '[0-9]+' | tail -1)"
+fi
 if [ "$GOT_DART" != "$EXPECT_DART" ]; then
-  echo "Dart 断言数与预期不一致：实际 $GOT_DART，脚本里写的是 $EXPECT_DART" >&2
+  echo "Dart 断言数与预期不一致：实际 '${GOT_DART}'，脚本里写的是 $EXPECT_DART" >&2
+  echo "（抓不到数字通常是 dart test 的输出格式变了：看上面的 dart 版本与下面五行输出）" >&2
+  printf '%s\n' "$OUT" | tail -5 >&2
   exit 1
 fi
 
@@ -73,14 +116,20 @@ if [ -z "$FLUTTER" ]; then
   echo "找不到 flutter（设 FLUTTER 或 FLUTTER_ROOT）：壳测试无法运行" >&2
   exit 1
 fi
+set +e
 OUT2="$(cd "$REPO/host-mobile/app" && "$FLUTTER" test 2>&1)"
 RC2=$?
+set -e
 printf '%s\n' "$OUT2"
 [ "$RC2" -eq 0 ] || exit "$RC2"
 EXPECT_FLUTTER=5
-GOT_FLUTTER="$(printf '%s' "$OUT2" | grep -oE '\+[0-9]+: All tests passed' | grep -oE '[0-9]+' | tail -1)"
+GOT_FLUTTER="$(count_tests "$OUT2")"
+if [ -z "$GOT_FLUTTER" ]; then
+  GOT_FLUTTER="$(printf '%s' "$OUT2" | grep -oE '[0-9]+ tests passed' | grep -oE '[0-9]+' | tail -1)"
+fi
 if [ "$GOT_FLUTTER" != "$EXPECT_FLUTTER" ]; then
-  echo "Flutter 断言数与预期不一致：实际 $GOT_FLUTTER，脚本里写的是 $EXPECT_FLUTTER" >&2
+  echo "Flutter 断言数与预期不一致：实际 '${GOT_FLUTTER}'，脚本里写的是 $EXPECT_FLUTTER" >&2
+  printf '%s\n' "$OUT2" | tail -5 >&2
   exit 1
 fi
 
