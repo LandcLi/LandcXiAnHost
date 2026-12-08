@@ -31,7 +31,8 @@
  * 退出码：0 全过｜1 有失败｜2 环境不满足
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -62,9 +63,11 @@ if (MUTATE && !["no-fixture", "broken-panel"].includes(MUTATE)) {
   process.exit(2);
 }
 const INSTALL_PROBE = join(REPO, "rust/target/debug/examples", WIN ? "note_install_probe.exe" : "note_install_probe");
-const NOTE_DLL = join(NOTE, "rust/target/debug", WIN ? "note_plugin.dll" : "libnote_plugin.so");
 const NOTE_PANEL = join(NOTE, "rust/note-plugin/webui/panel.html");
+const NOTE_PACK = join(NOTE, "tooling/pack-plugin.sh");
 const NOTE_CLI = join(NOTE, "rust/target/debug", WIN ? "note-cli.exe" : "note-cli");
+// 包打在系统临时目录：装的是**打包脚本产出的真包**，不是这里现拼的一份。
+const PLUGIN_ZIP = join(tmpdir(), "landc-note-window-verify.zip");
 
 if (!WIN || !process.env.APPDATA) {
   console.error("这个脚本只处理 Windows（%APPDATA% 定位数据目录）");
@@ -73,12 +76,12 @@ if (!WIN || !process.env.APPDATA) {
 for (const [what, p] of [
   ["桌面宿主", EXE],
   ["安装探针", INSTALL_PROBE],
-  ["note 插件 dll", NOTE_DLL],
+  ["插件打包脚本", NOTE_PACK],
   ["note 面板 html", NOTE_PANEL],
   ["note-cli", NOTE_CLI],
 ]) {
   if (!existsSync(p)) {
-    console.error(`找不到${what}：${p}\n先跑 tooling/check-desktop-host.sh 与 LandcNote 的构建`);
+    console.error(`找不到${what}：${p}\n先跑 tooling/check-desktop-host.sh，并构建 LandcNote 的 note-cli`);
     process.exit(2);
   }
 }
@@ -361,26 +364,19 @@ process.on("uncaughtException", async (e) => {
 console.log(`桌面宿主：${EXE}`);
 console.log(`数据目录：${DIR}${existsSync(BAK) ? "（有既有数据，已备份）" : ""}`);
 
-echo("== 1. 真实安装器把插件装进 app_data ==");
-// 走 install_zip（不是「把 dll 复制进目录」）：manifest 校验、平台名、目录布局
-// 都在这一步里。--keep 表示装完留着 —— 卸载是另一条结论，在 equiv 脚本里验。
-let panelSrc = NOTE_PANEL;
-if (MUTATE === "broken-panel") {
-  // 变异：面板不调 note.list（改成恒返回空列表）。数据在库里，但界面什么都不该画出来。
-  mkdirSync(DIR, { recursive: true });
-  panelSrc = join(DIR, "_mutant-panel.html");
-  const src = readFileSyncText(NOTE_PANEL).replace(
-    "bridge.plugin.invoke('note.list', {})",
-    "Promise.resolve({ ok: true, data: { items: [] } })",
-  );
-  if (src === readFileSyncText(NOTE_PANEL)) {
-    console.error("变异注入失败：panel.html 里找不到要替换的调用（写法变了就改这里）");
-    await cleanup(2);
-  }
-  writeFileSync(panelSrc, src, "utf8");
-  echo(`（变异 broken-panel）面板改成恒返回空列表：${panelSrc}`);
+echo("== 1. 打包 + 真实安装器把插件装进 app_data ==");
+// 包由插件自己的打包脚本产出（LandcNote/tooling/pack-plugin.sh，manifest 是
+// rust/note-plugin/manifest.json）。**这里不现拼一份** —— 验证工具里拼的包与
+// 真实发布的包会漂移，而漂移要到用户装不上那天才看得见。
+const pack = spawnSync("bash", [NOTE_PACK, "--out", PLUGIN_ZIP], { encoding: "utf8", timeout: 300000 });
+if (pack.status !== 0) {
+  console.error(pack.stdout ?? "");
+  console.error(pack.stderr ?? "");
+  await cleanup(2);
 }
-const inst = spawnSync(INSTALL_PROBE, [NOTE_DLL, DIR, panelSrc, "--keep"], {
+truthy("打包脚本产出了插件包", existsSync(PLUGIN_ZIP));
+
+const inst = spawnSync(INSTALL_PROBE, [PLUGIN_ZIP, DIR, "--keep"], {
   encoding: "utf8",
   timeout: 60000,
 });
@@ -390,6 +386,25 @@ if (inst.status !== 0) {
   await cleanup(2);
 }
 truthy("安装器认这个包（install / load / invoke / 数据落位 / 面板落地 全成立）", inst.status === 0);
+
+if (MUTATE === "broken-panel") {
+  // 变异：把**已安装**的面板换成「不调 note.list、恒返回空列表」的版本。
+  // 数据还在库里，但界面什么都不该画出来 —— 「画出第一条」必须红。
+  // 改成装完之后替换（而不是换打包源），是因为包现在由插件自己的脚本产出，
+  // 在验证脚本里改打包输入等于又造了一份「不是真包」的包。
+  const installed = join(DIR, "plugins", "landc.note", "webui", "panel.html");
+  const original = readFileSyncText(installed);
+  const mutated = original.replace(
+    "bridge.plugin.invoke('note.list', {})",
+    "Promise.resolve({ ok: true, data: { items: [] } })",
+  );
+  if (mutated === original) {
+    console.error("变异注入失败：已安装的 panel.html 里找不到要替换的调用（写法变了就改这里）");
+    await cleanup(2);
+  }
+  writeFileSync(installed, mutated, "utf8");
+  echo(`（变异 broken-panel）已安装的面板改成恒返回空列表：${installed}`);
+}
 
 // 夹具：**用 CLI 写进插件自己的库**，不是手搓 JSON —— 手写的结构一旦和 core 的
 // 真实格式分叉，面板渲染失败会被误判成「渲染坏了」。

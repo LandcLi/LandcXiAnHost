@@ -150,25 +150,40 @@ PY
 RC=$?
 if [ $RC -eq 0 ]; then PASS=$((PASS + 7)); else FAIL=$((FAIL + 1)); fi
 
-echo "== 5. 真实安装路径（zip → install_zip → 调 → 卸载） =="
+echo "== 5. 真实发布包（zip → install_zip → 调 → 卸载） =="
 # 上面第 2 步是「直接 dlopen」，跳过了「包长什么样」这一层。用户拿到的是 zip，
 # 所以再走一遍安装器：manifest 校验、平台名、目录布局、卸载清理。
+#
+# 包由**插件自己的打包脚本**产出（`LandcNote/tooling/pack-plugin.sh`，manifest 是
+# `rust/note-plugin/manifest.json`）。这里不再自己拼 zip —— 验证工具里拼出来的包
+# 与真实发布的包会漂移，而漂移要到用户装不上那天才看得见。
 ( cd "$ROOT/rust" && cargo build --offline -q --example note_install_probe ) || {
   echo "编 note_install_probe 失败" >&2; exit 2; }
 IPROBE="$ROOT/rust/target/debug/examples/note_install_probe"
 [ -x "$IPROBE" ] || IPROBE="$IPROBE.exe"
-mkdir -p "$W/install"
-PANEL="$NOTE/rust/note-plugin/webui/panel.html"
-[ -f "$PANEL" ] || { echo "插件没有面板文件：$PANEL" >&2; exit 2; }
-"$IPROBE" "$DLL" "$W/install" "$PANEL" > "$W/install.jsonl" 2> "$W/install.err" || {
-  echo "安装路径失败：" >&2; cat "$W/install.jsonl" "$W/install.err" >&2; exit 1; }
-INSTALL_STEPS="$(grep -c '"ok":true' "$W/install.jsonl" | tr -d ' ')"
-check "安装路径每一步都成立（install / 调用 / 数据落位 / 面板随包落地 / 卸载）" "7" "$INSTALL_STEPS"
+mkdir -p "$W/install" "$W/pkg"
+ZIP="$W/pkg/landc.note.zip"
+bash "$NOTE/tooling/pack-plugin.sh" --out "$ZIP" > "$W/pack.log" 2>&1 || {
+  echo "打包失败（LandcNote/tooling/pack-plugin.sh）：" >&2
+  tail -20 "$W/pack.log" >&2; exit 2; }
+ok "插件包已由 LandcNote 的打包脚本产出（$(wc -c < "$ZIP" | tr -d ' ') B）"
 
-# 面板的 JS 语法：本仓没有窗口级 e2e，跑不了真渲染，但**语法错一定抓得住**。
-# 不做这一步的话，一个少了括号的面板会一路打进 zip，直到用户点开才发现。
-echo "== 6. 面板脚本语法（node --check） =="
-python - "$PANEL" "$W/panel.js" <<'PY2'
+# 装两次，因为两条结论要的现场互相冲突：
+#   A. `--keep`：装完留着 → 面板语法要读**包里落地那份**（源文件语法对不代表包里对）
+#   B. 不带 `--keep`：装完就卸 → 验卸载把目录清干净
+"$IPROBE" "$ZIP" "$W/install" --keep > "$W/install-keep.jsonl" 2> "$W/install-keep.err" || {
+  echo "安装（保留）失败：" >&2; cat "$W/install-keep.jsonl" "$W/install-keep.err" >&2; exit 1; }
+check "安装 + 加载 + 调用 + 数据落位 + 面板随包落地" "7" \
+  "$(grep -c '"ok":true' "$W/install-keep.jsonl" | tr -d ' ')"
+
+# 面板的 JS 语法：**从安装后的位置读** —— 验的是「打进包的那份」，不是仓库里那份。
+# 语法错一定抓得住：少个括号的面板会一路打进 zip，直到用户点开才发现。
+echo "== 6. 面板脚本语法（node --check，读包里落地那份） =="
+PANEL_INSTALLED="$W/install/plugins/landc.note/webui/panel.html"
+if [ ! -f "$PANEL_INSTALLED" ]; then
+  no "面板随包落地" "安装目录里应有 webui/panel.html" "找不到 $PANEL_INSTALLED"
+else
+  python - "$PANEL_INSTALLED" "$W/panel.js" <<'PY2'
 import io, re, sys
 html = io.open(sys.argv[1], encoding="utf-8").read()
 m = re.search(r"<script>(.*?)</script>", html, re.S)
@@ -180,6 +195,18 @@ if node --check "$W/panel.js" 2> "$W/node.err"; then
   ok "面板脚本语法通过"
 else
   no "面板脚本语法" "node --check 通过" "$(head -3 "$W/node.err")"
+fi
+fi
+
+echo "== 7. 卸载（装完就卸，目录必须清干净） =="
+"$IPROBE" "$ZIP" "$W/install" > "$W/install.jsonl" 2> "$W/install.err" || {
+  echo "安装/卸载失败：" >&2; cat "$W/install.jsonl" "$W/install.err" >&2; exit 1; }
+check "install → 调用 → 数据落位 → 卸载 全部成立" "7" \
+  "$(grep -c '"ok":true' "$W/install.jsonl" | tr -d ' ')"
+if [ -d "$W/install/plugins/landc.note" ]; then
+  no "卸载后插件目录消失" "目录不存在" "还在：$W/install/plugins/landc.note"
+else
+  ok "卸载后插件目录消失"
 fi
 
 echo
