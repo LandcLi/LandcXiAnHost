@@ -158,10 +158,29 @@ echo "== 5. 真实安装路径（zip → install_zip → 调 → 卸载） =="
 IPROBE="$ROOT/rust/target/debug/examples/note_install_probe"
 [ -x "$IPROBE" ] || IPROBE="$IPROBE.exe"
 mkdir -p "$W/install"
-"$IPROBE" "$DLL" "$W/install" > "$W/install.jsonl" 2> "$W/install.err" || {
+PANEL="$NOTE/rust/note-plugin/webui/panel.html"
+[ -f "$PANEL" ] || { echo "插件没有面板文件：$PANEL" >&2; exit 2; }
+"$IPROBE" "$DLL" "$W/install" "$PANEL" > "$W/install.jsonl" 2> "$W/install.err" || {
   echo "安装路径失败：" >&2; cat "$W/install.jsonl" "$W/install.err" >&2; exit 1; }
 INSTALL_STEPS="$(grep -c '"ok":true' "$W/install.jsonl" | tr -d ' ')"
-check "安装路径每一步都成立（install / 调用 / 数据落在插件目录 / 卸载）" "6" "$INSTALL_STEPS"
+check "安装路径每一步都成立（install / 调用 / 数据落位 / 面板随包落地 / 卸载）" "7" "$INSTALL_STEPS"
+
+# 面板的 JS 语法：本仓没有窗口级 e2e，跑不了真渲染，但**语法错一定抓得住**。
+# 不做这一步的话，一个少了括号的面板会一路打进 zip，直到用户点开才发现。
+echo "== 6. 面板脚本语法（node --check） =="
+python - "$PANEL" "$W/panel.js" <<'PY2'
+import io, re, sys
+html = io.open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"<script>(.*?)</script>", html, re.S)
+if not m:
+    sys.exit("面板里没有 <script> 块")
+io.open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(m.group(1))
+PY2
+if node --check "$W/panel.js" 2> "$W/node.err"; then
+  ok "面板脚本语法通过"
+else
+  no "面板脚本语法" "node --check 通过" "$(head -3 "$W/node.err")"
+fi
 
 echo
 echo "------------------------------"
@@ -171,4 +190,6 @@ if [ "$FAIL" -ne 0 ]; then
   exit 1
 fi
 echo "等价成立的口径：同一组步骤、两边可观察输出归一化后一致。"
-echo "**不含**：界面（宿主 UI 未接）、票（D095：插件路径上没有票）、权限（manifest 未参与这条链路）。"
+echo "**界面只到一半**：面板随包落地、脚本语法通过，但**浏览器里的真实渲染没验**"
+echo "（本仓没有窗口级 e2e；`--e2e` 是无头的，不建窗）。"
+echo "**不含**：票（D095：插件路径上没有票）、权限（manifest 未参与 note.* 的调用链）。"

@@ -51,7 +51,19 @@ fn platform() -> &'static str {
 /// 包里的 manifest。权限给空的：Note 插件目前不借宿主的 `fs`/`kv`/`http`
 /// （它自己的库在自己的数据目录里），所以 `permissions` 为空是**如实声明**，
 /// 不是「先空着以后再说」。
-fn manifest(id: &str) -> String {
+fn manifest(id: &str, with_panel: bool) -> String {
+    // `panels` 是静态声明的底部 dock 面板：宿主加载时注册 tab，点开取
+    // `entry` 指向的 HTML（相对插件目录），内联后注入 `window.host` 桥。
+    //
+    // 权限 `ui` 声明 `panel` 而不是 `own`：面板是一个新的 UI 位置，不是「在插件
+    // 自己的命名空间里画东西」。声明少了会被闸门拦，声明宽了等于多要权限 ——
+    // 所以这里写的是实际用到的那个。
+    let panels = if with_panel {
+        r#",
+  "panels": [{ "id": "notes", "title": "笔记", "icon": "$(book)", "entry": "webui/panel.html", "defaultHeight": 240 }]"#
+    } else {
+        ""
+    };
     format!(
         r#"{{
   "id": "{id}",
@@ -60,22 +72,27 @@ fn manifest(id: &str) -> String {
   "platforms": ["{p}"],
   "entry": "{bin}",
   "binary": {{ "{p}": "{bin}" }},
-  "permissions": {{}}
+  "permissions": {{ "ui": ["panel"] }}{panels}
 }}"#,
         p = platform(),
-        bin = bin_name()
+        bin = bin_name(),
+        panels = panels
     )
 }
 
-fn make_zip(zip_path: &Path, dll: &Path) -> std::io::Result<()> {
+fn make_zip(zip_path: &Path, dll: &Path, panel: Option<&Path>) -> std::io::Result<()> {
     let f = std::fs::File::create(zip_path)?;
     let mut zw = zip::ZipWriter::new(f);
     let opts: zip::write::SimpleFileOptions =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zw.start_file("manifest.json", opts)?;
-    zw.write_all(manifest("landc.note").as_bytes())?;
+    zw.write_all(manifest("landc.note", panel.is_some()).as_bytes())?;
     zw.start_file(bin_name(), opts)?;
     zw.write_all(&std::fs::read(dll)?)?;
+    if let Some(p) = panel {
+        zw.start_file("webui/panel.html", opts)?;
+        zw.write_all(&std::fs::read(p)?)?;
+    }
     zw.finish()?;
     Ok(())
 }
@@ -83,16 +100,20 @@ fn make_zip(zip_path: &Path, dll: &Path) -> std::io::Result<()> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        eprintln!("用法: note_install_probe <note_plugin.dll> <work_dir>");
+        eprintln!("用法: note_install_probe <note_plugin.dll> <work_dir> [panel.html]");
         std::process::exit(2);
     }
     let dll = PathBuf::from(&args[1]);
+    // 面板是可选参数：不给就装一个「没有界面」的插件（服务端形态）。
+    // 给了就顺便验「包里的 webui 也能落地」—— 界面那一半目前只到这一步，
+    // 浏览器里真的渲染不在这条链路里（本仓没有窗口级 e2e）。
+    let panel = args.get(3).map(PathBuf::from);
     let work = PathBuf::from(&args[2]);
     let plugins = work.join("plugins");
     std::fs::create_dir_all(&plugins).expect("建 plugins 目录");
     let zip = work.join("landc.note.zip");
 
-    make_zip(&zip, &dll).expect("打 zip 失败");
+    make_zip(&zip, &dll, panel.as_deref()).expect("打 zip 失败");
     let step = |name: &str, ok: bool, data: Value| {
         println!("{}", json!({"step": name, "ok": ok, "data": data}));
         if !ok {
@@ -157,6 +178,17 @@ fn main() {
         db.is_file(),
         json!({"path": db.file_name().map(|s| s.to_string_lossy().into_owned())}),
     );
+
+    // 3b. 面板：声明了就要跟着包落地，路径与 manifest 里写的一致
+    if panel.is_some() {
+        let html = inst.dir.join("webui").join("panel.html");
+        let text = std::fs::read_to_string(&html).unwrap_or_default();
+        step(
+            "ui.panel.shipped",
+            html.is_file() && text.contains("plugin.invoke") && text.contains("note.list"),
+            json!({"path": "webui/panel.html", "calls": "plugin.invoke(note.list)"}),
+        );
+    }
 
     // 4. 卸载：目录清掉，授权记录在 `forget_after_uninstall` 里一并清（D087 的语义）。
     //    这里只验「目录真的没了」—— 记录那条已有 `tests/grant.rs` 的断言。
