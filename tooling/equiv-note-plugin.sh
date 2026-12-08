@@ -150,6 +150,19 @@ PY
 RC=$?
 if [ $RC -eq 0 ]; then PASS=$((PASS + 7)); else FAIL=$((FAIL + 1)); fi
 
+echo "== 5. 真实安装路径（zip → install_zip → 调 → 卸载） =="
+# 上面第 2 步是「直接 dlopen」，跳过了「包长什么样」这一层。用户拿到的是 zip，
+# 所以再走一遍安装器：manifest 校验、平台名、目录布局、卸载清理。
+( cd "$ROOT/rust" && cargo build --offline -q --example note_install_probe ) || {
+  echo "编 note_install_probe 失败" >&2; exit 2; }
+IPROBE="$ROOT/rust/target/debug/examples/note_install_probe"
+[ -x "$IPROBE" ] || IPROBE="$IPROBE.exe"
+mkdir -p "$W/install"
+"$IPROBE" "$DLL" "$W/install" > "$W/install.jsonl" 2> "$W/install.err" || {
+  echo "安装路径失败：" >&2; cat "$W/install.jsonl" "$W/install.err" >&2; exit 1; }
+INSTALL_STEPS="$(grep -c '"ok":true' "$W/install.jsonl" | tr -d ' ')"
+check "安装路径每一步都成立（install / 调用 / 数据落在插件目录 / 卸载）" "6" "$INSTALL_STEPS"
+
 echo
 echo "------------------------------"
 printf '通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
