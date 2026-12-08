@@ -40,6 +40,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
+      # 必须先 build，不能只 test：`minimal-plugin` 是 `cdylib`，不在任何 test
+      # target 的依赖里，所以 `cargo test` **不产出** minimal_plugin.dll，而
+      # install.rs 拿它当夹具。2026-12-08 首跑时 core job 就是这么红的（干净
+      # runner 上没有本机 target/ 里那份旧 dll）。
+      - name: cargo build --workspace（cdylib 夹具）
+        run: cargo build --workspace --locked
       # --locked：依赖版本必须与入库的 Cargo.lock 完全一致。
       # 不加它，runner 上偶尔会解析到更新的次版本，症状是「同一份代码昨天绿今天红」。
       - name: cargo test --workspace

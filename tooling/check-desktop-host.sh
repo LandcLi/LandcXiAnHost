@@ -26,7 +26,14 @@ if [ -n "${LANDC_TOOLCHAIN_ENV:-}" ] && [ -f "$LANDC_TOOLCHAIN_ENV" ]; then
 fi
 
 echo "== 1/4 Rust 核心：全量测试（含 path 沙箱边界） =="
-(cd "$REPO/rust" && cargo test --workspace)
+# **必须先 build，不能只 test。** `cargo test` 只构建测试跑得到的 artifacts，
+# 而 `minimal-plugin` 是 `crate-type = ["cdylib"]` —— 它不属于任何 test target
+# 的依赖，所以 `cargo test --workspace` **不会产出** minimal_plugin.dll。
+# install.rs 与第 4 步的 e2e 都拿它当夹具，于是干净机器上必红：
+#   读不到夹具 ".../target/debug/minimal_plugin.dll"（先 cargo build）
+# 本机之所以一直绿，是 target/ 里留着上一次 build 的旧 dll —— 正是 D058
+# 「旧二进制替新源码作证」的同一形状，2026-12-08 被 CI 的干净 runner 抓出来。
+(cd "$REPO/rust" && cargo build --workspace && cargo test --workspace)
 
 # **必须先构建。** 这一段原来是「找到 exe 就直接跑」，于是改完源码跑脚本，
 # 跑的是上一次留下的二进制，输出照样 26/26 全绿 —— 与 D058「变异后仍在测

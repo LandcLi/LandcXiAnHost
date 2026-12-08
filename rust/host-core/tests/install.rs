@@ -24,7 +24,12 @@ fn plugin_bytes() -> Vec<u8> {
         .join("target")
         .join("debug")
         .join(&name);
-    std::fs::read(&p).unwrap_or_else(|e| panic!("读不到夹具 {p:?}: {e}（先 cargo build）"))
+    // 夹具只能来自 `cargo build`：`minimal-plugin` 是 cdylib，`cargo test`
+    // 不产出它（它不在任何 test target 的依赖里）。所以 `cargo test` 单跑
+    // 在干净机器上必然到不了这里 —— 2026-12-08 CI 首次跑就是这么红的。
+    std::fs::read(&p).unwrap_or_else(|e| {
+        panic!("读不到夹具 {p:?}: {e}；`cargo test` 不产 cdylib，先 `cargo build --workspace`")
+    })
 }
 
 fn bin_name() -> String {
