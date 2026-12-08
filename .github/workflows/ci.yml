@@ -60,6 +60,14 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # 前端产物（host-tauri/dist）不入库，但 `tauri::generate_context!()` 在编译期
+      # 就要求它存在 —— 缺了连 `cargo test` 都编不过。所以桌面 job 必须先装 Node
+      # 并跑 vite build；版本钉在本机实测过的 22（与 package-lock.json 一起锁）。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: host-tauri/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       # 两个独立 workspace：rust/ 与 host-tauri/src-tauri（后者不在前者里，
       # 因为它要单独编一份 host-core）。分开缓存，别互相拖慢。

@@ -39,7 +39,26 @@ echo "== 1/4 Rust 核心：全量测试（含 path 沙箱边界） =="
 # 跑的是上一次留下的二进制，输出照样 26/26 全绿 —— 与 D058「变异后仍在测
 # 变异体」是同一个错误：验证动作和被测对象不是同一份。构建失败就结束，
 # 不给「旧二进制替新源码作证」留口子；也不提供 --no-build 这种开关。
-echo "== 2/4 桌面壳单测（弹框文案这类纯函数） =="
+echo "== 2/4 前端产物 + 桌面壳单测（弹框文案这类纯函数） =="
+# 为什么要先建前端：`tauri::generate_context!()` 在**编译期**读 tauri.conf.json 的
+# frontendDist（`../dist`），目录不存在就直接
+#   error: The `frontendDist` configuration is set to "../dist" but this path doesn't exist
+# 而 dist/ 是 .gitignore 的构建产物 ⇒ 干净 checkout（含 CI）上没有它，
+# `cargo test` 与 `cargo build` 都断在这里。本机一直绿是因为工作区恰好留着一份
+# —— 与 cdylib 夹具同一个坑（2026-12-08 CI 第五层）。
+#
+# 两个细节：
+# - 用 `npm` 不用 `pnpm`：本机根本没有 pnpm，tauri.conf 的 beforeBuildCommand
+#   原先却写 `pnpm build`（已一并改成 `npm run build`）。lock 文件已入库锁版本。
+# - 旧产物先挪进 target/ 再建：本机 Z: 盘的空目录删除会被安全策略 fail-closed
+#   拒绝，而 vite 的 emptyOutDir 正好要去删 dist 里的文件。CI 上 dist 不存在，
+#   这步不触发；target/ 本来就是 gitignore + cargo clean 会带走的。
+if [ -d "$REPO/host-tauri/dist" ]; then
+  mkdir -p "$REPO/target/dist-prev"
+  mv "$REPO/host-tauri/dist" "$REPO/target/dist-prev/dist-$(date +%s)"
+fi
+(cd "$REPO/host-tauri" && npm install --no-audit --no-fund && npm run build)
+
 # 壳里那些「要 AppHandle 才能跑」的逻辑一律抽成纯函数再测（uninstall_prompt 是第一个）。
 # 这一步曾经不存在：`cargo test --workspace` 只覆盖 rust/ 下的 crate，
 # host-tauri/src-tauri 是独立 crate（不在 workspace 里），它的单测没人跑 ——

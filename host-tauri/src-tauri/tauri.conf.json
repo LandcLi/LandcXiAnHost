@@ -6,7 +6,7 @@
   "build": {
     "frontendDist": "../dist",
     "beforeDevCommand": "",
-    "beforeBuildCommand": "pnpm build"
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
     "windows": [
