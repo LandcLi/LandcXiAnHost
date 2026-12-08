@@ -74,8 +74,14 @@ echo "== 2/4 Dart 依赖 =="
 # **两种输出格式都要认**：旧 reporter 给 `+41: All tests passed!`，新 reporter
 # 给 `🎉 41 tests passed.`。只认一种的代价是「41 条全过却 exit 1」——
 # 2026-12-08 CI 上真的发生了，而且报错只说「实际 」，看不出是格式问题。
+# **函数必须永远返回 0。** `set -o pipefail` 下，若第一个 grep 没命中（换了
+# reporter 格式），整条 pipeline 返回 1 → 函数返回 1 → 而
+# `GOT="$(count_tests ...)"` 这个**赋值语句**在 `set -e` 下会当场静默退出。
+# 2026-12-08 CI 上「41 tests passed + exit 1 + 一行报错都没有」就是它：
+# 下面那个 fallback 分支永远走不到，因为函数在第一步就炸了。
+# 把「抓不到」交给调用方判断，函数只负责给出可能为空的字符串。
 count_tests() {
-  printf '%s' "$1" | grep -oE '\+[0-9]+: All tests passed' | grep -oE '[0-9]+' | tail -1
+  { printf '%s' "$1" | grep -oE '\+[0-9]+: All tests passed' | grep -oE '[0-9]+' | tail -1; } || true
 }
 
 # 实际在用的 dart 版本必须打出来：这次故障的第一个盲点就是「没人知道
@@ -100,7 +106,7 @@ EXPECT_DART=41
 GOT_DART="$(count_tests "$OUT")"
 if [ -z "$GOT_DART" ]; then
   # 新 reporter 的收尾：`🎉 41 tests passed.`
-  GOT_DART="$(printf '%s' "$OUT" | grep -oE '[0-9]+ tests passed' | grep -oE '[0-9]+' | tail -1)"
+  GOT_DART="$({ printf '%s' "$OUT" | grep -oE '[0-9]+ tests passed' | grep -oE '[0-9]+' | tail -1; } || true)"
 fi
 if [ "$GOT_DART" != "$EXPECT_DART" ]; then
   echo "Dart 断言数与预期不一致：实际 '${GOT_DART}'，脚本里写的是 $EXPECT_DART" >&2
@@ -125,7 +131,7 @@ printf '%s\n' "$OUT2"
 EXPECT_FLUTTER=5
 GOT_FLUTTER="$(count_tests "$OUT2")"
 if [ -z "$GOT_FLUTTER" ]; then
-  GOT_FLUTTER="$(printf '%s' "$OUT2" | grep -oE '[0-9]+ tests passed' | grep -oE '[0-9]+' | tail -1)"
+  GOT_FLUTTER="$({ printf '%s' "$OUT2" | grep -oE '[0-9]+ tests passed' | grep -oE '[0-9]+' | tail -1; } || true)"
 fi
 if [ "$GOT_FLUTTER" != "$EXPECT_FLUTTER" ]; then
   echo "Flutter 断言数与预期不一致：实际 '${GOT_FLUTTER}'，脚本里写的是 $EXPECT_FLUTTER" >&2
