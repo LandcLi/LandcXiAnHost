@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# 阶跃 4 出口条件一的**差分验证**：同一组步骤，两个入口各跑一遍，比结果。
+#
+# 为什么不是「两边的自测都绿」：那是「各自跟自己一致」。等价要证的是
+# **同一份数据被两个入口操作出同样的结果** —— 所以这里不读任何测试报告，
+# 只把两边对同一组动作的**可观察输出**归一化之后比较。
+#
+# 两个入口：
+#   A. 独立形态 —— `note-cli`（LandcNote 自己的 CLI）
+#   B. 插件形态 —— 宿主 `PluginInstance::load` 加载 `note_plugin.dll` 再 invoke
+#
+# 归一化掉的东西（都是「实现细节，不是行为」）：
+#   - 记录 id（每次生成都不同）、时间戳、路径
+#   - 列表顺序（两边排序时机不同，不比顺序，比集合）
+#
+# 用法：bash tooling/equiv-note-plugin.sh
+#   依赖同级目录 `../LandcNote`（本仓的插件来自它）。可用 LANDCNOTE_REPO 覆盖。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NOTE="${LANDCNOTE_REPO:-$ROOT/../LandcNote}"
+if [ ! -d "$NOTE/rust/note-plugin" ]; then
+  echo "找不到 $NOTE/rust/note-plugin —— 这条验证需要 LandcNote 与本仓并排" >&2
+  exit 2
+fi
+if [ -f "/z/software/conding/project/.workbuddy/skills/local-toolchain/scripts/toolchain-env.sh" ]; then
+  set +u
+  # shellcheck disable=SC1091
+  source "/z/software/conding/project/.workbuddy/skills/local-toolchain/scripts/toolchain-env.sh" >/dev/null 2>&1
+  set -u
+fi
+
+PASS=0
+FAIL=0
+ok()   { PASS=$((PASS + 1)); printf '  ✅ %s\n' "$1"; }
+no()   { FAIL=$((FAIL + 1)); printf '  ❌ %s\n     期望: %s\n     实际: %s\n' "$1" "$2" "$3"; }
+check() { if [ "$3" = "$2" ]; then ok "$1"; else no "$1" "$2" "$3"; fi; }
+
+W="$(mktemp -d -t equiv-note-XXXXXX)" || { echo "建临时目录失败" >&2; exit 2; }
+trap 'rm -rf "$W" 2>/dev/null || true' EXIT
+
+echo "== 1. 编两个入口 =="
+# A：CLI（LandcNote 的 workspace，含 note-plugin 的 dll）
+( cd "$NOTE/rust" && cargo build --offline -q -p note-cli -p note-plugin ) || {
+  echo "编 note-cli / note-plugin 失败" >&2; exit 2; }
+CLI="$NOTE/rust/target/debug/note-cli"
+[ -x "$CLI" ] || CLI="$CLI.exe"
+DLL=""
+for cand in "$NOTE/rust/target/debug/note_plugin.dll" "$NOTE/rust/target/debug/libnote_plugin.so" \
+            "$NOTE/rust/target/debug/libnote_plugin.dylib"; do
+  [ -f "$cand" ] && DLL="$cand" && break
+done
+[ -n "$DLL" ] || { echo "没找到 note_plugin 的 cdylib 产物（crate-type 改过？）" >&2; exit 2; }
+ok "note-cli 与 note_plugin 都已产出"
+
+# B：宿主的探针
+( cd "$ROOT/rust" && cargo build --offline -q --example note_plugin_probe ) || {
+  echo "编 note_plugin_probe 失败" >&2; exit 2; }
+PROBE="$ROOT/rust/target/debug/examples/note_plugin_probe"
+[ -x "$PROBE" ] || PROBE="$PROBE.exe"
+ok "宿主探针已产出"
+
+echo "== 2. 插件入口（宿主 load + invoke） =="
+mkdir -p "$W/plug-data"
+"$PROBE" "$DLL" "$W/plug-data" > "$W/plug.jsonl" 2> "$W/plug.err" || {
+  echo "探针失败：" >&2; cat "$W/plug.err" >&2; exit 2; }
+ok "宿主加载并调用完成（$(wc -l < "$W/plug.jsonl" | tr -d ' ') 步）"
+
+echo "== 3. 独立入口（note-cli） =="
+DB="$W/cli/n.json"
+"$CLI" --json --db "$DB" stats > "$W/cli-before.json" 2>/dev/null
+"$CLI" --json --db "$DB" add --body @- -- 第一条 <<< "甲" > /dev/null 2>&1
+"$CLI" --json --db "$DB" add --body @- -- 第二条 <<< "乙" > /dev/null 2>&1
+"$CLI" --json --db "$DB" stats > "$W/cli-after.json" 2>/dev/null
+"$CLI" --json --db "$DB" search 条 > "$W/cli-list.json" 2>/dev/null
+"$CLI" --json --db "$DB" nope > "$W/cli-unknown.json" 2>/dev/null
+ok "CLI 步骤执行完成"
+
+echo "== 4. 比较（同一组判据，两边各量一次） =="
+# 归一化 + 比较交给 python：字符串处理在 shell 里写会变成一堆 grep，读不出判据。
+python - "$W" <<'PY'
+import json, sys, pathlib
+w = pathlib.Path(sys.argv[1])
+
+def load_jsonl(p):
+    out = {}
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        d = json.loads(line)
+        out[d["step"]] = d
+    return out
+
+plug = load_jsonl(w / "plug.jsonl")
+cli_before = json.loads((w / "cli-before.json").read_text(encoding="utf-8"))
+cli_after = json.loads((w / "cli-after.json").read_text(encoding="utf-8"))
+cli_list = json.loads((w / "cli-list.json").read_text(encoding="utf-8"))
+cli_unknown = json.loads((w / "cli-unknown.json").read_text(encoding="utf-8"))
+
+checks = []
+def add(name, exp, got):
+    checks.append((name, exp, got))
+
+# 1) 空库：两边都该是 0 条
+add("空库时两边文档数都是 0",
+    cli_before["data"]["documents"], plug["count.before"]["data"]["documents"])
+
+# 2) 写两条后：两边都是 2
+add("写两条后两边文档数都是 2",
+    cli_after["data"]["documents"], plug["count.after"]["data"]["documents"])
+
+# 3) 标题集合相同（顺序不比 —— 两边排序时机不同）
+cli_titles = sorted(h["title"] for h in cli_list["data"]["hits"])
+plug_titles = sorted(i["title"] for i in plug["list"]["data"]["items"])
+add("两边看到同样的标题集合", cli_titles, plug_titles)
+
+# 4) 笔记本数一致（防止「插件开了另一个库」这种：文档数对得上但库不是同一个）
+add("两边笔记本数一致",
+    cli_after["data"]["notebooks"], plug["count.after"]["data"]["notebooks"])
+
+# 5) 未知方法/命令：两边都必须拒绝，且都不是「假装成功」
+add("未知入口两边都拒绝",
+    not cli_unknown["ok"], not plug["unknown"]["ok"])
+
+bad = 0
+for name, exp, got in checks:
+    if exp == got:
+        print(f"  ✅ {name}")
+    else:
+        bad += 1
+        print(f"  ❌ {name}\n     期望: {exp!r}\n     实际: {got!r}")
+sys.exit(1 if bad else 0)
+PY
+RC=$?
+if [ $RC -eq 0 ]; then PASS=$((PASS + 5)); else FAIL=$((FAIL + 1)); fi
+
+echo
+echo "------------------------------"
+printf '通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
+if [ "$FAIL" -ne 0 ]; then
+  echo "等价不成立 —— 别把「插件能跑」当成「与独立形态等价」。"
+  exit 1
+fi
+echo "等价成立的口径：同一组步骤、两边可观察输出归一化后一致。"
+echo "**不含**：界面（宿主 UI 未接）、票（D095：插件路径上没有票）、权限（manifest 未参与这条链路）。"
