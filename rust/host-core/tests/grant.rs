@@ -347,3 +347,40 @@ fn 同一个_id_多条记录只认最后一条() {
     assert_eq!(store.grants.len(), 1, "同 id 只能留一条");
     assert!(!store.grants[0].granted, "留最后一条（文件里最后写的那条）");
 }
+
+/// 落盘走 `kit-store`：第二次保存必须留下**单代备份**，且不残留临时文件。
+///
+/// 这条断言钉的是「原子写只有一份」（D064）。本仓原先自己写着 tmp+rename：
+/// 它能保住「要么旧要么新」，但**没有 `.bak`、没有 fsync、不清理上次的 `.tmp`**。
+/// 若有人把那版加回来，`.bak` 不会出现 —— 这条会红。
+#[test]
+fn save_goes_through_kit_store() {
+    let root = tmpdir("kitstore");
+    let m = manifest("landc.demo", "1.0.0", r#"{"fs": ["read"]}"#);
+    let mut store = GrantStore::load(&root);
+    store.grant(&m);
+    store.save(&root).expect("第一次保存");
+    assert!(
+        !root.join("grants.json.bak").exists(),
+        "第一次没有旧文件，不该凭空造出备份"
+    );
+
+    store.grant(&m);
+    store.save(&root).expect("第二次保存");
+    assert!(
+        root.join("grants.json.bak").exists(),
+        "第二次保存必须把上一版轮换成 .bak —— 这是 kit-store 的行为，手写版没有"
+    );
+
+    let leftovers: Vec<String> = std::fs::read_dir(&root)
+        .expect("读目录")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "残留临时文件：{leftovers:?}");
+
+    // 备份要能真的读回来（不是空文件）
+    let bak = std::fs::read_to_string(root.join("grants.json.bak")).expect("读备份");
+    assert!(bak.contains("landc.demo"), "备份里应当有上一版记录");
+}

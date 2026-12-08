@@ -1603,6 +1603,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "host-core"
 version = "0.1.0"
 dependencies = [
+ "kit-store",
  "libloading 0.8.9",
  "serde",
  "serde_json",
@@ -2065,6 +2066,22 @@ checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
 dependencies = [
  "bitflags 2.13.2",
  "serde",
+]
+
+[[package]]
+name = "kit-err"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "kit-store"
+version = "0.1.0"
+dependencies = [
+ "kit-err",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

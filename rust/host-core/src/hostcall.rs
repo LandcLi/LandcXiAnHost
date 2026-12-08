@@ -180,9 +180,30 @@ impl FsHost {
 /// 为什么进 core：桌面原来有一份（带进程内缓存的 `kv_cache`），移动端没有 ——
 /// 于是「插件存点配置」这件事在手机上根本不可能。缓存也是坑：同一份文件、
 /// 两个宿主、两份缓存，谁先写谁后写全凭运气。这里**不做缓存**，
-/// 每次读-改-写，写用 `tmp + rename` 保住「要么旧要么新」。
+/// 每次读-改-写，落盘交给 `kit-store`（原子写 + fsync + 备份）。
 pub struct KvHost {
     path: PathBuf,
+}
+
+/// `kv.json` 的落盘外壳。
+///
+/// 存在理由只有一条：`kit_store::PersistStore` 是本地 trait，而 `Value` 是
+/// serde_json 的外部类型 —— 孤儿规则不允许给它实现。包一层之后，kit 只需知道
+/// 「有个东西能被序列化」，**它仍然不认识 `kv` 这个业务名字**。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct KvDoc(Value);
+
+impl kit_store::PersistStore for KvDoc {
+    fn bootstrap() -> Self {
+        KvDoc(Value::Object(serde_json::Map::new()))
+    }
+    fn normalize(&mut self) {
+        // 顶层必须是对象：被手改成数组/字符串时退回空对象，
+        // 与 `load()` 的「不是对象就当空」同一口径。
+        if !self.0.is_object() {
+            self.0 = Value::Object(serde_json::Map::new());
+        }
+    }
 }
 
 impl KvHost {
@@ -210,15 +231,12 @@ impl KvHost {
             std::fs::create_dir_all(p)
                 .map_err(|e| HostCallError::new("IO", format!("kv 建目录: {e}")))?;
         }
-        let text = serde_json::to_string_pretty(&Value::Object(obj.clone()))
-            .map_err(|e| HostCallError::new("IO", format!("kv 序列化: {e}")))?;
-        // 先写临时文件再换名：直接 write 到目标，写到一半崩掉就是一个
-        // 「合法 JSON 的前半段」—— 下次读会静默回落到空对象，用户的设置没了。
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(|e| HostCallError::new("IO", format!("kv 写: {e}")))?;
-        std::fs::rename(&tmp, &self.path)
-            .map_err(|e| HostCallError::new("IO", format!("kv 换名: {e}")))?;
-        Ok(())
+        // 落盘走 `kit-store`（D064）：原来这里自己写了一份「tmp + rename」，
+        // 只挡进程崩溃、不挡断电（没有 fsync），也没有 `.bak` 与 `.tmp` 残留清理。
+        // 包一层 `KvDoc` 是因为 `PersistStore` 是本地 trait、`Value` 是外部类型，
+        // 直接实现违反孤儿规则；这一层的存在本身就是「kit 不认识任何应用的数据形状」。
+        kit_store::save(&self.path, &KvDoc(Value::Object(obj.clone())))
+            .map_err(|e| HostCallError::new("IO", format!("kv 写: {e}")))
     }
 
     pub fn dispatch(&self, ns: &str, op: &str, params: &Value) -> Option<Result<Value, HostCallError>> {

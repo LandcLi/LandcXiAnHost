@@ -127,3 +127,23 @@ fn non_kv_methods_are_left_to_the_caller() {
     assert!(kv.dispatch("kv", "get", &json!({"key": "a"})).is_some());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// kv 的落盘同样走 `kit-store`：第二次写要留单代备份。
+///
+/// 这一段原先自己实现 tmp+rename（注释还写着「下次读会静默回落到空对象」）。
+/// 换成 kit 之后多了 fsync 与备份 —— 用一个可观察的副作用把它钉住。
+#[test]
+fn kv_save_leaves_backup() {
+    let d = tmp("backup");
+    let kv = KvHost::new(&d);
+    val(kv.dispatch("kv", "set", &json!({"key": "a", "value": 1})));
+    assert!(!d.join("kv.json.bak").exists(), "第一次不该有备份");
+
+    val(kv.dispatch("kv", "set", &json!({"key": "b", "value": 2})));
+    assert!(d.join("kv.json.bak").exists(), "第二次必须留单代备份");
+
+    let bak = std::fs::read_to_string(d.join("kv.json.bak")).expect("读备份");
+    assert!(bak.contains("\"a\""), "备份应当是上一版（含 a）");
+    assert_eq!(val(kv.dispatch("kv", "get", &json!({"key": "b"})))["value"], 2);
+    let _ = std::fs::remove_dir_all(&d);
+}

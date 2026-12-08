@@ -214,28 +214,41 @@ impl GrantStore {
         self.grants.len() != before
     }
 
-    /// 原子落盘：先写 `grants.json.tmp-*` 再换名。
+    /// 原子落盘 —— **实现来自 `kit-store`**（D064）。
     ///
-    /// 不原子写的后果很具体：写到一半断电/被占用的文件是**截断**的 JSON，
-    /// 下次启动按 fail-closed 全部重新问一遍 —— 用户会以为「宿主把我的
-    /// 授权全忘了」。临时名用 `.tmp-` 前缀，和安装器的中间目录同一个约定，
-    /// `clean_residue` 不会碰它（它是文件不是目录，且名字不同）。
+    /// 这里原先自己写了一份「tmp + rename」：够挡进程崩溃，**挡不住断电**
+    /// （没有 fsync，rename 完了文件内容还可能在页缓存里），也没有 `.bak`
+    /// 与 `.tmp` 残留清理。kit 那份是踩过这些坑之后长出来的，`write_atomic`
+    /// 开头就删上一次留下的 `.tmp`，因为实测过「磁盘满 → 0 字节 `.tmp` →
+    /// 腾出空间后连 O_TRUNC 都被拒（EACCES）」，那份库会变成**永久只读**。
+    ///
+    /// 语义没变：仍然是「写不进去就报错、不留下半截文件」，仍然按
+    /// fail-closed 处理（调用方失败就当作没授权）。
+    ///
+    /// 新增的副作用（都是想要的）：同目录多一个 `grants.json.bak`（单代备份）
+    /// 与写入期间的 `grants.lock`（自动释放）。插件列表只认目录、且跳过 `.`
+    /// 开头，两者都不会被当成插件。
     pub fn save(&self, plugins_root: &Path) -> Result<(), String> {
         fs::create_dir_all(plugins_root).map_err(|e| format!("建 {plugins_root:?}: {e}"))?;
         let path = Self::path(plugins_root);
-        let tmp = plugins_root.join(format!(
-            "{GRANTS_FILE}.tmp-{}",
-            crate::install::unique_suffix()
-        ));
-        let mut text = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("序列化授权记录: {e}"))?;
-        text.push('\n');
-        fs::write(&tmp, text).map_err(|e| format!("写 {tmp:?}: {e}"))?;
-        if let Err(e) = fs::rename(&tmp, &path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("换名成 {path:?}: {e}"));
-        }
-        Ok(())
+        kit_store::save(&path, self).map_err(|e| format!("写 {path:?}: {e}"))
+    }
+}
+
+/// `kit-store` 的落盘契约：怎么建、载入后怎么修。
+///
+/// `normalize` 是空的**不是偷懒**：本文件的修复逻辑（指纹自洽性、同 id 去重）
+/// 长在 [`GrantStore::load`] 里，因为它要产出 `load_error` 给人看 ——
+/// 「为什么又问我一遍」的答案必须能显示出来，而 `normalize(&mut self)` 没有出口。
+/// 也就是说这里只借 kit 的**写**这一半，读那一半保持本应用自己的语义。
+impl kit_store::PersistStore for GrantStore {
+    fn bootstrap() -> Self {
+        Self::default()
+    }
+    fn normalize(&mut self) {}
+
+    fn trace_summary(&self) -> String {
+        format!("grants={}", self.grants.len())
     }
 }
 
