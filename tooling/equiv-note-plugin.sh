@@ -235,6 +235,35 @@ DB8="$D8/notes/landc_note.json"
 python tooling/check-form-parity.py "$W/standalone.jsonl" "$W/cli-after-standalone.json" "独立程序"
 if [ $? -eq 0 ]; then PASS=$((PASS + 5)); else FAIL=$((FAIL + 1)); fi
 
+# 「独立程序 + 模块导出」的后半：同一个 exe 里**不经 C ABI** 的 Rust API。
+# 判据不是「它跑得通」，是**两个出口看到同一个库**：ABI 写了 2 条，模块 API 加 1 条，
+# ABI 再读必须变 3 —— 只验单向的话，「两个出口各开各的库」也能过。
+python - "$W/standalone.jsonl" <<'PY3'
+import json, sys, pathlib
+steps = {}
+for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    if line.strip():
+        d = json.loads(line)
+        steps[d["step"]] = d
+checks = [
+    # 新目录、没调过 init：模块 API 照样读得到（= 它不依赖进程全局 CTX）
+    ("模块 API 不需要先调 plugin_init_v3（全新目录读得到空库）",
+     0, steps.get("module.count.fresh", {}).get("data", {}).get("documents")),
+    # 反向：把 ABI 指到**同一个目录**，必须看到模块 API 写的那 1 条
+    ("模块 API 写的，C ABI 那边读得到（两个出口共用同一个库）",
+     1, steps.get("module.abi_sees_it", {}).get("data", {}).get("documents")),
+]
+bad = 0
+for name, exp, got in checks:
+    if exp == got:
+        print(f"  ✅ {name}")
+    else:
+        bad += 1
+        print(f"  ❌ {name}\n     期望: {exp!r}\n     实际: {got!r}")
+sys.exit(1 if bad else 0)
+PY3
+if [ $? -eq 0 ]; then PASS=$((PASS + 2)); else FAIL=$((FAIL + 1)); fi
+
 echo "== 9. 第三种产物：桌面程序把插件**编译期内嵌**（exe 里没有 dll） =="
 # 这条验的是「换个链接目标」这句话的最后一种链接方式：函数指针不是 dlopen 来的，
 # 是链接进 exe 的符号。同一份 manifest、同一份 panel.html（include_str! 编译期取），
