@@ -20,3 +20,8 @@ kit-store = { path = "../../../LandcClientFrame/rust/kit-store" }
 [dev-dependencies]
 # 测试要造 zip（含恶意条目）：用同一个库写，避免「用 A 写、用 B 读」的假通过
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# 权限边界契约（tests/permission_boundary.rs）要真的验一张票：
+# 只借它的「解析 + 校验 + allows」，不要它的密码学（`ed25519` feature 关掉，
+# 测试用玩具验签器）。生产代码目前不依赖 kit-ticket，见 D095。
+kit-ticket = { path = "../../../LandcClientFrame/rust/kit-ticket", default-features = false }
+base64 = "0.22"
