@@ -169,6 +169,31 @@ pub struct PluginPrefs {
     pub auto_load: Option<bool>,
 }
 
+/// 独立窗口 / 嵌入打开都要求 `manifest.entry` 是**能被浏览器当页面打开**的文件。
+///
+/// 同一个字段在不同地方被当成两样东西：`plugin://` 协议与嵌入打开把它当 HTML 入口，
+/// 而安装与加载看的是 `binary[平台]`。对只有面板的插件（LandcNote），entry 写的是
+/// 二进制名 —— 于是「嵌入打开」读到的是一份 dll 内容，界面白掉，用户分不清是
+/// 插件不支持还是宿主坏了。
+///
+/// 判据：**入口不存在就明说，并且告诉他该去哪**。
+fn ensure_web_entry(m: &PluginManifest) -> Result<(), String> {
+    let e = m.entry.to_lowercase();
+    if e.ends_with(".html") || e.ends_with(".htm") {
+        return Ok(());
+    }
+    let hint = if m.panels.is_empty() {
+        "它也没有声明面板，所以没有可打开的界面（服务端型插件，用 invoke 调）".to_string()
+    } else {
+        let names: Vec<&str> = m.panels.iter().map(|p| p.title.as_str()).collect();
+        format!("它是面板型插件：从底部「{}」标签打开", names.join("」「"))
+    };
+    Err(format!(
+        "插件 {} 没有嵌入页（manifest.entry = {}，不是 HTML）。{hint}。",
+        m.name, m.entry
+    ))
+}
+
 impl PluginManager {
     pub fn new(app: AppHandle) -> Self {
         let data_dir = app
@@ -850,6 +875,9 @@ impl PluginManager {
     /// 调用方在拿到 PreparedWindow 后必须先释放 state 锁，再调 create_plugin_window
     pub fn prepare_open(&self, id: &str) -> Result<PreparedWindow, String> {
         let manifest = self.get_manifest(id).map_err(|e| e.message)?;
+        // 先问「有没有可打开的界面」。没有就明说，而不是建一个白窗口 ——
+        // 用户看到白屏只会以为宿主坏了。
+        ensure_web_entry(&manifest)?;
         // ensure_loaded 触发 plugin_init_v3，启动后台 monitor / 注册 UI 扩展点
         if let Err(e) = self.ensure_loaded(id) {
             eprintln!("[window] ensure_loaded 失败: {e}");
@@ -883,7 +911,6 @@ impl PluginManager {
             .map(|a| a.get_webview_window(&format!("plugin-{id}")).is_some())
             .unwrap_or(false)
     }
-
     // ---------- 嵌入视图：返回完整内联 HTML（绕过 iframe 跨域问题） ----------
 
     /// 生成嵌入模式 HTML：读 webui/index.html，把所有 `<link href>` 和 `<script src>`
@@ -893,6 +920,8 @@ impl PluginManager {
     /// **关键**：同时调用 ensure_loaded，让插件 core 加载、后台 monitor 启动——
     /// 否则即 UI 显示了，剪贴板内容也不会被收录到 db，列表会是空的。
     pub fn get_plugin_embed_html(&self, id: &str) -> Result<String, String> {
+        let manifest = self.get_manifest(id).map_err(|e| e.message)?;
+        ensure_web_entry(&manifest)?;
         // 1. 先 ensure_loaded：触发 plugin_init_v3，启动后台 monitor
         if let Err(e) = self.ensure_loaded(id) {
             eprintln!("[embed] ensure_loaded 失败: {e}");

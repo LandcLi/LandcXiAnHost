@@ -531,5 +531,37 @@ const bridge = await cdp.eval(
 );
 eq("iframe 里 window.host.plugin.invoke 是可调用函数（桥真的进了 iframe 的上下文）", "plugin.invoke", bridge);
 
-echo("== 5. 收工 ==");
+echo("== 5. 没有嵌入页的插件：必须说清楚，而不是给一个白页面 ==");
+// LandcNote 的 `manifest.entry` 是二进制名（它只有面板，没有独立页面）。
+// 在这之前点「嵌入打开」会去读那份 dll 当 HTML —— 界面白掉，用户分不清是
+// 插件不支持还是宿主坏了。现在要求：拒绝，并指出该去哪。
+truthy(
+  "回到插件列表",
+  await cdp.eval(
+    `(() => {
+       const n = [...document.querySelectorAll('.nav-item')].find(x => x.textContent.includes('插件管理'));
+       if (!n) return false;
+       n.click();
+       return true;
+     })()`,
+  ),
+);
+truthy("点到「嵌入打开」", await cdp.clickButton("嵌入打开"));
+const err = await cdp.until(
+  "document.querySelector('.alert-error') ? document.querySelector('.alert-error').textContent : null",
+  (t) => !!t,
+  8000,
+);
+truthy("界面给出明确错误（不是静默白屏）", typeof err === "string" && err.length > 0);
+if (typeof err === "string") {
+  truthy("错误里说是「没有嵌入页」并带上 manifest.entry", err.includes("没有嵌入页") && err.includes("note_plugin.dll"));
+  truthy("错误里指出去哪（面板型插件 → 底部「笔记」标签）", err.includes("面板型插件") && err.includes("笔记"));
+}
+eq(
+  "没有进入嵌入视图（不是画了个空页）",
+  null,
+  await cdp.eval("document.querySelector('iframe.embed-iframe') ? 1 : null"),
+);
+
+echo("== 6. 收工 ==");
 await cleanup();
