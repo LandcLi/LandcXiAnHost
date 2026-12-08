@@ -14,8 +14,9 @@
 //! - 只有 `fs`。`db`/`http`/`clipboard`/`notify`/`ui`/`plugin` 要么依赖平台，
 //!   要么依赖宿主 UI，继续由各自的壳实现（注入式 `HostBridge` 仍然是对的形状）。
 //!
-//! 沙箱边界复用 [`crate::path::is_within`]：`..` 一律拒（不做规范化后再判，
-//! 那种写法在「文件还不存在」时会回落成未规范化路径，从而误判，见 D082）。
+//! 沙箱边界复用 [`crate::path::is_within`]：`..` 一律拒（**不**靠规范化善后 ——
+//! 目标文件可能还不存在，那种写法会回落成未规范化路径，从而误判，见 D082），
+//! 再用 [`crate::path::real_path`] 把两边落到同一个形态后比较。
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -57,9 +58,11 @@ impl FsHost {
 
     /// 相对路径 → 绝对路径，越界就拒。
     ///
-    /// 两道：`..` 直接拒（不靠 canonicalize 善后 —— 目标文件可能还不存在，
-    /// canonicalize 会失败并退回未规范化的路径，两边前缀不一致就会误判），
-    /// 以及规范化后必须落在数据目录里（防符号链接逃逸）。
+    /// 两道：`..` 直接拒（不靠规范化善后 —— 目标文件可能还不存在，
+    /// `canonicalize` 会失败并退回未规范化的路径），以及按 [`crate::path::real_path`]
+    /// 解析后必须落在数据目录里（防符号链接 / junction 逃逸）。
+    /// 目标不存在时 `real_path` 会拼回已存在祖先的真实路径 + 剩余尾部，
+    /// 所以「写新文件」和「改已有文件」走的是同一套前缀。
     pub fn resolve(&self, rel: &str) -> Result<PathBuf, HostCallError> {
         if rel.contains("..") {
             return Err(HostCallError::new("PATH_FORBIDDEN", "路径不得包含 .."));
@@ -72,13 +75,20 @@ impl FsHost {
             return Err(HostCallError::new("PATH_FORBIDDEN", "path 必须是相对路径"));
         }
         let abs = self.data_dir.join(rel_path);
-        let canon_data = self
-            .data_dir
-            .canonicalize()
-            .unwrap_or_else(|_| self.data_dir.clone());
-        let canon_abs = abs.canonicalize().unwrap_or_else(|_| abs.clone());
-        if !crate::path::is_within(&canon_data, &canon_abs) {
-            return Err(HostCallError::new("PATH_FORBIDDEN", "path 超出插件数据目录"));
+        // 两边都按同一规则落到真实路径（含还不存在的尾部），见 `path::real_path`：
+        // 只拿 `canonicalize()` 直接比，数据目录里有 symlink/junction 时
+        // 「写新文件」会被判成越界 —— 2026-12-08 CI 的 fs_host 四条红就是它。
+        let real_data = crate::path::real_path(&self.data_dir);
+        let real_abs = crate::path::real_path(&abs);
+        if !crate::path::is_within(&real_data, &real_abs) {
+            return Err(HostCallError::new(
+                "PATH_FORBIDDEN",
+                format!(
+                    "path 超出插件数据目录: {} 不在 {} 内",
+                    real_abs.display(),
+                    real_data.display()
+                ),
+            ));
         }
         Ok(abs)
     }

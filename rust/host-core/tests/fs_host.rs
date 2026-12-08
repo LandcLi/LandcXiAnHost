@@ -31,6 +31,77 @@ fn err(r: Option<Result<serde_json::Value, HostCallError>>) -> HostCallError {
     }
 }
 
+/// 建一个目录链接：Linux 用 symlink，Windows 用 junction（不需要管理员）。
+/// 返回是否成功 —— 建不出来时调用方必须**说出来**，不能静默当成验过。
+fn make_dir_link(link: &std::path::Path, target: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (link, target);
+        false
+    }
+}
+
+#[test]
+fn data_dir_through_dir_link_can_still_write_new_files() {
+    // 2026-12-08 CI 的四条红就是这个形状：数据目录本身经 symlink/junction
+    // 指向真实目录时，root 被 canonicalize 解析成真实路径，而**还不存在的
+    // 目标文件**只能回落成带链接名的原路径 —— 两个前缀对不上，
+    // 「写新文件」全被判 PATH_FORBIDDEN，而「改已有文件」正常。
+    //
+    // 这不是测试环境的怪癖：Linux 上把 ~/.local/share 链到别的盘、
+    // macOS 的 /var → /private/var、Windows 上用 junction 把数据目录
+    // 重定向到数据盘，都会让插件彻底不能建文件。
+    let real = tmp("link-real");
+    let link = real
+        .parent()
+        .unwrap()
+        .join(format!("xh-fshost-link-{}", std::process::id()));
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&link);
+
+    if !make_dir_link(&link, &real) {
+        eprintln!("跳过：本机无法创建目录链接（symlink/junction），本条未验证");
+        let _ = std::fs::remove_dir_all(&real);
+        return;
+    }
+
+    let h = FsHost::new(&link);
+    let r = ok(h.dispatch("fs", "write", &json!({"path": "new/x.txt", "text": "hi"})));
+    assert_eq!(r["written"], true, "{r}");
+    assert!(
+        real.join("new/x.txt").exists(),
+        "文件该落在链接指向的真实目录里"
+    );
+
+    // 正对照：先有链接、再写已存在文件，也必须成功（不能只顾新文件）
+    let r2 = ok(h.dispatch("fs", "write", &json!({"path": "new/x.txt", "text": "hi2"})));
+    assert_eq!(r2["written"], true, "{r2}");
+
+    // 反面对照：有链接不等于放行外面。`..` 仍拒，
+    let e = err(h.dispatch("fs", "write", &json!({"path": "../escaped.txt", "text": "x"})));
+    assert_eq!(e.code, "PATH_FORBIDDEN");
+
+    let _ = std::fs::remove_file(&link);
+    let _ = std::fs::remove_dir_all(&link);
+    let _ = std::fs::remove_dir_all(&real);
+}
+
 #[test]
 fn write_new_file_including_missing_subdirs() {
     // 这条钉的是 D082 那个形状：数据目录 canonicalize 成功（带 \\?\），
