@@ -1,0 +1,127 @@
+# 移动端真机测试请求（2026-12-09）
+
+> **这份是给「持有设备的人」的执行单，不是给自己看的笔记。**
+> AI 侧能做的都做完了：APK 打出来了、插件包打出来了、两边的结构自检都跑了。
+> 剩下的两件事在物理设备上，本机无 adb 设备、也无权驱动它。
+
+## 0. 一句话
+
+装上 `app-debug.apk`，按 A 段点 6 下、B 段点 8 下，**把屏幕上的原文抄回来**。
+**两块都失败也算结果** —— 失败的理由（逐字）比「过了」更值钱，见第 6 节。
+
+## 1. 基线（这些数字错了就整轮不算）
+
+| 项 | 值 |
+|---|---|
+| 仓库 / 提交 | `LandcXiAnHost` @ **`cd92ff8`**（`main`，工作树干净） |
+| APK | `host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk` |
+| APK 大小 / sha256 | `162243142` bytes / `827e884cd91029d9f78acda762910197f3c72a7528cb7219a48074525e3d85d8` |
+| 包名 | `com.landc.xianhost_mobile`（debug 签名） |
+| ABI | `lib/arm64-v8a/` 下 `libxianhost_core.so` + `libminimal_plugin.so` |
+| 插件包（B 段用） | `out/landc.minimal-android-arm64-v8a.zip` / `191402` bytes / sha256 `32581d23bc1cbf65faec12db771c01eb1cd5658737bad56256e2304de63237cb` |
+
+重新构建的命令（若要重新出包，两个 sha 都会变，**报告里写新的**）：
+
+```bash
+cd repos/LandcXiAnHost && ABIS=arm64-v8a bash tooling/build-apk.sh
+cd repos/LandcXiAnHost && bash tooling/pack-mobile-plugin.sh     # 出 B 段那个 zip
+```
+
+### 硬性环境
+
+```bash
+adb shell getprop ro.product.cpu.abi    # 必须含 arm64-v8a
+adb shell getprop ro.kernel.qemu        # 必须为空；=1 就是模拟器，本轮作废
+adb shell getprop ro.build.characteristics   # 不得含 emulator
+adb shell getprop ro.hardware           # 不得是 ranchu / goldfish
+```
+
+**模拟器不算数**（D070 推翻的就是「x86 上跑通 = 真机也行」）。三条任一命中即判 BLOCKED。
+
+## 2. A 段：内置插件（验 flutter 引擎里的 ffi + 真机 dlopen）
+
+装包：
+
+```bash
+adb install -r host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk
+adb logcat -c && adb logcat > a.log &     # 先清再抓，别让旧日志混进来
+```
+
+打开应用，按顺序点，**每点一次就把「结果」区（可长按复制）的原文抄下来**：
+
+| # | 操作 | 通过条件（原文，逐字） | 说明它验了什么 |
+|---|---|---|---|
+| **A1** | 点「打开核心」（路径保持默认 `libxianhost_core.so`） | 结果区出现 `核心已打开：libxianhost_core.so`；顶部**没有**红框 | Dart 在 **Flutter 引擎进程里**用 `DynamicLibrary.open` 打开 arm64 的 `.so` 并 `dlsym` 到全部入口。这条在 Windows 的 Dart VM 上过过，在引擎里没过过 |
+| **A2** | 点「设置 manifest」（默认 JSON 不动） | 结果区三行：`manifest 已通过：{"id":"landc.demo-echo","version":"0.1.0"}` / `fs.read → 放行` / `clipboard.read → 拒绝` | 校验器在设备上跑通，且权限表按声明判 |
+| **A3** | 点「加载」（路径保持默认 `libminimal_plugin.so`） | 结果区 `插件已加载，ABI v3`，并且**顶部出现 `ABI v3` 小标签** | **本轮的核心判据**：从 APK 的 lib 目录 `dlopen` 插件、`plugin_init_v3` 返回 0 |
+| **A4** | 点 `echo` | 结果区 JSON 里 `"data"` 下有 `"echo": {"from": "flutter-ui"}` | 参数真的从 Dart 走到了 Rust 插件 |
+| **A5** | 点 `ping（反向调宿主）` | ① 结果区 `"host"` 下是 `{"ok": true, "data": {"pong": true, "host": "flutter"}}`；② 页面下方「插件 → 宿主（Dart 侧收到）」区出现一行 `core.ping  {"from":"minimal-plugin"}` | 反向通道：Rust 插件经函数指针回调进 Dart。`from` 是 `minimal-plugin` 才说明这行是**插件**发的，不是宿主自己调的 |
+| **A6** | 点 `fs.read（已声明）` | 错误码是 **`IO`**（消息含 `No such file or directory`），**不是** `PERMISSION_DENIED` | 闸门放行了 `fs`（声明过 `own`），请求真的落到了文件系统。文件不存在是预期的 —— 这条验的是「没被拦」 |
+| **A7** | 点 `clipboard.read（未声明）` | 返回 `"code": "PERMISSION_DENIED"`；**且「插件 → 宿主」区不新增任何一行** | 拒绝发生在 handler 之前。新增了行就说明闸门在事后才判 |
+| **A8** | 点 `big（100 KB）` | 结果区出现 `"blob": "xxx…`，末尾有 `…（共 N 字符）…`；`N` 在 100000 上下；顶部没有红框 | 超过 64 KiB 初始缓冲时的扩容重试协议 |
+| **A9** | 点 `badjson（应失败）` | 返回 `"code": "BAD_ENVELOPE"` | 非法回执被宿主识别，不是原样透传给上层 |
+
+A9 之后把 logcat 停掉一并交回。**红框（页面上的红底错误条）出现即记录原文**，别只看逻辑。
+
+## 3. B 段：从 zip 安装（验安装 / 授权 / 重启重开 / 卸载）
+
+```bash
+# 应用能直接读自己的外部目录，不需要额外权限；别 push 到 /sdcard/Download
+adb shell mkdir -p /sdcard/Android/data/com.landc.xianhost_mobile/files
+adb push out/landc.minimal-android-arm64-v8a.zip \
+         /sdcard/Android/data/com.landc.xianhost_mobile/files/
+```
+
+| # | 操作 | 通过条件 | 说明 |
+|---|---|---|---|
+| **B1** | 在「插件包 .zip」框里填 `/sdcard/Android/data/com.landc.xianhost_mobile/files/landc.minimal-android-arm64-v8a.zip`，点「安装并加载」 | 结果区 `已安装：landc.demo-echo v0.1.0`；下一行 `授权：需要你确认（新增 fs:own、ui:statusBar）`；末行 `—— 还没加载。确认权限后点「同意并加载」。`；把「安装目录」框里的路径原文抄下来 | 装完**不加载**：先摆权限给用户看 |
+| **B2** | 先别点同意：点「列出已装」，再点该 id 的「打开」 | 结果区 `「landc.demo-echo」还没授权，装载被拦住了。`（**不是**红框、不是 `rc=313`）；**不得**出现 `已打开：` | 未授权一律拦下，且判定在 Rust 里（Dart 忘了查也不会放行） |
+| **B3** | 点「同意并加载」 | 结果区含「已同意」，随后 `插件已加载，ABI v3`，顶部出现 `ABI v3` 标签 | 同意后才 `setManifest` + `load`，顺序不能反 |
+| **B4** | 点 `echo` | 同 A4（`"from": "flutter-ui"`） | 装进来的那份也能调 |
+| **B5** | 杀掉应用（最近任务里划掉）→ 重开 → 「打开核心」→「列出已装」→ 点该 id 的「打开」 | 列表里有 `landc.demo-echo`；点「打开」后结果区首行 `已打开：{"id":"landc.demo-echo","version":"0.1.0"}`、次行 `fs.read → 放行`，顶部出现 `ABI v3` | **真机上 dlopen 一个写在应用数据目录里的 `.so`** —— 这条最可能失败，见第 6 节 |
+| **B6** | 点「撤销授权」→ 再点「打开」 | 撤销后实例停掉（`ABI v3` 标签消失）；再「打开」得**同 B2** 那句「还没授权」 | 撤销 = 收回许可 + 停实例，不靠界面记得 unload |
+| **B7** | 点「卸载」→ 再「列出已装」 | 列表里不再有该 id | 卸载真的删目录 |
+| **B8** | 再「安装并加载」一次同一个 zip | 能装上；B1 之后那次授权状态是「已同意」（权限没变就不重复问） | 绑权限指纹，不绑版本 |
+
+## 4. 证据怎么交
+
+- **A/B 每一条一个文本块**：`编号 | 操作 | 屏幕原文 | 截图文件名`。屏幕原文从「结果」区复制，**不要复述**（比如不要写「返回成功」）。
+- 截图至少 5 张：A1、A3（要能看见 `ABI v3` 标签）、A5（要能看见「插件 → 宿主」那行）、B1（权限清单）、B5。
+- `a.log` 全量交回（`adb logcat -d > a.log`）。
+- 设备信息四条命令的输出原文。
+
+## 5. 判定口径
+
+| 结果 | 含义 |
+|---|---|
+| **PASS** | 全部通过条件逐字命中 |
+| **FAIL** | 跑到了但输出不符 —— 交原文即可，不用自己解释原因 |
+| **BLOCKED** | 装不上、应用起不来、设备不合规。附 `adb install` 或 logcat 的原文 |
+| **DEVIATION** | 步骤必须改（比如路径读不到要换目录），写清改了什么、为什么 |
+
+**不许**把「Windows 上 `dart test` 全绿」写成真机证据；**不许**把没跑的写成 `NOT_RUN` 却记成 PASS。
+
+## 6. 已知风险：B5 可能失败，那是有用的结果
+
+Android 10（API 29）起，**应用不能执行自己数据目录里的文件**。`dlopen`
+一个装在 `<root>/<id>/libminimal_plugin.so` 的 `.so` 很可能被拒，两种典型原文：
+
+- `dlopen failed: library "...libminimal_plugin.so" is not accessible for the namespace`
+- `Permission denied`
+
+**A 段不受影响**：它按 soname 加载 APK 里的 lib 目录，那是允许的。
+所以 A 绿、B5 红是一个**完全合理**的结果，而且它把问题定性了：
+
+> 「插件可以装进来但跑不起来」不是 bug，是 Android 的装载策略 ——
+> 出路只有两条：插件随 APK 编译期内嵌（D098 那条路），或者改从 APK lib 目录装载。
+
+看到这两种原文就**照抄交回，不要改代码、不要自己重打包**。这属于「需要拍板的架构问题」，
+不是「执行方没弄对」。
+
+## 7. 这轮**不**验的
+
+- 真机上的**升级/降级**（策略未定：允许降级吗、要不要回滚）。
+- `db` / `http` / `clipboard` / `notify` / `plugin.call` —— 移动端本来就只实现 `core` / `fs` / `kv`，
+  调到这些会拿到明确的 `NOT_IMPLEMENTED`，不是这轮要证的东西。
+- 从**文件选择器**挑 zip：壳里还是手填路径（没有 `path_provider` / `file_picker` 依赖），
+  这是已知缺口，不是这轮的判据。
