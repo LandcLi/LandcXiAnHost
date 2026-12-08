@@ -110,7 +110,14 @@ mod tests {
         );
     }
 
+    // 下面两条只能用 Windows 字面量：它们测的是 verbatim 前缀（`\\?\`）与
+    // 反斜杠分隔的组件关系。**在 Linux 上 `r"C:\data\a"` 整串只是一个组件**，
+    // 于是「带前缀」那条必然失败，「只断言不包含」那条必然恒真（空过）。
+    // 2026-12-08 ubuntu job 就是这样：一条红、一条绿得毫无意义。
+    // 平台无关的那半改用真实临时目录测，见 `相似前缀在真实路径上不算包含`。
+
     #[test]
+    #[cfg(windows)]
     fn 一边带前缀一边不带仍算包含() {
         // 这正是那条 bug 的形状：data_dir 规范化成功、目标文件不存在。
         let root = Path::new(r"C:\data\plugin-data\landc.x");
@@ -124,11 +131,34 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn 越界与相似前缀都拒绝() {
         let root = Path::new(r"C:\data\plugin-data\landc.x");
         assert!(!is_within(root, Path::new(r"C:\data\plugin-data\landc.xy\a.txt")));
         assert!(!is_within(root, Path::new(r"C:\data\plugin-data\other\a.txt")));
         assert!(!is_within(root, Path::new(r"C:\windows\system32\a.dll")));
+    }
+
+    #[test]
+    fn 相似前缀在真实路径上不算包含() {
+        // 平台无关版：全部用真实目录，不写字面量。
+        // 正对照是必须的 —— 只验「不该包含的没包含」，`is_within` 恒 false
+        // 也能全绿（那正是 Linux 上旧写法的问题）。
+        let base = std::env::temp_dir().join(format!("xh-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("data")).expect("建临时目录");
+        std::fs::write(base.join("data/x.txt"), "x").expect("写对照文件");
+
+        let root = real_path(&base.join("data"));
+        assert!(
+            is_within(&root, &real_path(&base.join("data/x.txt"))),
+            "数据目录里的文件必须算包含（正对照）"
+        );
+        // 相似前缀：`data` 与 `data2` 是不同组件
+        assert!(!is_within(&root, &real_path(&base.join("data2/x.txt"))));
+        // 完全在外面
+        assert!(!is_within(&root, &real_path(&base)));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
