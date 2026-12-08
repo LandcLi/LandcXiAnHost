@@ -36,6 +36,18 @@ jobs:
         working-directory: rust
     steps:
       - uses: actions/checkout@v4
+
+      # host-core 自 2026-12-08 起依赖 `kit-store`（D064：原子写只有一份）。
+      # 那是 **path 依赖**：本地是同级目录，干净 runner 上没有，所以显式取一份，
+      # 并**钉到 sha**（与三个应用同一个版本，D093）。
+      # 目标路径由 `../../../LandcClientFrame` 算出来：host-core 在
+      # `<ws>/rust/host-core`，往上三层是 `<ws>/..`。
+      - name: 取共享库 LandcClientFrame（公开仓库，钉到 sha）
+        working-directory: .
+        run: |
+          git clone --filter=blob:none https://github.com/LandcLi/LandcClientFrame "$GITHUB_WORKSPACE/../LandcClientFrame"
+          git -C "$GITHUB_WORKSPACE/../LandcClientFrame" checkout 649779d4c48c15fbc0e5683d23663c8594bcd147
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -60,6 +72,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # host-core 依赖 kit-store（path 依赖，D064）。这个 job 要编两份 host-core
+      # （rust/ 与 host-tauri/src-tauri 各一份），两边都要能解析到同级目录。
+      - name: 取共享库 LandcClientFrame（公开仓库，钉到 sha）
+        run: |
+          git clone --filter=blob:none https://github.com/LandcLi/LandcClientFrame "$env:GITHUB_WORKSPACE/../LandcClientFrame"
+          git -C "$env:GITHUB_WORKSPACE/../LandcClientFrame" checkout 649779d4c48c15fbc0e5683d23663c8594bcd147
+        shell: powershell
       # 前端产物（host-tauri/dist）不入库，但 `tauri::generate_context!()` 在编译期
       # 就要求它存在 —— 缺了连 `cargo test` 都编不过。所以桌面 job 必须先装 Node
       # 并跑 vite build；版本钉在本机实测过的 22（与 package-lock.json 一起锁）。
@@ -110,6 +129,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # host-core 依赖 kit-store（path 依赖，D064）。移动 job 也编 host-mobile-core，
+      # 少了同级目录同样解析不到。
+      - name: 取共享库 LandcClientFrame（公开仓库，钉到 sha）
+        run: |
+          git clone --filter=blob:none https://github.com/LandcLi/LandcClientFrame "$env:GITHUB_WORKSPACE/../LandcClientFrame"
+          git -C "$env:GITHUB_WORKSPACE/../LandcClientFrame" checkout 649779d4c48c15fbc0e5683d23663c8594bcd147
+        shell: powershell
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
