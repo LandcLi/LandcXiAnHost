@@ -73,6 +73,15 @@ fn main() {
     );
     emit("count.after", p.invoke("note.count", Value::Null));
     emit("list", p.invoke("note.list", Value::Null));
+    emit("search", p.invoke("note.search", json!({"query":"条"})));
+    // 任务：先读空、写一条、再读 —— 同样的「先证空再证非空」形状，
+    // 否则一个「永远返回空列表」的实现也能过。
+    emit("tasks.before", p.invoke("note.tasks", Value::Null));
+    emit(
+        "task.add",
+        p.invoke("note.task.add", json!({"title":"差分待办"})),
+    );
+    emit("tasks.after", p.invoke("note.tasks", Value::Null));
     emit("unknown", p.invoke("note.nope", Value::Null));
 
     // 显式 dispose：验证「宿主能干净地卸掉一个真业务插件」。

@@ -73,6 +73,9 @@ DB="$W/cli/n.json"
 "$CLI" --json --db "$DB" add --body @- -- 第二条 <<< "乙" > /dev/null 2>&1
 "$CLI" --json --db "$DB" stats > "$W/cli-after.json" 2>/dev/null
 "$CLI" --json --db "$DB" search 条 > "$W/cli-list.json" 2>/dev/null
+"$CLI" --json --db "$DB" tasks > "$W/cli-tasks-before.json" 2>/dev/null
+"$CLI" --json --db "$DB" task add -- 差分待办 > /dev/null 2>&1
+"$CLI" --json --db "$DB" tasks > "$W/cli-tasks-after.json" 2>/dev/null
 "$CLI" --json --db "$DB" nope > "$W/cli-unknown.json" 2>/dev/null
 ok "CLI 步骤执行完成"
 
@@ -96,6 +99,8 @@ cli_before = json.loads((w / "cli-before.json").read_text(encoding="utf-8"))
 cli_after = json.loads((w / "cli-after.json").read_text(encoding="utf-8"))
 cli_list = json.loads((w / "cli-list.json").read_text(encoding="utf-8"))
 cli_unknown = json.loads((w / "cli-unknown.json").read_text(encoding="utf-8"))
+cli_tasks_before = json.loads((w / "cli-tasks-before.json").read_text(encoding="utf-8"))
+cli_tasks_after = json.loads((w / "cli-tasks-after.json").read_text(encoding="utf-8"))
 
 checks = []
 def add(name, exp, got):
@@ -118,7 +123,18 @@ add("两边看到同样的标题集合", cli_titles, plug_titles)
 add("两边笔记本数一致",
     cli_after["data"]["notebooks"], plug["count.after"]["data"]["notebooks"])
 
-# 5) 未知方法/命令：两边都必须拒绝，且都不是「假装成功」
+# 5) 任务：空 → 一条，两边一致
+add("空库时两边任务数都是 0",
+    len(cli_tasks_before["data"]["tasks"]), len(plug["tasks.before"]["data"]["items"]))
+add("写一条任务后两边任务数一致",
+    len(cli_tasks_after["data"]["tasks"]), len(plug["tasks.after"]["data"]["items"]))
+
+# 6) 搜索命中集合一致（插件走 `ReadView::search`，CLI 也是同一条路）
+cli_hits = sorted(h["title"] for h in cli_list["data"]["hits"])
+plug_hits = sorted(h["title"] for h in plug["search"]["data"]["hits"])
+add("两边搜索命中的标题集合一致", cli_hits, plug_hits)
+
+# 7) 未知方法/命令：两边都必须拒绝，且都不是「假装成功」
 add("未知入口两边都拒绝",
     not cli_unknown["ok"], not plug["unknown"]["ok"])
 
@@ -132,7 +148,7 @@ for name, exp, got in checks:
 sys.exit(1 if bad else 0)
 PY
 RC=$?
-if [ $RC -eq 0 ]; then PASS=$((PASS + 5)); else FAIL=$((FAIL + 1)); fi
+if [ $RC -eq 0 ]; then PASS=$((PASS + 7)); else FAIL=$((FAIL + 1)); fi
 
 echo
 echo "------------------------------"
