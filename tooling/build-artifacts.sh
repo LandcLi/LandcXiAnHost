@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # 一条命令出三种产物（阶跃 4 出口条件二的字面要求）。
 #
-#   bash tooling/build-artifacts.sh [输出目录]
+#   bash tooling/build-artifacts.sh [输出目录] [--release]
+#
+# 默认 debug（构建快、能直接跑探针）。`--release` 出的是**能发出去的那份** ——
+# 它顺带验一件事：宿主的 release profile 带 `lto = true` / `panic = "abort"` /
+# `strip = true`，静态链接进来的插件在 LTO 之后仍然可用不是想当然的。
 #
 # 产物：
 #   ① landc.note.zip                  插件包（宿主 dlopen 的 dll + manifest + 面板页）
@@ -19,7 +23,17 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 NOTE="${LANDCNOTE_REPO:-$ROOT/../LandcNote}"
-OUT="${1:-$ROOT/out/artifacts}"
+
+OUT=""
+PROFILE="debug"
+CARGO_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --release) PROFILE="release"; CARGO_ARGS+=(--release) ;;
+    *) OUT="$arg" ;;
+  esac
+done
+OUT="${OUT:-$ROOT/out/artifacts}"
 
 if [ ! -d "$NOTE" ]; then
   echo "找不到 LandcNote 仓：$NOTE（可用 LANDCNOTE_REPO 指定）" >&2
@@ -49,22 +63,46 @@ pick() {
 
 echo "== ① 插件 zip =="
 ZIP="$OUT/landc.note.zip"
-bash "$NOTE/tooling/pack-plugin.sh" --out "$ZIP" || { echo "打包失败" >&2; exit 1; }
+# 三种产物要同一个 profile：出一套 release 包却混进 debug 的 dll，
+# 那是「清单说的和实际内容不符」的另一种写法。
+PACK_ARGS=()
+[ "$PROFILE" = "release" ] && PACK_ARGS+=(--release)
+bash "$NOTE/tooling/pack-plugin.sh" "${PACK_ARGS[@]}" --out "$ZIP" || { echo "打包失败" >&2; exit 1; }
 say "${ZIP##*/}  $(wc -c < "$ZIP" | tr -d ' ') B"
 
 echo "== ② 独立桌面程序（宿主 + 插件，编译期内嵌） =="
-( cd "$ROOT/host-tauri/src-tauri" && cargo build --offline --features embed-note ) || {
+( cd "$ROOT/host-tauri/src-tauri" && cargo build --offline "${CARGO_ARGS[@]}" --features embed-note ) || {
   echo "编 embed-note 版宿主失败" >&2; exit 1; }
-HOSTBIN="$(pick "$ROOT/host-tauri/src-tauri/target/debug/landc-xian-host")"
+HOSTBIN="$(pick "$ROOT/host-tauri/src-tauri/target/$PROFILE/landc-xian-host")"
 [ -f "$HOSTBIN" ] || { echo "编完却找不到宿主产物：$HOSTBIN" >&2; exit 1; }
 HOSTOUT="$OUT/${HOSTBIN##*/}"
 cp "$HOSTBIN" "$HOSTOUT" || { echo "拷宿主失败" >&2; exit 1; }
 say "${HOSTOUT##*/}  $(wc -c < "$HOSTOUT" | tr -d ' ') B"
 
+# Tauri 的 Windows 构建**动态**链接 WebView2Loader.dll（debug/release 都一样）。
+# 只拷 exe 出去，拿到的人运行时报 "error while loading shared libraries:
+# WebView2Loader.dll" —— 退出码 127，而那是加载器的话，不是我们的程序说的。
+LOADER="$(pick "$ROOT/host-tauri/src-tauri/target/$PROFILE/WebView2Loader.dll")"
+LOADER_NOTE=""
+if [ -f "$LOADER" ]; then
+  cp "$LOADER" "$OUT/" || { echo "拷 WebView2Loader.dll 失败" >&2; exit 1; }
+  LOADER_NOTE="${LOADER##*/}"
+  say "${LOADER##*/}  $(wc -c < "$OUT/${LOADER##*/}" | tr -d ' ') B（Tauri 动态链接，必须与 exe 同目录）"
+fi
+
+# 自检：刚编出来的这一份**真的跑得起来**。少了 loader 就是退出码 127，
+# 而 127 不会让任何断言变红 —— 只会让拿到目录的人打不开。
+SELF="$(mktemp -d -t landc-artifact-selfcheck-XXXXXX)"
+"$HOSTOUT" --e2e-embedded --data-dir "$SELF" > "$SELF/probe.jsonl" 2>&1 || {
+  echo "刚编出来的独立桌面程序跑不起来（探针退出码 $?）：" >&2
+  tail -10 "$SELF/probe.jsonl" >&2; rm -rf "$SELF"; exit 1; }
+rm -rf "$SELF"
+say "自检：--e2e-embedded 跑通（插件代码在 exe 里）"
+
 echo "== ③ 独立程序 + 模块导出 =="
-( cd "$NOTE/rust" && cargo build --offline -q -p note-plugin --example standalone ) || {
+( cd "$NOTE/rust" && cargo build --offline -q "${CARGO_ARGS[@]}" -p note-plugin --example standalone ) || {
   echo "编 standalone 失败" >&2; exit 1; }
-SABIN="$(pick "$NOTE/rust/target/debug/examples/standalone")"
+SABIN="$(pick "$NOTE/rust/target/$PROFILE/examples/standalone")"
 [ -f "$SABIN" ] || { echo "编完却找不到独立程序：$SABIN" >&2; exit 1; }
 SAOUT="$OUT/${SABIN##*/}"
 cp "$SABIN" "$SAOUT" || { echo "拷独立程序失败" >&2; exit 1; }
@@ -73,12 +111,12 @@ say "${SAOUT##*/}  $(wc -c < "$SAOUT" | tr -d ' ') B"
 # 清单一并落盘：拿到目录的人应当能知道这三份**分别是什么**，
 # 而不是从文件名猜（`.exe` 有两份，含义完全不同）。
 cat > "$OUT/ARTIFACTS.md" <<EOF
-# 三种产物（$(date -u +%Y-%m-%dT%H:%M:%SZ)）
+# 三种产物（$(date -u +%Y-%m-%dT%H:%M:%SZ)，$PROFILE）
 
 | 文件 | 是什么 | 怎么验 |
 |---|---|---|
 | \`landc.note.zip\` | 插件包：宿主 \`dlopen\` 的二进制 + manifest + 面板页 | 装进宿主（\`--e2e-installed\`） |
-| \`${HOSTOUT##*/}\` | 独立桌面程序：宿主 + 这一个插件，插件代码**链接在 exe 里**（磁盘上不需要 dll） | \`--e2e-embedded\` |
+| \`${HOSTOUT##*/}\` + \`${LOADER_NOTE}\` | 独立桌面程序：宿主 + 这一个插件，插件代码**链接在 exe 里**（磁盘上不需要插件 dll）。\`WebView2Loader.dll\` 是 Tauri 的运行时依赖，必须与 exe 同目录 | \`--e2e-embedded\` |
 | \`${SAOUT##*/}\` | 独立程序 + 模块导出：\`rlib\` 编进普通 exe，可走 C ABI 也可 \`use note_plugin::api::NoteApi\` | 直接运行，输出步骤流 |
 
 三份**行为**等价的判据只有一处：\`LandcXiAnHost/tooling/equiv-note-plugin.sh\`。

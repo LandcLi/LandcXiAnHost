@@ -93,8 +93,10 @@ node ../tooling/window-verify.mjs
 ### 三种产物：一条命令
 
 ```bash
-bash ../tooling/build-artifacts.sh /tmp/out
-# → landc.note.zip / landc-xian-host(.exe) / standalone(.exe) + ARTIFACTS.md
+bash ../tooling/build-artifacts.sh /tmp/out            # debug（构建快）
+bash ../tooling/build-artifacts.sh /tmp/out --release  # 能发出去的那一份
+# → landc.note.zip / landc-xian-host(.exe) + WebView2Loader.dll / standalone(.exe)
+#   + ARTIFACTS.md
 ```
 
 三份分别是：插件包（宿主 dlopen）、**独立桌面程序**（插件代码链接在 exe 里）、
@@ -102,6 +104,16 @@ bash ../tooling/build-artifacts.sh /tmp/out
 `use note_plugin::api::NoteApi` —— 那个 API **不依赖进程全局**，不必先
 `plugin_init_v3`）。脚本**只构建、不断言**；三份行为等价的判据只有一处：
 `../tooling/equiv-note-plugin.sh`（38 项，四种入口喂同一个判据文件）。
+
+两个已踩过的坑，脚本里都留了代码：
+
+- **`WebView2Loader.dll` 必须与 exe 同目录**：Tauri 的 Windows 构建动态链接它，
+  只拷 exe 出去会得到 `error while loading shared libraries` + 退出码 127 ——
+  而 127 不是我们的程序说的，任何断言都不会因此变红。
+- **`[ -x foo ] || FOO=foo.exe` 在 MSYS 上永远走第二条分支**（`test` 透明匹配
+  `.exe`），于是清单里会写一个盘上不存在的文件名。改用「先试 `.exe`」的 `pick`。
+
+脚本最后一步会**自己跑一遍** `--e2e-embedded`：刚编出来的那份跑不起来就直接失败。
 
 ### 编译期内嵌插件（`--features embed-note`）
 
