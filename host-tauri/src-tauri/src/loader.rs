@@ -11,7 +11,7 @@
 
 use crate::host_api::{HostApi, HostCallCtx, HostCallFn};
 use host_core::manifest::Permissions;
-use host_core::plugin::{HostBridge, PluginInstance};
+use host_core::plugin::{HostBridge, PluginInstance, StaticAbi};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -35,18 +35,7 @@ impl PluginLoader {
         host_api: Arc<HostApi>,
         perms: Permissions,
     ) -> Result<Self, String> {
-        let ctx_box = Box::new(HostCallCtx {
-            plugin_id: plugin_id.to_string(),
-            host_api,
-            perms,
-        });
-        let ctx_addr = Box::into_raw(ctx_box) as usize;
-
-        let bridge = HostBridge {
-            ctx: ctx_addr,
-            call: crate::host_api::host_call_trampoline as HostCallFn,
-        };
-
+        let (ctx_addr, bridge) = Self::make_ctx(plugin_id, host_api, perms);
         match PluginInstance::load(binary_path, data_dir, config_json, bridge) {
             Ok(inner) => Ok(Self { inner, ctx_addr: Some(ctx_addr) }),
             Err(e) => {
@@ -55,6 +44,46 @@ impl PluginLoader {
                 Err(e.to_string())
             }
         }
+    }
+
+    /// 从**编译期内嵌**的符号加载：除了函数指针从哪儿来，其余与 `load` 完全相同。
+    ///
+    /// 这个方法存在的意义就是「不写第二套」—— 授权闸门、面板注册、跨插件路由、
+    /// `invoke` 信封全在调用方那条路上，与 dlopen 那个分支共用。
+    pub fn load_static(
+        abi: StaticAbi,
+        data_dir: &str,
+        config_json: &str,
+        plugin_id: &str,
+        host_api: Arc<HostApi>,
+        perms: Permissions,
+    ) -> Result<Self, String> {
+        let (ctx_addr, bridge) = Self::make_ctx(plugin_id, host_api, perms);
+        match PluginInstance::from_static(abi, data_dir, config_json, bridge) {
+            Ok(inner) => Ok(Self { inner, ctx_addr: Some(ctx_addr) }),
+            Err(e) => {
+                unsafe { drop(Box::from_raw(ctx_addr as *mut HostCallCtx)) };
+                Err(e.to_string())
+            }
+        }
+    }
+
+    fn make_ctx(
+        plugin_id: &str,
+        host_api: Arc<HostApi>,
+        perms: Permissions,
+    ) -> (usize, HostBridge) {
+        let ctx_box = Box::new(HostCallCtx {
+            plugin_id: plugin_id.to_string(),
+            host_api,
+            perms,
+        });
+        let ctx_addr = Box::into_raw(ctx_box) as usize;
+        let bridge = HostBridge {
+            ctx: ctx_addr,
+            call: crate::host_api::host_call_trampoline as HostCallFn,
+        };
+        (ctx_addr, bridge)
     }
 
     pub fn invoke(&mut self, method: &str, params: Value) -> InvokeEnvelope {

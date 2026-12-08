@@ -90,6 +90,32 @@ node ../tooling/window-verify.mjs
 
 数据目录用临时目录，跑完删掉 —— 自测会安装、卸载、写授权，不能落在用户那套里。
 
+### 编译期内嵌插件（`--features embed-note`）
+
+同一条插件工程要能出三种产物：**插件 zip**、**独立桌面程序**、**独立程序 + 模块导出**
+（D068「换个链接目标」）。第一种是默认形态；第二种的宿主侧在这里：
+
+```bash
+cd src-tauri && cargo build --features embed-note
+./target/debug/landc-xian-host --e2e-embedded --data-dir /tmp/embedded
+```
+
+编出来的 exe 里**没有** `note_plugin.dll`：插件代码是链接进来的，函数指针从
+`host_core::PluginInstance::from_static` 进来，之后与 dlopen 那条路完全同一条：
+授权闸门、面板注册、跨插件路由、`invoke` 信封一份代码。`dlopen` 与内嵌**唯一**
+允许分叉的地方是「`Library` 要不要保活」。
+
+- 默认不编这个 feature：产品形态是「用户装插件」，内嵌只是一种发行方式。
+- 内嵌插件的 **manifest 用 `include_str!` 取 LandcNote 仓里那一份**，与
+  `pack-plugin.sh` 打进 zip 的是同一个文件 —— 两份一分叉，「同一个插件工程」就没了。
+- **二进制故意不落盘**：落一份出来，下次就可能被 `dlopen` 抢走，
+  「代码真的在 exe 里」就再没人证得清。资源（manifest / 面板页）由
+  `host_core::embedded::materialize` 每次启动覆盖铺进插件目录。
+- 内嵌插件**不能**在应用内卸载（代码在 exe 里）：`uninstall` 直接拒绝并说明
+  「要移掉得换个不带 `embed-note` 的构建」，而不是删掉目录等它下次启动复活。
+- 变异开关 `mutant-dlopen` 强行让内嵌插件走 `dlopen`：判据是「同一个探针必须变红，
+  且红的理由是 `dlopen` 失败」。探针在变异下照样绿，只说明它没验到「代码在 exe 里」。
+
 ### 界面上的授权（插件详情页）
 装完不等于能跑：`ensure_loaded` 前面有授权闸门（D079）。所以详情页必须给出入口，
 并把人需要判断的东西摆出来 —— 否则用户只会看到「安装成功」紧接着「权限尚未授权」，无处可点。
@@ -167,6 +193,11 @@ int    plugin_dispose();
   明确说「没有嵌入页，去底部「笔记」标签」而不是给个白页面。变异 `no-fixture` /
   `broken-panel` 各让 3 条断言变红；手工变异「去掉 `ensure_web_entry`」让 2 条**文案**
   断言变红（「有没有报错」那条仍是绿的 —— 读 dll 失败也会报错，所以文案必须单独断言）。
+- 三种产物等价 **30 项** ✅（2026-12-09，`../tooling/equiv-note-plugin.sh`）：同一条命令
+  出 zip / 独立程序 / 桌面内嵌三份，业务判据是**一个文件**
+  （`../tooling/check-form-parity.py`），不是三套脚本各写一遍 ——
+  第 9 步「桌面内嵌」跑同一个函数，另有 3 条形态自身判据（资源铺到位 / 二进制不落盘 /
+  内嵌也要授权）+ 1 条变异（`mutant-dlopen` 下探针必须红且理由是 `dlopen`）。
 
 ## 踩坑记录
 

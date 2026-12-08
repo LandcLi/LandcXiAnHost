@@ -9,6 +9,14 @@ rust-version = "1.77"
 name = "landc-xian-host"
 path = "src/main.rs"
 
+[features]
+# 「独立桌面程序」这一种产物：宿主 + 编译期内接的 LandcNote 插件。
+# 编出来的 exe 里没有 note_plugin.dll，插件代码是链接进来的。
+embed-note = ["dep:note-plugin"]
+# 变异开关：强行让内嵌插件也走 dlopen。只给判据用 ——
+# 如果探针在这个构建下**照样全绿**，说明那套断言根本没验到「代码在 exe 里」。
+mutant-dlopen = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -19,6 +27,10 @@ tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 # 宿主核心（manifest/依赖图/加载与缓冲区协议），与移动宿主同一份
 host-core = { path = "../../rust/host-core" }
+# 编译期内嵌插件：只在 `--features embed-note` 时编进来。
+# 它证明的是「同一份插件实现换个链接目标」（D068），不是产品默认形态 ——
+# 所以默认关闭，且不开这个 feature 时宿主连这个依赖都不编。
+note-plugin = { path = "../../../LandcNote/rust/note-plugin", optional = true }
 serde_json = "1"
 libloading = "0.8"
 dirs = "5"

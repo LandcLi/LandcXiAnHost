@@ -3,6 +3,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod embedded_plugins;
+mod form_probe;
 mod host_api;
 mod loader;
 mod manager;
@@ -48,6 +50,39 @@ fn main() {
     // WebView2 错误）。判据：自测不能依赖它要测的东西之外的运行时。
     if std::env::args().any(|a| a == "--e2e") {
         let ok = commands::run_e2e_headless();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
+    // --e2e-embedded / --e2e-installed <id>：产物形态探针。三种产物用同一组业务步骤，
+    // 差别只有「插件代码从哪儿来」。数据目录由调用方给（等价脚本要让 CLI 指到同一个库）。
+    let argv: Vec<String> = std::env::args().collect();
+    let probe_origin = if argv.iter().any(|a| a == "--e2e-embedded") {
+        Some(form_probe::Origin::Embedded)
+    } else if let Some(i) = argv.iter().position(|a| a == "--e2e-installed") {
+        Some(form_probe::Origin::Installed)
+    } else {
+        None
+    };
+    if let Some(origin) = probe_origin {
+        let dir = argv
+            .iter()
+            .position(|a| a == "--data-dir")
+            .and_then(|i| argv.get(i + 1))
+            .cloned()
+            .unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join(format!("xianhost-probe-{}", std::process::id()))
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        let plugin_id = argv
+            .iter()
+            .position(|a| a == "--e2e-installed")
+            .and_then(|i| argv.get(i + 1))
+            .cloned();
+        let path = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&path);
+        let ok = form_probe::run(origin, &path, plugin_id.as_deref());
         std::process::exit(if ok { 0 } else { 1 });
     }
 

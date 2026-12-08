@@ -26,10 +26,36 @@ pub type HostCallFn = unsafe extern "C" fn(
     out_len: usize,
 ) -> usize;
 
-type FnInitV3 = unsafe extern "C" fn(*mut c_void, HostCallFn, *const c_char, *const c_char) -> c_int;
-type FnInitV2 = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
+pub type FnInitV3 = unsafe extern "C" fn(*mut c_void, HostCallFn, *const c_char, *const c_char) -> c_int;
+pub type FnInitV2 = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
 pub type FnInvoke = unsafe extern "C" fn(*const c_char, *const c_char, *mut c_char, usize) -> usize;
-type FnDispose = unsafe extern "C" fn() -> c_int;
+pub type FnDispose = unsafe extern "C" fn() -> c_int;
+
+/// 一个**编译期内嵌**插件的 ABI 面。
+///
+/// 三种产物（插件 zip / 独立桌面程序 / 独立程序 + 模块导出）在 D068 那句话里是
+/// 「同一份实现、换个链接目标」。换链接目标唯一改变的只有一件事：函数指针从哪儿来 ——
+/// dlopen 拿 `Symbol<F>`,静态链接拿 `plugin_init_v3 as FnInitV3`。**拿到之后**
+/// 缓冲区协议、信封解析、dispose 幂等、权限闸门全都该是同一份代码；
+/// 如果它们分叉了，说明「换个链接目标」这句话当时只是叙述。
+///
+/// 所以这里不写第二套调用逻辑，只把函数指针收进来。
+#[derive(Clone, Copy)]
+pub struct StaticAbi {
+    /// 2 或 3。写错比缺符号更危险：abi=3 却按 v2 调会把 `ctx` 当 `data_dir`。
+    pub abi: u32,
+    pub init_v3: Option<FnInitV3>,
+    pub init_v2: Option<FnInitV2>,
+    pub invoke: FnInvoke,
+    pub dispose: FnDispose,
+}
+
+impl StaticAbi {
+    /// v3 形态的便利构造：内嵌插件实际用的都是这个。
+    pub fn v3(init: FnInitV3, invoke: FnInvoke, dispose: FnDispose) -> Self {
+        Self { abi: 3, init_v3: Some(init), init_v2: None, invoke, dispose }
+    }
+}
 
 const INITIAL_BUF: usize = 64 * 1024;
 const MAX_BUF: usize = 256 * 1024 * 1024;
@@ -133,11 +159,20 @@ impl InvokeEnvelope {
     }
 }
 
+/// 插件实例的**函数指针来源**。这是 dlopen 与编译期内嵌之间唯一允许分叉的地方：
+/// `Library` 必须保活到 dispose 之后（函数指针指向它的映像），静态链接则无可保活之物。
+enum Source {
+    /// 这个字段看起来「没人读」，但它的 Drop 就是保活：函数指针指向它的映像。
+    #[allow(dead_code)]
+    Dynamic(Library),
+    Static,
+}
+
 /// 一个已加载的插件实例。持有 `Library` 的所有权 —— 函数指针指向它，
 /// 所以这里不能提前 unload。
 pub struct PluginInstance {
     /// 必须保活到 invoke/dispose 之后。函数指针是裸地址，不参与 drop。
-    _lib: Library,
+    _source: Source,
     fn_invoke: FnInvoke,
     fn_dispose: FnDispose,
     buf: Vec<u8>,
@@ -184,6 +219,59 @@ impl PluginInstance {
             (*s_invoke, *s_dispose)
         };
 
+        Self::finish(fn_init_v3, fn_init_v2, abi, fn_invoke, fn_dispose, Source::Dynamic(lib), data_dir, config_json, bridge)
+    }
+
+    /// 从静态链接进来的符号加载 —— 与 `load` 的差别**只在**函数指针的来处。
+    pub fn from_static(abi: StaticAbi, data_dir: &str, config_json: &str, bridge: HostBridge) -> Result<Self, LoadError> {
+        // 声明与实际不符要先拦：abi=3 却只有 v2 的 init，调用方传进来的 ctx 会被当成路径。
+        match abi.abi {
+            3 if abi.init_v3.is_none() => {
+                return Err(LoadError::new(
+                    HostErrorCode::MissingInit,
+                    "内嵌插件声明 abi=3 但没有提供 plugin_init_v3",
+                ))
+            }
+            2 if abi.init_v2.is_none() => {
+                return Err(LoadError::new(
+                    HostErrorCode::MissingInit,
+                    "内嵌插件声明 abi=2 但没有提供 plugin_init",
+                ))
+            }
+            3 | 2 => {}
+            other => {
+                return Err(LoadError::new(
+                    HostErrorCode::MissingInit,
+                    format!("内嵌插件声明的 abi={other} 不受支持（只认 2 与 3）"),
+                ))
+            }
+        }
+        let eff_abi = abi.abi;
+        Self::finish(
+            abi.init_v3,
+            abi.init_v2,
+            eff_abi,
+            abi.invoke,
+            abi.dispose,
+            Source::Static,
+            data_dir,
+            config_json,
+            bridge,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish(
+        fn_init_v3: Option<FnInitV3>,
+        fn_init_v2: Option<FnInitV2>,
+        abi: u32,
+        fn_invoke: FnInvoke,
+        fn_dispose: FnDispose,
+        source: Source,
+        data_dir: &str,
+        config_json: &str,
+        bridge: HostBridge,
+    ) -> Result<Self, LoadError> {
         let c_data = CString::new(data_dir)
             .map_err(|_| LoadError::new(HostErrorCode::BadCString, "data_dir 含内部 NUL"))?;
         let c_cfg = CString::new(config_json)
@@ -199,7 +287,9 @@ impl PluginInstance {
                 )
             }
         } else {
-            let f = fn_init_v2.expect("前面已校验至少有一个 init 符号");
+            let f = fn_init_v2.ok_or_else(|| {
+                LoadError::new(HostErrorCode::MissingInit, "二进制缺少 plugin_init 或 plugin_init_v3 符号")
+            })?;
             unsafe { f(c_data.as_ptr(), c_cfg.as_ptr()) }
         };
 
@@ -207,7 +297,7 @@ impl PluginInstance {
             return Err(LoadError::new(HostErrorCode::InitFailed, format!("plugin_init 返回错误码 {rc}")));
         }
 
-        Ok(Self { _lib: lib, fn_invoke, fn_dispose, buf: vec![0u8; INITIAL_BUF], abi, disposed: false })
+        Ok(Self { _source: source, fn_invoke, fn_dispose, buf: vec![0u8; INITIAL_BUF], abi, disposed: false })
     }
 
     /// 暴露 `plugin_invoke` 裸指针，供桌面宿主做跨插件转发。

@@ -598,6 +598,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-note"
+version = "0.1.0"
+dependencies = [
+ "kit-err",
+ "kit-store",
+ "kit-ticket",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2085,6 +2096,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kit-ticket"
+version = "0.1.0"
+dependencies = [
+ "base64 0.21.7",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "landc-xian-host"
 version = "0.1.0"
 dependencies = [
@@ -2093,6 +2113,7 @@ dependencies = [
  "host-core",
  "http",
  "libloading 0.8.9",
+ "note-plugin",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2353,6 +2374,14 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "note-plugin"
+version = "0.1.0"
+dependencies = [
+ "core-note",
+ "serde_json",
+]
 
 [[package]]
 name = "notify-rust"

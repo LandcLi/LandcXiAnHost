@@ -231,29 +231,54 @@ DB8="$D8/notes/landc_note.json"
 "$STANDALONE" "$D8" > "$W/standalone.jsonl" 2> "$W/standalone.err" || {
   echo "独立程序跑失败：" >&2; cat "$W/standalone.err" >&2; exit 1; }
 "$CLI" --json --db "$DB8" stats > "$W/cli-after-standalone.json" 2>/dev/null
-python - "$W" <<'PY3'
+# 判据是**一个文件**，不是这段 shell 里的五条断言 —— 见 check-form-parity.py 的开头。
+python tooling/check-form-parity.py "$W/standalone.jsonl" "$W/cli-after-standalone.json" "独立程序"
+if [ $? -eq 0 ]; then PASS=$((PASS + 5)); else FAIL=$((FAIL + 1)); fi
+
+echo "== 9. 第三种产物：桌面程序把插件**编译期内嵌**（exe 里没有 dll） =="
+# 这条验的是「换个链接目标」这句话的最后一种链接方式：函数指针不是 dlopen 来的，
+# 是链接进 exe 的符号。同一份 manifest、同一份 panel.html（include_str! 编译期取），
+# 走的还是宿主的授权闸门与缓冲区协议。
+HOSTBIN="${LANDCXIAN_EMBED_BIN:-host-tauri/src-tauri/target/debug/landc-xian-host}"
+[ -x "$HOSTBIN" ] || HOSTBIN="$HOSTBIN.exe"
+# **每次都编**，不是「有就不编」：下面那段变异会把这个路径换成变异版，
+# 「存在即跳过」会让下一次跑的是变异版，然后第 9 步莫名其妙变红。
+( cd host-tauri/src-tauri && cargo build --offline -q --features embed-note ) || {
+  echo "编 embed-note 版宿主失败" >&2; exit 2; }
+D9="$W/embedded"
+mkdir -p "$D9"
+DB9="$D9/plugin-data/landc.note/notes/landc_note.json"
+mkdir -p "$(dirname "$DB9")"
+"$CLI" --json --db "$DB9" add --body @- -- 内存条 <<< "第一条" > /dev/null 2>&1
+"$CLI" --json --db "$DB9" add --body @- -- 寄存器 <<< "第二条" > /dev/null 2>&1
+"$HOSTBIN" --e2e-embedded --data-dir "$D9" > "$W/embedded.jsonl" 2> "$W/embedded.err" || {
+  echo "内嵌形态探针跑失败：" >&2; tail -20 "$W/embedded.err" >&2; exit 1; }
+"$CLI" --json --db "$DB9" stats > "$W/cli-after-embedded.json" 2>/dev/null
+
+python tooling/check-form-parity.py "$W/embedded.jsonl" "$W/cli-after-embedded.json" "桌面内嵌"
+if [ $? -eq 0 ]; then PASS=$((PASS + 5)); else FAIL=$((FAIL + 1)); fi
+
+# 形态自身的判据（不是「同一组行为」，是「这一种产物凭什么叫这个名字」）：
+python - "$W" "$HOSTBIN" <<'PY3'
 import json, sys, pathlib
 w = pathlib.Path(sys.argv[1])
-
 steps = {}
-for line in (w / "standalone.jsonl").read_text(encoding="utf-8").splitlines():
+for line in (w / "embedded.jsonl").read_text(encoding="utf-8").splitlines():
     if line.strip():
         d = json.loads(line)
         steps[d["step"]] = d
-
-after = json.loads((w / "cli-after-standalone.json").read_text(encoding="utf-8"))
-
+res = steps.get("form.resources", {})
+nob = steps.get("form.binary", {})
 checks = [
-    # 独立程序看见 CLI 写的那两条 —— 说明两边开的是同一个库，不是各写各的
-    ("独立程序看得见 CLI 写的两条（同一个库）", 2,
-     steps["count.before"]["data"]["documents"]),
-    ("独立程序列出的标题里有 CLI 写的那两条", True,
-     {"内存条", "寄存器"} <= {i["title"] for i in steps["list"]["data"]["items"]}),
-    # 它自己写的也算数
-    ("独立程序自己写两条后总数是 4", 4, steps["count.after"]["data"]["documents"]),
-    # 反向：CLI 之后要读得到独立程序写的
-    ("CLI 之后读得到 4 条（独立程序写的也算）", 4, after["data"]["documents"]),
-    ("未知方法在独立程序里也被拒", True, steps["unknown"]["ok"] is False),
+    # 资源随 exe 铺到插件目录（manifest 与面板页都在）
+    ("内嵌插件的 manifest 与面板页已铺到插件目录",
+     True, bool(res.get("data", {}).get("manifest")) and bool(res.get("data", {}).get("panel"))),
+    # 关键那一刺：二进制**不许**落盘。落一份出来，下次就可能被 dlopen 抢走，
+    # 「代码在 exe 里」就再没人证得清了。
+    ("插件二进制没有落盘（代码真的链接在 exe 里）",
+     True, nob.get("ok") is True and nob.get("data", {}).get("present") is False),
+    # 内嵌插件一样要过授权闸门 —— 内嵌不是「免检通道」
+    ("内嵌插件同样先要求授权（不是免检）", True, steps.get("consent.needed", {}).get("ok") is True),
 ]
 bad = 0
 for name, exp, got in checks:
@@ -264,7 +289,74 @@ for name, exp, got in checks:
         print(f"  ❌ {name}\n     期望: {exp!r}\n     实际: {got!r}")
 sys.exit(1 if bad else 0)
 PY3
+if [ $? -eq 0 ]; then PASS=$((PASS + 3)); else FAIL=$((FAIL + 1)); fi
+
+# ---- 变异：把内嵌分支关掉，同一个探针必须红 ----
+# 「探针全绿」本身不是证据。证据是「把被测机制拿掉之后它变红」。
+# mutant-dlopen 让 ensure_loaded 找不到内嵌插件，回落去 dlopen 一个不存在的 dll。
+echo "-- 变异：mutant-dlopen 下同一探针必须变红"
+( cd host-tauri/src-tauri && cargo build --offline -q --features embed-note,mutant-dlopen ) || {
+  echo "编 mutant-dlopen 版失败" >&2; exit 2; }
+D9M="$W/embedded-mutant"
+mkdir -p "$D9M"
+if "$HOSTBIN" --e2e-embedded --data-dir "$D9M" > "$W/embedded-mutant.jsonl" 2> "$W/embedded-mutant.err"; then
+  echo "  ❌ 变异下探针照样绿 —— 那套断言没验到「代码在 exe 里」"
+  FAIL=$((FAIL + 1))
+else
+  if grep -q "dlopen" "$W/embedded-mutant.err"; then
+    echo "  ✅ 变异下的失败理由是「dlopen 失败」（不是别的原因碰巧红了）"
+    PASS=$((PASS + 1))
+  else
+    echo "  ❌ 变异确实红了，但理由不是 dlopen —— 可能红在别处："
+    tail -5 "$W/embedded-mutant.err" | sed 's/^/     /'
+    FAIL=$((FAIL + 1))
+  fi
+fi
+# 变异版占着 target/debug 那个路径，收工前把正常版编回来 ——
+# 否则下一次手工跑宿主拿到的是变异版（症状：插件全都不加载，且没人知道为什么）。
+( cd host-tauri/src-tauri && cargo build --offline -q --features embed-note ) || true
+
+echo "== 10. 第一种产物过同一组判据：装进来的 zip（dlopen） =="
+# 前三步验的是「包长得对、调得通」，不是「与另外两种产物等价」。
+# 这一根把 zip 也接到同一个判据文件上：同一组步骤、同一份 CLI 事后读数。
+# 探针走 `--e2e-installed`，内部**把内嵌表清空**（`headless_plain`）——
+# 否则内嵌那份会顶掉同 id 的安装品，验的就不是 dlopen 了。
+D10="$W/installed"
+"$IPROBE" "$ZIP" "$D10" --keep > "$W/install2.jsonl" 2> "$W/install2.err" || {
+  echo "安装（留档）失败：" >&2; tail -10 "$W/install2.err" >&2; exit 1; }
+DB10="$D10/plugin-data/landc.note/notes/landc_note.json"
+mkdir -p "$(dirname "$DB10")"
+"$CLI" --json --db "$DB10" add --body @- -- 内存条 <<< "第一条" > /dev/null 2>&1
+"$CLI" --json --db "$DB10" add --body @- -- 寄存器 <<< "第二条" > /dev/null 2>&1
+"$HOSTBIN" --e2e-installed landc.note --data-dir "$D10" > "$W/installed.jsonl" 2> "$W/installed.err" || {
+  echo "装进来的形态探针跑失败：" >&2; tail -20 "$W/installed.err" >&2; exit 1; }
+"$CLI" --json --db "$DB10" stats > "$W/cli-after-installed.json" 2>/dev/null
+
+python tooling/check-form-parity.py "$W/installed.jsonl" "$W/cli-after-installed.json" "装进来的 zip"
 if [ $? -eq 0 ]; then PASS=$((PASS + 5)); else FAIL=$((FAIL + 1)); fi
+# 形态判据：它的 dll 必须在盘上（否则这就不是「装进来的」那种产物了）
+python - "$W/installed.jsonl" <<'PY3'
+import json, sys, pathlib
+steps = {}
+for line in pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
+    if line.strip():
+        d = json.loads(line)
+        steps[d["step"]] = d
+form = steps.get("form.binary", {})
+checks = [
+    ("装进来的形态：dll 在盘上（真的是 dlopen 那条路）",
+     True, form.get("data", {}).get("present") is True and form.get("ok") is True),
+]
+bad = 0
+for name, exp, got in checks:
+    if exp == got:
+        print(f"  ✅ {name}")
+    else:
+        bad += 1
+        print(f"  ❌ {name}\n     期望: {exp!r}\n     实际: {got!r}")
+sys.exit(1 if bad else 0)
+PY3
+if [ $? -eq 0 ]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
 
 echo
 echo "------------------------------"

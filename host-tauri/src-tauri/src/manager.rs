@@ -155,6 +155,11 @@ pub struct PluginManager {
     /// 内存缓存：prefs 解析后的 Map（首次访问懒加载）
     prefs_cache: Mutex<Option<HashMap<String, PluginPrefs>>>,
     loaders: Mutex<HashMap<String, PluginLoader>>,
+    /// 编译期内嵌的插件（默认空，`--features embed-note` 才有）。
+    ///
+    /// 它们与装进来的插件**共用** manifest 校验、授权闸门、面板注册与 invoke 路径，
+    /// 唯一的差别在 `ensure_loaded`：`dlopen` 换成取函数指针。
+    embedded: Vec<host_core::EmbeddedPlugin>,
     /// ABI v3 资源代管器：插件访问 DB/FS/HTTP/Clipboard 的唯一入口
     host_api: Arc<HostApi>,
 }
@@ -200,23 +205,49 @@ impl PluginManager {
             .path()
             .app_data_dir()
             .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("landc-xian-host"));
-        Self::with_root(Some(app), data_dir)
+        Self::with_root(Some(app), data_dir, crate::embedded_plugins::all())
     }
 
     /// 无头构造：不持有 `AppHandle`，供 `--e2e` 在**不建窗口**的前提下跑同一套代码。
     /// 这条路径能存在，才是「自测跑得起来」的前提 —— 之前它挂在 setup 里，
     /// 而非交互会话里连窗口都建不出来，于是自测一步都走不到。
     pub fn headless(data_dir: PathBuf) -> Self {
-        Self::with_root(None, data_dir)
+        Self::with_root(None, data_dir, crate::embedded_plugins::all())
     }
 
-    fn with_root(app: Option<AppHandle>, data_dir: PathBuf) -> Self {
+    /// 无头 + **不带内嵌插件**。
+    ///
+    /// 存在的理由只有一个：验「装进来的 zip」那一种产物时，内嵌插件会顶掉同 id 的
+    /// 安装品（内置优先是产品语义），那样验的就不是 dlopen 那条路了。
+    /// 这不是测试专用开关，而是把「内嵌表从哪来」提成参数 —— 同一个构造函数。
+    pub fn headless_plain(data_dir: PathBuf) -> Self {
+        Self::with_root(None, data_dir, Vec::new())
+    }
+
+    fn with_root(
+        app: Option<AppHandle>,
+        data_dir: PathBuf,
+        embedded: Vec<host_core::EmbeddedPlugin>,
+    ) -> Self {
         let plugins_root = data_dir.join("plugins");
         let data_root = data_dir.join("plugin-data");
         let prefs_path = data_dir.join("plugin-prefs.json");
         let _ = fs::create_dir_all(&plugins_root);
         let _ = fs::create_dir_all(&data_root);
         let host_api = Arc::new(HostApi::new(data_dir.clone()));
+
+        // 内嵌插件：把随 exe 带走的 manifest / 面板页铺到插件目录，**不铺二进制**。
+        // 铺完之后，下面所有「按目录扫 manifest」的路径（列表/详情/面板/授权指纹）
+        // 对它和对装进来的插件完全一样 —— 这是「换个链接目标」不换行为的前提。
+        if !embedded.is_empty() {
+            for (id, r) in host_core::materialize_embedded(&plugins_root, &embedded) {
+                match r {
+                    Ok(()) => eprintln!("[manager] 内嵌插件 {id} 的资源已铺到插件目录（二进制不落盘）"),
+                    Err(e) => eprintln!("[manager] 内嵌插件 {id} 铺设失败：{e}"),
+                }
+            }
+        }
+
         Self {
             app,
             plugins_root,
@@ -224,6 +255,7 @@ impl PluginManager {
             prefs_path,
             prefs_cache: Mutex::new(None),
             loaders: Mutex::new(HashMap::new()),
+            embedded,
             host_api,
         }
     }
@@ -468,6 +500,14 @@ impl PluginManager {
     /// 这里以前是 `fn uninstall(...)`，core 的拒绝被 `eprintln` 吞掉，
     /// 命令照样 `return true`：用户看到「已卸载」，插件还在。
     pub fn uninstall(&self, id: &str, purge_data: bool, force: bool) -> Result<(), String> {
+        // 内嵌插件的「卸载」是不可能实现的：代码在 exe 里。删掉目录只会让它在
+        // 下次启动时原地复活 —— 那样用户看到「卸载成功」，重启后又回来了，
+        // 比直接拒绝坏得多。
+        if host_core::embedded::find(&self.embedded, id).is_some() {
+            return Err(format!(
+                "插件 {id} 是编译进宿主的内嵌插件，不能在应用内卸载。要移掉它，得换一个不带 embed-note 的构建。"
+            ));
+        }
         // 先在磁盘上判（core 的同一个函数），再动加载器：
         // 反过来的话，拒绝卸载会顺手把插件从内存里踢掉，形成一次「没卸载但停止运行」。
         if !force {
@@ -620,22 +660,41 @@ impl PluginManager {
         }
 
         let platform = current_platform();
-        let bin_rel = manifest.binary.get(platform).ok_or_else(|| format!("binary 缺少平台 {platform}"))?;
-        let bin_path = self.plugin_dir(id).join(bin_rel);
-
         let _ = fs::create_dir_all(self.data_dir_of(id));
         let config = self.config_get(id);
         let config_json = serde_json::to_string(&config).unwrap_or_else(|_| "{}".into());
 
-        // ABI v3：传 host_api + plugin_id + perms 给 loader，loader 决定 v3/v2
-        let loader = PluginLoader::load(
-            &bin_path.to_string_lossy(),
-            &self.data_dir_of(id).to_string_lossy(),
-            &config_json,
-            id,
-            self.host_api.clone(),
-            manifest.permissions.clone(),
-        )?;
+        // 内嵌插件的代码在 exe 里：不去找 `binary[平台]`，也不检查它存在。
+        //
+        // `mutant-dlopen` 是判据用的变异：把这条分支关掉之后，同一个探针必须变红。
+        // 「探针在变异下也绿」只有一个解释 —— 它验的不是「代码在 exe 里」。
+        let spec = if cfg!(feature = "mutant-dlopen") {
+            None
+        } else {
+            host_core::embedded::find(&self.embedded, id)
+        };
+        let loader = if let Some(spec) = spec {
+            PluginLoader::load_static(
+                spec.abi,
+                &self.data_dir_of(id).to_string_lossy(),
+                &config_json,
+                id,
+                self.host_api.clone(),
+                manifest.permissions.clone(),
+            )?
+        } else {
+            let bin_rel = manifest.binary.get(platform).ok_or_else(|| format!("binary 缺少平台 {platform}"))?;
+            let bin_path = self.plugin_dir(id).join(bin_rel);
+            // ABI v3：传 host_api + plugin_id + perms 给 loader，loader 决定 v3/v2
+            PluginLoader::load(
+                &bin_path.to_string_lossy(),
+                &self.data_dir_of(id).to_string_lossy(),
+                &config_json,
+                id,
+                self.host_api.clone(),
+                manifest.permissions.clone(),
+            )?
+        };
 
         // 加载成功后注册跨插件调用路由（host_api.plugin_handlers 表）
         let fn_invoke_ptr = loader.fn_invoke_ptr();

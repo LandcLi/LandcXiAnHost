@@ -20,6 +20,7 @@
 //! 两端不会各自漂移成「桌面能调、移动调不到」的两套契约。
 
 pub mod deps;
+pub mod embedded;
 pub mod grant;
 pub mod hostcall;
 pub mod install;
@@ -31,4 +32,5 @@ pub mod plugin;
 pub use grant::{Consent, Grant, GrantStore};
 pub use hostcall::{CoreHost, FsHost, HostCallError, KvHost, LocalHosts};
 pub use perm::{check as check_host_call, Denial, ALWAYS_ALLOWED, NAMESPACES};
-pub use plugin::{HostBridge, HostCallFn, HostErrorCode, InvokeEnvelope, InvokeError, PluginInstance};
+pub use plugin::{HostBridge, HostCallFn, HostErrorCode, InvokeEnvelope, InvokeError, PluginInstance, StaticAbi};
+pub use embedded::{EmbeddedPlugin, materialize as materialize_embedded};
