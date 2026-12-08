@@ -16,7 +16,7 @@ tooling/check-mobile-host.sh  一条命令跑完整闭环
 桌面（`host-tauri`）与移动共用 `host-core`。差别只有一处：
 **`host_call` 由谁实现** —— 桌面是 Rust 的 `host_call_trampoline`，
 移动是 Dart 的 `NativeCallable`。权限判定不是差别：两端都调
-`host_core::perm::check`。
+`host_core::perm::Caller::authorize`。
 
 ## 跑
 
@@ -39,14 +39,15 @@ cd host-mobile/runtime && dart pub get && dart test   # 29 条：Dart 当宿主 
       ↓  C ABI（Dart 的 NativeCallable）
 Dart _dispatchHostCall
       ↓  xianhost_gate(method, params)   ← 不在这里判断，只转述
-host_core::perm::check                 ← 唯一的判据（桌面调同一个函数）
+host_core::perm::Caller::authorize     ← 唯一的判据（能力 → 身份；桌面调同一个）
       ↓  拒绝 → {"ok":false,"error":{"code":..}} 直接写回插件，**handler 不会被调**
       ↓  放行 → 应用自己的 onHostCall
 ```
 
 三层判定，顺序不能换：
 
-1. **无需声明**：`core.ping` / `core.log` / `core.version`（方法级白名单，`core.*` 不整段放行）
+1. **无需声明**：`core.ping` / `core.log` / `core.version`（方法级白名单，`core.*` 不整段放行；
+   这三个也不进票那一段 —— 它们不读用户数据）
 2. **方法级**：`fs.read` 的 `fs`/`read` 是否在 `permissions.fs` 里
 3. **参数级**：`http` 的 url 是否命中域名白名单（取 host 比，不是拿域名比完整 URL）、
    `plugin.call` 的目标是否声明、`ui.*` 的组件类型是否声明
@@ -166,7 +167,8 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
 | 注入（`HostBridge`） | 桌面 `host_api` / 移动 Dart 壳 | `db` `http` `clipboard` `notify` `kv` `ui` `plugin` `core` |
 
 移动端的 `xianhost_load` 给插件的**不是** Dart 的 `(ctx, fn)`，而是核心里那层
-转发（`LocalHost`）：先过 `perm::check`，再看是不是核心里能答的，剩下才转给 Dart。
+转发（`LocalHost`）：先过 `perm::Caller::authorize`（本地身份，无票），
+再看是不是核心里能答的，剩下才转给 Dart。
 闸门放在这里是因为 Dart 忘调一次 `xianhost_gate` 就是全放行，而那种「忘调」
 不会有任何报错。
 

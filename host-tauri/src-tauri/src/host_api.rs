@@ -134,6 +134,11 @@ pub struct HostApi {
     /// UI 扩展点注册表：插件通过 host_call("ui.<component>.<action>") 注册的常驻 UI 元素
     /// 前端通过 host_shell_get_ui_state polling 拉取 snapshot
     ui_registry: Arc<Mutex<UiRegistry>>,
+    /// **调用方身份**：这个宿主实例代表谁在跑（D100）。
+    /// 不带 `--ticket` 就是本地系统身份（全权，D017）；带了票，票只能**收窄**
+    /// 插件的能力，不能扩。放一个 RwLock 是因为桌面宿主只在启动时设一次，
+    /// 但 `call` 在插件线程里读，读写不能抢同一把锁。
+    caller: std::sync::RwLock<host_core::perm::Caller>,
 }
 
 impl HostApi {
@@ -150,7 +155,19 @@ impl HostApi {
             audit_log_path: audit_log,
             plugin_handlers: Mutex::new(HashMap::new()),
             ui_registry: Arc::new(Mutex::new(UiRegistry::new())),
+            caller: std::sync::RwLock::new(host_core::perm::Caller::system()),
         }
+    }
+
+    /// 设定这个宿主实例代表的调用方。启动时调一次，之后不再变。
+    pub fn set_caller(&self, caller: host_core::perm::Caller) {
+        *self.caller.write().unwrap() = caller;
+    }
+
+    /// 取一份快照给闸门用（`Caller` 里只有一个可选的已验证票，克隆很便宜）。
+    /// 不返回引用是为了不把锁带进 `call` 的整个执行期 —— 闸门里还要读文件。
+    pub fn caller(&self) -> host_core::perm::Caller {
+        self.caller.read().unwrap().clone()
     }
 
     /// 暴露 ui_registry 给 PluginManager 用于 deactivate 清理 + 前端 polling
@@ -178,9 +195,11 @@ impl HostApi {
         perms: &Permissions,
     ) -> Result<Value, HostError> {
         let params_val: Value = serde_json::from_str(params).unwrap_or(Value::Null);
-        // 判定只有一份，在 host_core::perm —— 移动宿主调的是同一个函数。
-        // 这里再写一遍 if，就等于给「桌面放行、手机拒绝」留了个口子。
-        let (ns, op) = match host_core::perm::check(perms, method, &params_val) {
+        // 判定只有一份，在 host_core::perm::Caller::authorize —— 两步：能力 → 身份。
+        // 移动宿主调的是同一个函数（那边传 system 身份）。这里再写一遍 if，
+        // 就等于给「桌面放行、手机拒绝」留了个口子。
+        let caller = self.caller();
+        let (ns, op) = match caller.authorize(perms, method, &params_val) {
             Ok(v) => v,
             Err(d) => {
                 self.audit(plugin_id, method, params, "DENIED");
@@ -759,4 +778,110 @@ fn ts() -> String {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     format!("{ms}")
+}
+
+#[cfg(test)]
+mod ticket_tests {
+    //! 「票真的在拦」这件事必须在**分派器**上验，而不是只验闸门函数。
+    //!
+    //! 只验 `perm::Caller::authorize` 的话，`HostApi::call` 仍然可能调的是
+    //! `perm::check`（漏了票那一段），而所有测试照绿 —— 这正是 D095 那版
+    //! 「参照实现写在测试里」的毛病。这里走的是真正的 `call()`。
+    use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    use kit_ticket::{
+        Action, Capability, Resource, SignatureVerifier, Subject, SubjectKind, Ticket,
+    };
+
+    struct ToySigner;
+    impl SignatureVerifier for ToySigner {
+        fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+            signature == b"toy-signature" && !message.is_empty()
+        }
+    }
+
+    fn read_only_ticket(now: i64) -> String {
+        let t = Ticket {
+            subject: Subject {
+                kind: SubjectKind::User,
+                id: "u-1".into(),
+                on_behalf_of: None,
+            },
+            capabilities: vec![Capability {
+                resource: Resource::new("fs"),
+                actions: vec![Action::Read],
+                constraints: None,
+            }],
+            issued_at: now - 5,
+            expires_at: None,
+            nonce: "n-host".into(),
+        };
+        let payload = serde_json::to_vec(&t).expect("序列化票");
+        format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(&payload),
+            URL_SAFE_NO_PAD.encode(b"toy-signature")
+        )
+    }
+
+    fn fs_own() -> Permissions {
+        serde_json::from_value(serde_json::json!({ "fs": ["own"] })).expect("权限 JSON")
+    }
+
+    fn tmp_root(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "xianhost-ticket-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|x| x.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn ticket_stops_a_write_that_manifest_allows() {
+        let root = tmp_root("write");
+        let api = HostApi::new(root.clone());
+        let perms = fs_own();
+        let body = r#"{"path":"a.txt","text":"hello"}"#;
+
+        // 正对照：system 身份下这条是通的。少了它，「带票被拒」可能只是
+        // 「fs.write 本来就不通」。
+        api.call("p", "fs.write", body, &perms)
+            .expect("system 身份应当能写（manifest 声明了 fs:own）");
+
+        api.set_caller(
+            host_core::perm::Caller::from_ticket(&read_only_ticket(1_764_600_000), &ToySigner, 1_764_600_000)
+                .expect("票应当验得过"),
+        );
+        let err = api
+            .call("p", "fs.write", r#"{"path":"b.txt","text":"nope"}"#, &perms)
+            .expect_err("票上只有 fs:read");
+        assert_eq!(err.code, "TICKET_NOT_COVERED", "拒因要指向身份，不是 manifest");
+
+        // 拒绝要真的没落文件 —— 只断言错误码的话，先写后报错也能过。
+        let data_dir = api.plugin_data_dir("p");
+        assert!(
+            !data_dir.join("b.txt").exists(),
+            "被拒的写不该落盘：{}",
+            data_dir.join("b.txt").display()
+        );
+
+        // 票上有的动作仍然通（正对照）
+        api.call("p", "fs.read", r#"{"path":"a.txt"}"#, &perms)
+            .expect("fs:read 在票上");
+    }
+
+    #[test]
+    fn bad_ticket_is_rejected_before_it_is_used() {
+        // 乱码票必须在构造时就失败，不能变成一个「有票但等于没票」的对象。
+        assert!(
+            host_core::perm::Caller::from_ticket("garbage", &ToySigner, 1_764_600_000).is_err(),
+            "乱码票应当构造失败"
+        );
+    }
 }

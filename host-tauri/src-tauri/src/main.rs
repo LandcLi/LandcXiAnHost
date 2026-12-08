@@ -43,6 +43,46 @@ fn apply_extra_browser_args(config: &mut tauri::Config) {
     }
 }
 
+/// 命令行取值：支持 `--name 值`。找不到就 None（不是错误 —— 这些参数都可选）。
+fn opt_arg(argv: &[String], name: &str) -> Option<String> {
+    argv.iter()
+        .position(|a| a == name)
+        .and_then(|i| argv.get(i + 1))
+        .cloned()
+}
+
+/// `@文件` 间接值。票是几百个字符，shell 里贴容易掉字符，而掉一个字符的表现是
+/// 「签名验证失败」—— 与 `note-cli` / `bookmark-cli` 用同一个约定。
+fn indirect(v: &str) -> Result<String, String> {
+    match v.strip_prefix('@') {
+        None => Ok(v.to_string()),
+        Some(path) => std::fs::read_to_string(path)
+            .map(|s| s.trim().to_string())
+            .map_err(|e| format!("读 {path} 失败：{e}")),
+    }
+}
+
+/// 从命令行得出「这个宿主实例代表谁」。
+///
+/// 不带票 = 本地系统身份（全权，D017）。带了票就必须给公钥：数据平面只持公钥，
+/// 没有公钥的票等于一张没人验的纸。
+fn caller_from_args(argv: &[String]) -> Result<host_core::perm::Caller, String> {
+    let Some(raw) = opt_arg(argv, "--ticket") else {
+        return Ok(host_core::perm::Caller::system());
+    };
+    let raw = indirect(&raw)?;
+    if raw.trim().is_empty() {
+        return Err("--ticket 是空的（`@文件` 读到空内容也算空）".into());
+    }
+    let pubkey = opt_arg(argv, "--pubkey").ok_or_else(|| {
+        "带 --ticket 必须同时给 --pubkey（数据平面只持公钥，私钥不在这边）".to_string()
+    })?;
+    let pubkey = indirect(&pubkey)?;
+    let verifier = kit_ticket::ed25519::Verifier::from_hex(pubkey.trim())
+        .map_err(|e| format!("--pubkey 不合法：{e}"))?;
+    host_core::perm::Caller::from_ticket(&raw, &verifier, kit_ticket::now_secs())
+}
+
 fn main() {
     // --e2e：**在构建 Tauri 应用之前**就跑，不建窗口。
     // 原来它挂在 setup 里，而窗口由 Builder 先建 —— 非交互会话建不出 WebView2，
@@ -99,6 +139,19 @@ fn main() {
         .register_uri_scheme_protocol("plugin", protocol::handler())
         .setup(|app| {
             let manager = manager::PluginManager::new(app.handle().clone());
+            // 身份先定，再自加载 —— 顺序反了的话，autoLoad 的插件在票生效之前
+            // 就已经跑起来了，那一段的 host_call 是全权的。
+            match caller_from_args(&std::env::args().collect::<Vec<_>>()) {
+                Ok(c) => {
+                    eprintln!("[main] 调用方身份：{c:?}");
+                    manager.set_caller(c);
+                }
+                Err(e) => {
+                    // 配置错就退出：带着「以为带了票」启动比不带票更危险。
+                    eprintln!("[main] 身份配置有误：{e}");
+                    std::process::exit(2);
+                }
+            }
             // 启动时按 manifest.autoLoad + 用户偏好（plugin-prefs.json）决策：
             //   final = user_override ?? manifest.auto_load ?? false
             // 只加载 final=true 的插件，避免 VSCode 那种"装越多越卡"。

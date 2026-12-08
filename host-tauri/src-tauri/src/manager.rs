@@ -392,6 +392,12 @@ impl PluginManager {
         self.host_api.ui_registry()
     }
 
+    /// 这个宿主实例代表谁（D100）。只在启动时设一次，且必须在 `load_auto_activated`
+    /// **之前** —— 否则 autoLoad 的插件会先在无票状态下跑一段。
+    pub fn set_caller(&self, caller: host_core::perm::Caller) {
+        self.host_api.set_caller(caller);
+    }
+
     // ---------- 用户级插件偏好（plugin-prefs.json）----------
 
     /// 懒加载 prefs：首次访问从磁盘读，后续走内存缓存

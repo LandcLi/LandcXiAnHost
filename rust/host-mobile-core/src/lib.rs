@@ -109,7 +109,10 @@ unsafe extern "C" fn host_call_local(
             &envelope_err("NO_MANIFEST", "未设置 manifest，除 core.* 外一律拒绝"),
         );
     }
-    let (ns, op) = match perm::check(&local.perms, &m, &p) {
+    // 移动端是**本地宿主**（D017）：没有票，身份就是本方系统。
+    // 仍然走 `Caller::authorize` 而不是 `perm::check` —— 两端必须是同一个
+    // 判定入口，否则「桌面带票、手机不带」这种差别会退化成两份实现。
+    let (ns, op) = match perm::Caller::system().authorize(&local.perms, &m, &p) {
         Ok(x) => x,
         Err(d) => {
             return write_out(out, out_len, &envelope_err(d.code(), &d.message()));
@@ -479,7 +482,9 @@ pub unsafe extern "C" fn xianhost_gate(
                 r#"{"allow":false,"code":"NO_MANIFEST","message":"未设置 manifest，除 core.* 外一律拒绝"}"#.to_string()
             }
         }
-        Some(m) => match perm::check(&m.permissions, &method_s, &params_val) {
+        // 同上：`xianhost_gate` 是给 Dart 的前置闸门，判据与真正放行处
+        // 必须是同一个函数（`Caller::authorize`，本地系统身份）。
+        Some(m) => match perm::Caller::system().authorize(&m.permissions, &method_s, &params_val) {
             Ok((ns, op)) => format!(r#"{{"allow":true,"ns":"{ns}","op":"{op}"}}"#),
             Err(d) => format!(
                 r#"{{"allow":false,"code":"{}","message":{}}}"#,

@@ -1,29 +1,29 @@
 //! 插件权限（`manifest.permissions`）与票（`kit-ticket`）的交界 —— **契约测试**。
 //!
-//! 为什么这个文件里没有一条生产代码被调用两次以上：这两条闸门目前**都还没有
-//! 一起出现在同一条生产路径上**（宿主没有数据平面，插件在进程内被调用 = 身份是宿主
-//! 自己）。所以这里钉的是**语义**，不是实现：等 `LandcNote` 作为插件跑起来，
-//! 票才成为必经路径，那时这几条要改成测生产路径。
+//! 2026-12-09 之前这里有一段「参照实现」`authorize`，写在测试文件里，只在注释里
+//! 说「将来要搬进 host-core」。**那就是没接上**：宿主的生产路径上仍然只有
+//! `perm::check`（只看 manifest），票一条都没走到。现在它是
+//! `perm::Caller::authorize` —— 生产代码，桌面与移动都调它。
 //!
-//! 三条断言对应 D095 的三条判定：
+//! 三条判定（D095）在这一版里都落在生产函数上：
 //!
-//! 1. 能力闸门单独能拒（`PERMISSION_DENIED`）—— 这条走的是**生产代码** `perm::check`；
-//! 2. 身份闸门单独能拒（`not_covered`）—— 这条走的是**真的** `verify_ticket`，
-//!    票是拼出来的字节、验签器是玩具（只区分过/不过，不模拟密码学）；
-//! 3. 顺序：**票不能扩能力**。给一张覆盖 `fs.write` 的票，也不能让没声明 `fs`
-//!    的插件写文件 —— 因为能力先判，票压根不该被读到。
+//! 1. 能力闸门单独能拒（`PERMISSION_DENIED`）；
+//! 2. 身份闸门单独能拒（`TICKET_NOT_COVERED`，带 `request_id`）；
+//! 3. 顺序：**票不能扩能力** —— 能力先判，不通过就不读票。
 //!
-//! 第 3 条最容易退化成空话，所以用一个**参照实现**（`authorize`，只在本文件里）
-//! 把顺序写成可执行的东西，并对四种组合各断言一次。它不是生产代码：
-//! 生产接上票的时候，应当把这段逻辑搬进 `host-core` 而不是在别处重写一遍。
+//! 票是拼出来的字节、验签器是玩具（只区分过/不过，不模拟密码学）；但
+//! `verify_ticket` 是真的，拒因与 `allows` 也是真的。
+//!
+//! 本机不验的：真实 ed25519 签名（那是 `kit-ticket` 自己的测试）、撤销表
+//! （`FileRevocations` 要文件，`Caller` 只管验签那一步）。宿主侧现在还没有
+//! 「撤销即失效」的路径 —— 桌面 `--ticket` 只在启动时验一次，见 D100。
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use host_core::manifest::Permissions;
-use host_core::perm;
+use host_core::perm::{self, Caller, Denial};
 use kit_ticket::{
-    verify_ticket, Action, Capability, DenyReason, Resource, SignatureVerifier, Subject,
-    SubjectKind, Ticket,
+    verify_ticket, Action, Capability, Resource, SignatureVerifier, Subject, SubjectKind, Ticket,
 };
 use serde_json::{json, Value};
 
@@ -45,9 +45,11 @@ fn signed(ticket: &Ticket) -> String {
     )
 }
 
-/// 一张「用户 u-1、只读 note」的票。资源名只是字符串 —— kit 不认识 `note`，
-/// 这里用它是因为这套命名最早在 `LandcNote` 上定的，宿主将来接的也是同一个数据平面。
-fn note_read_ticket(now: i64) -> Ticket {
+/// 一张「用户 u-1、资源 fs 上只有 read」的票。
+///
+/// 资源名就是**权限命名空间**（`fs`）：`host_call` 的 `fs.read` 要翻译成票上的
+/// `fs:read`，这张表在 `perm::action_of` 里，只有一份。
+fn fs_read_ticket(now: i64) -> Ticket {
     Ticket {
         subject: Subject {
             kind: SubjectKind::User,
@@ -55,7 +57,7 @@ fn note_read_ticket(now: i64) -> Ticket {
             on_behalf_of: None,
         },
         capabilities: vec![Capability {
-            resource: Resource::new("note"),
+            resource: Resource::new("fs"),
             actions: vec![Action::Read],
             constraints: None,
         }],
@@ -69,30 +71,11 @@ fn perms(json_perms: Value) -> Permissions {
     serde_json::from_value(json_perms).expect("权限 JSON 不合法")
 }
 
-/// 两条闸门的**参照实现**：顺序 = 能力 → 身份。
-///
-/// 写成函数而不是散在断言里，是为了让「顺序」这件事可以被单独变异：
-/// 把两个 `if` 换个位置，下面「都无」那条就会从 `Manifest` 变成 `Ticket`。
-fn authorize(
-    perms: &Permissions,
-    method: &str,
-    params: &Value,
-    ticket: Option<&kit_ticket::VerifiedTicket>,
-    resource: &str,
-    action: Action,
-) -> Result<(), &'static str> {
-    // 1. 能力。不通过就不看票 —— 报「票没覆盖」会把排查方向引到控制平面，
-    //    而真因在 manifest 里。
-    if perm::check(perms, method, params).is_err() {
-        return Err("manifest");
-    }
-    // 2. 身份。票只能在这里**收窄**，不能扩张上一步的结果。
-    if let Some(t) = ticket {
-        if t.allows(Resource::new(resource), action).is_err() {
-            return Err("ticket");
-        }
-    }
-    Ok(())
+const NOW: i64 = 1_764_600_000;
+
+fn caller_for(ticket: Ticket) -> Caller {
+    let raw = signed(&ticket);
+    Caller::from_ticket(&raw, &ToySigner, NOW).expect("票应当验得过")
 }
 
 #[test]
@@ -107,30 +90,53 @@ fn manifest_gate_denies_undeclared_namespace() {
         "报错要点名命名空间，实际：{}",
         err.message()
     );
+
+    // 同一个 manifest 走生产入口（system 身份）结论必须一样 ——
+    // 两份实现不一致就等于「测试通过、线上放行」。
+    let d = Caller::system()
+        .authorize(&p, "fs.write", &json!({}))
+        .expect_err("system 身份也要过能力闸门");
+    assert_eq!(d.code(), "PERMISSION_DENIED");
 }
 
 #[test]
-fn ticket_gate_denies_uncovered_action() {
-    let now = 1_764_600_000;
-    let v = verify_ticket(&signed(&note_read_ticket(now)), &ToySigner, now).expect("票应当验得过");
+fn system_caller_has_no_ticket_narrowing() {
+    // 正对照：没有票时，manifest 允许的就放行。少了这条，「票能拒」可能只是
+    // 「什么都被拒」。
+    let p = perms(json!({ "fs": ["own"] }));
+    Caller::system()
+        .authorize(&p, "fs.write", &json!({ "path": "a.txt", "content": "x" }))
+        .expect("system 身份不该被票拦");
+}
 
-    // 正对照：它覆盖的那一件事要放行，否则下面的「拒」可能只是全都没通过
-    v.allows(Resource::new("note"), Action::Read)
-        .expect("note:read 在票上");
+#[test]
+fn ticket_narrows_capability_it_does_not_grant() {
+    let p = perms(json!({ "fs": ["own"] }));
+    let c = caller_for(fs_read_ticket(NOW));
 
-    let err = v
-        .allows(Resource::new("note"), Action::Write)
-        .expect_err("票上只有 note:read");
+    // 票上有的：快照读放行（正对照）
+    c.authorize(&p, "fs.read", &json!({ "path": "a.txt" }))
+        .expect("fs:read 在票上");
+
+    // 票上没有的：manifest 允许也拒，且拒因是「身份不够」不是「没声明」
+    let d = c
+        .authorize(&p, "fs.write", &json!({ "path": "a.txt", "content": "x" }))
+        .expect_err("票只有 fs:read");
+    assert_eq!(d.code(), "TICKET_NOT_COVERED", "码要与 PERMISSION_DENIED 分开");
     assert!(
-        matches!(err.reason, DenyReason::NotCovered { .. }),
-        "拒因必须是 not_covered（可重试性不同），实际：{:?}",
-        err.reason
+        d.message().contains("fs:write"),
+        "报错要点名「哪个动作」不够，实际：{}",
+        d.message()
+    );
+    assert!(
+        d.message().contains("request_id") || d.message().contains('['),
+        "要带验签器的 request_id（两端日志靠它对齐），实际：{}",
+        d.message()
     );
 }
 
 #[test]
 fn ticket_cannot_expand_manifest_capability() {
-    let now = 1_764_600_000;
     // 一张**覆盖 fs:write** 的票（故意造得比插件声明的宽）
     let wide = Ticket {
         subject: Subject {
@@ -143,29 +149,87 @@ fn ticket_cannot_expand_manifest_capability() {
             actions: vec![Action::Write],
             constraints: None,
         }],
-        issued_at: now - 10,
+        issued_at: NOW - 10,
         expires_at: None,
         nonce: "n-2".into(),
     };
-    let v = verify_ticket(&signed(&wide), &ToySigner, now).expect("票应当验得过");
-
-    // 插件只声明了 fs:read
-    let p = perms(json!({ "fs": ["read"] }));
+    let c = caller_for(wide);
     let params = json!({ "path": "a.txt", "content": "x" });
 
-    // 票覆盖了 fs:write，但能力先判 —— 仍然拒，且拒的是 manifest
-    let r = authorize(&p, "fs.write", &params, Some(&v), "fs", Action::Write);
-    assert_eq!(r, Err("manifest"), "票不能扩能力：能力闸门必须先拒绝");
+    // 插件只声明了 fs:read，票却覆盖 fs:write → 仍然拒，且拒的是 manifest
+    let d = c
+        .authorize(&perms(json!({ "fs": ["read"] })), "fs.write", &params)
+        .expect_err("票不能扩能力");
+    assert_eq!(
+        d.code(),
+        "PERMISSION_DENIED",
+        "能力闸门必须先拒绝，报的是 manifest 不是票"
+    );
 
-    // 能力给了、票没覆盖 → 拒在票上
-    let p2 = perms(json!({ "fs": ["read", "write"] }));
-    let r2 = authorize(&p2, "fs.write", &params, Some(&v), "fs", Action::Write);
-    assert_eq!(r2, Ok(()), "两条都满足时才放行（正对照）");
+    // 能力有了、票也覆盖 → 放行（两个闸门都过）
+    c.authorize(&perms(json!({ "fs": ["own"] })), "fs.write", &params)
+        .expect("能力与票都满足");
 
-    let r3 = authorize(&p2, "fs.write", &params, Some(&v), "other", Action::Write);
-    assert_eq!(r3, Err("ticket"), "能力有了但票没覆盖别的资源 → 拒在票上");
+    // 能力有了、票没覆盖别的资源 → 拒在票上
+    let only_note = Ticket {
+        capabilities: vec![Capability {
+            resource: Resource::new("note"),
+            actions: vec![Action::Read],
+            constraints: None,
+        }],
+        ..fs_read_ticket(NOW)
+    };
+    let d2 = caller_for(only_note)
+        .authorize(&perms(json!({ "fs": ["own"] })), "fs.read", &json!({}))
+        .expect_err("票上没有 fs 资源");
+    assert_eq!(d2.code(), "TICKET_NOT_COVERED");
+}
 
-    // 都缺：顺序决定报什么。报 manifest 才有排查价值。
-    let r4 = authorize(&perms(json!({})), "fs.write", &params, None, "fs", Action::Write);
-    assert_eq!(r4, Err("manifest"), "两条都缺时报 manifest，不是票");
+#[test]
+fn always_allowed_methods_are_not_narrowed_by_ticket() {
+    // 票上一条都没有，`core.ping` 仍要放行：它不读用户数据，让它受票管
+    // 只会得到「带票就 ping 不通」。
+    let empty = Ticket {
+        capabilities: vec![],
+        ..fs_read_ticket(NOW)
+    };
+    caller_for(empty)
+        .authorize(&perms(json!({})), "core.ping", &json!({}))
+        .expect("core.ping 不读数据，票不该管它");
+}
+
+#[test]
+fn unknown_ops_fall_back_to_write() {
+    // fail-closed 的那一半：`op` 认不出时按 Write。
+    // 反过来（认不出当 Read）会让「加了个新写动作但忘了登记」变成静默扩权。
+    assert_eq!(perm::action_of("fs", "read"), Action::Read);
+    assert_eq!(perm::action_of("fs", "rename"), Action::Write);
+    assert_eq!(perm::action_of("kv", "get"), Action::Read);
+    assert_eq!(perm::action_of("plugin", "call"), Action::Write);
+    assert_eq!(perm::action_of("ui", "statusBar.create"), Action::Write);
+}
+
+#[test]
+fn bad_ticket_is_rejected_at_construction() {
+    // 坏票不该被构造出来 —— 如果 `from_ticket` 宽松，后面「有没有票」就成了
+    // 唯一判据，一张乱码票会被当成合法身份。
+    let e = Caller::from_ticket("not-a-ticket", &ToySigner, NOW)
+        .expect_err("乱码票应当验不过");
+    assert!(
+        !e.is_empty(),
+        "拒绝理由不能是空串（空串等于「没人知道为什么」）"
+    );
+
+    // 正对照：同一把玩具钥匙、同一时刻，真票验得过
+    verify_ticket(&signed(&fs_read_ticket(NOW)), &ToySigner, NOW).expect("真票应当验得过");
+}
+
+#[test]
+fn denial_names_the_gate() {
+    // 两条闸门的码不能撞：`TICKET_NOT_COVERED` 让调用方去「重新申请权限」，
+    // `PERMISSION_DENIED` 让它去「改 manifest」。混成一个，两边的处置全错。
+    let ticket_denial =
+        Denial::TicketNotCovered { request: "fs:write".into(), detail: "x".into() };
+    assert_ne!(ticket_denial.code(), "PERMISSION_DENIED");
+    assert_eq!(ticket_denial.code(), "TICKET_NOT_COVERED");
 }
