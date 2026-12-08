@@ -209,6 +209,63 @@ else
   ok "卸载后插件目录消失"
 fi
 
+# 第三种形态：**同一份实现编进一个可执行文件**（rlib），不经过 dlopen、不经过宿主。
+#
+# 为什么要这一个：阶跃 4 出口条件二说「同一个插件工程一条命令出三种产物」，D068 把它
+# 拆成「编译工具换个链接目标」。这句话之前只有叙述 —— 这里量的是它成立不成立：
+# `note-plugin` 同时声明 `cdylib` + `rlib`，所以同一份业务既能被宿主 dlopen，
+# 也能被普通程序 `use` 进来直接调，而且不改一行实现。
+#
+# 判据不止「它跑得起来」，而是**同一份数据双向可见**：CLI 先写两条，独立程序要能看见
+# （说明它开的是同一个库），它自己再写两条，CLI 之后要读得到（反向）。
+echo "== 8. 第三种形态：同一份实现编进独立程序（rlib） =="
+( cd "$NOTE/rust" && cargo build --offline -q -p note-plugin --example standalone ) || {
+  echo "编 standalone example 失败" >&2; exit 2; }
+STANDALONE="$NOTE/rust/target/debug/examples/standalone"
+[ -x "$STANDALONE" ] || STANDALONE="$STANDALONE.exe"
+D8="$W/three"
+mkdir -p "$D8/notes"
+DB8="$D8/notes/landc_note.json"
+"$CLI" --json --db "$DB8" add --body @- -- 内存条 <<< "第一条" > /dev/null 2>&1
+"$CLI" --json --db "$DB8" add --body @- -- 寄存器 <<< "第二条" > /dev/null 2>&1
+"$STANDALONE" "$D8" > "$W/standalone.jsonl" 2> "$W/standalone.err" || {
+  echo "独立程序跑失败：" >&2; cat "$W/standalone.err" >&2; exit 1; }
+"$CLI" --json --db "$DB8" stats > "$W/cli-after-standalone.json" 2>/dev/null
+python - "$W" <<'PY3'
+import json, sys, pathlib
+w = pathlib.Path(sys.argv[1])
+
+steps = {}
+for line in (w / "standalone.jsonl").read_text(encoding="utf-8").splitlines():
+    if line.strip():
+        d = json.loads(line)
+        steps[d["step"]] = d
+
+after = json.loads((w / "cli-after-standalone.json").read_text(encoding="utf-8"))
+
+checks = [
+    # 独立程序看见 CLI 写的那两条 —— 说明两边开的是同一个库，不是各写各的
+    ("独立程序看得见 CLI 写的两条（同一个库）", 2,
+     steps["count.before"]["data"]["documents"]),
+    ("独立程序列出的标题里有 CLI 写的那两条", True,
+     {"内存条", "寄存器"} <= {i["title"] for i in steps["list"]["data"]["items"]}),
+    # 它自己写的也算数
+    ("独立程序自己写两条后总数是 4", 4, steps["count.after"]["data"]["documents"]),
+    # 反向：CLI 之后要读得到独立程序写的
+    ("CLI 之后读得到 4 条（独立程序写的也算）", 4, after["data"]["documents"]),
+    ("未知方法在独立程序里也被拒", True, steps["unknown"]["ok"] is False),
+]
+bad = 0
+for name, exp, got in checks:
+    if exp == got:
+        print(f"  ✅ {name}")
+    else:
+        bad += 1
+        print(f"  ❌ {name}\n     期望: {exp!r}\n     实际: {got!r}")
+sys.exit(1 if bad else 0)
+PY3
+if [ $? -eq 0 ]; then PASS=$((PASS + 5)); else FAIL=$((FAIL + 1)); fi
+
 echo
 echo "------------------------------"
 printf '通过 %d 项，失败 %d 项\n' "$PASS" "$FAIL"
