@@ -25,7 +25,7 @@ if [ -n "${LANDC_TOOLCHAIN_ENV:-}" ] && [ -f "$LANDC_TOOLCHAIN_ENV" ]; then
   set -u
 fi
 
-echo "== 1/4 Rust 核心：全量测试（含 path 沙箱边界） =="
+echo "== 1/5 Rust 核心：全量测试（含 path 沙箱边界） =="
 # **必须先 build，不能只 test。** `cargo test` 只构建测试跑得到的 artifacts，
 # 而 `minimal-plugin` 是 `crate-type = ["cdylib"]` —— 它不属于任何 test target
 # 的依赖，所以 `cargo test --workspace` **不会产出** minimal_plugin.dll。
@@ -39,7 +39,7 @@ echo "== 1/4 Rust 核心：全量测试（含 path 沙箱边界） =="
 # 跑的是上一次留下的二进制，输出照样 26/26 全绿 —— 与 D058「变异后仍在测
 # 变异体」是同一个错误：验证动作和被测对象不是同一份。构建失败就结束，
 # 不给「旧二进制替新源码作证」留口子；也不提供 --no-build 这种开关。
-echo "== 2/4 前端产物 + 桌面壳单测（弹框文案这类纯函数） =="
+echo "== 2/5 前端产物 + 桌面壳单测（弹框文案这类纯函数） =="
 # 为什么要先建前端：`tauri::generate_context!()` 在**编译期**读 tauri.conf.json 的
 # frontendDist（`../dist`），目录不存在就直接
 #   error: The `frontendDist` configuration is set to "../dist" but this path doesn't exist
@@ -65,10 +65,10 @@ fi
 # 写了等于没写。
 (cd "$REPO/host-tauri/src-tauri" && cargo test)
 
-echo "== 3/4 构建桌面二进制 =="
+echo "== 3/5 构建桌面二进制 =="
 (cd "$REPO/host-tauri/src-tauri" && cargo build)
 
-echo "== 4/4 桌面无头自测：50 条断言 =="
+echo "== 4/5 桌面无头自测：50 条断言 =="
 # 夹具二进制由 e2e 自己从 rust/target/debug 取（XIANHOST_FIXTURE_DLL 可覆盖），
 # 不依赖仓库里的 plugins/ —— 那个目录在 24e4928 里被删掉了（宿主仓库不承载插件源码）。
 BIN="$REPO/host-tauri/src-tauri/target/debug/landc-xian-host.exe"
@@ -97,4 +97,23 @@ if [ "$GOT" != "$EXPECT 通过" ]; then
   exit 1
 fi
 
-echo "全部通过。注意口径：无头自测 ≠ 界面可用，也 ≠ 窗口里能跑。"
+echo "== 5/5 窗口级验证（真窗口 + DevTools 读 DOM，可选） =="
+# 前面四步都是**无头**的：`--e2e` 不建窗，所以「界面上真的画出来了」不在其中。
+# 这一步补那一半：起真窗口 → 走用户的路（详情 → 同意 → 切面板 tab）→ 读 DOM。
+#
+# 默认不跑，两个原因：它要一个**能渲染的桌面**（CI 的会话里 WebView2 建不出来），
+# 而且要往真实的 `%APPDATA%\landc.xian.host` 里装插件（有备份与还原）。
+# 本机验证时：LANDC_WINDOW_VERIFY=1 bash tooling/check-desktop-host.sh
+if [ "${LANDC_WINDOW_VERIFY:-0}" = "1" ]; then
+  if ! command -v node >/dev/null 2>&1; then
+    echo "设了 LANDC_WINDOW_VERIFY=1，但找不到 node" >&2
+    exit 1
+  fi
+  node "$REPO/tooling/window-verify.mjs"
+  # 窗口级的判定在它自己里面（24 条断言 + 两个变异）；这里只看退出码。
+  echo "窗口级验证通过。它验的是「面板真的画在窗口里」，仍不含移动端。"
+else
+  echo "跳过（未设 LANDC_WINDOW_VERIFY=1）：这一步需要能渲染的桌面。"
+fi
+
+echo "全部通过。注意口径：无头自测 ≠ 界面可用（窗口那一半见第 5 步）。"

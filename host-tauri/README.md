@@ -67,7 +67,26 @@ manifest 拼成一个 zip，走 `install_from_zip` 装进去。它不读仓库�
 同意后加载 → `echo`/`ping` → `relay:fs.write` 内层放行、`relay:fs.read` 内层
 `PERMISSION_DENIED` → 插件自报错误码原样带出 → 依赖者存在时拒绝卸载 →
 kv 落盘与读回 → 升级把权限变宽 → 旧授权不顶用（必须重新确认）→ 强制卸载 →
-授权记录跟着清掉（46 条）。
+授权记录跟着清掉（50 条）。
+
+### 窗口级验证（建真窗口，看界面）
+
+`--e2e` 是**无头**的：它不建窗，所以「界面上到底画没画出来」不在它的判据里。
+那一半由 `../tooling/window-verify.mjs` 补：
+
+```bash
+LANDC_WINDOW_VERIFY=1 bash ../tooling/check-desktop-host.sh
+# 或只跑窗口那一段（需要 ../LandcNote 的 note 插件产物）：
+node ../tooling/window-verify.mjs
+```
+
+它起真进程 → 连 WebView2 的 DevTools 端口 → **走用户真的会点的路**
+（详情页 → 同意权限 → 切到「笔记」面板）→ 读 `iframe.contentDocument.body.innerText`
+判断有没有那两条笔记。24 条断言，外加两个变异（不写夹具 / 面板不调 `note.list`）
+用来证明这套断言不是空转。
+
+两个前提，缺一个就跑不起来：**能渲染的桌面**（CI 会话里 WebView2 建不出来）、
+**`--no-sandbox`**（本机这个 agent 会话里渲染进程不带它就一起就崩，脚本里已默认加）。
 
 数据目录用临时目录，跑完删掉 —— 自测会安装、卸载、写授权，不能落在用户那套里。
 
@@ -138,10 +157,14 @@ int    plugin_dispose();
 ## 验证记录
 
 - CLI 验证 rust-core 业务 ✅
-- `--e2e` 无头自测 **46/46** ✅（install → 授权闸门 → libloading → host_call 反向链路 →
+- `--e2e` 无头自测 **50/50** ✅（install → 授权闸门 → libloading → host_call 反向链路 →
   撤销即停实例 → kv 落盘/读回 → 升级变宽权限后旧授权不顶用 → 依赖保护 → 卸载清记录）。
   这一行以前写的是「12/12」，而实际从 `plugins/` 被删那天起就是 0/45 —— 断言数对不上是因为
   它压根没跑过。这也是为什么现在把「自测跑得起来」本身当成一条判据。
+- 窗口级验证 **24/24** ✅（2026-12-09，`tooling/window-verify.mjs`）：真窗口里插件卡片 →
+  详情页「需要确认」→ 点同意 → 徽标转「已授权」→ 面板 tab 自己出现 → 面板里画出
+  CLI 写进库的两条笔记、计数「2 条」、另一个库里的标题不出现。变异 `no-fixture` /
+  `broken-panel` 各让 3 条断言变红，证明这套断言量得出差别。
 
 ## 踩坑记录
 

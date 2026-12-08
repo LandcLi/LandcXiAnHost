@@ -60,7 +60,7 @@ fn manifest(id: &str, with_panel: bool) -> String {
     // 所以这里写的是实际用到的那个。
     let panels = if with_panel {
         r#",
-  "panels": [{ "id": "notes", "title": "笔记", "icon": "$(book)", "entry": "webui/panel.html", "defaultHeight": 240 }]"#
+  "panels": [{ "id": "notes", "title": "笔记", "icon": "$(book)", "entry": "webui/panel.html", "defaultHeight": 240, "defaultVisible": true }]"#
     } else {
         ""
     };
@@ -72,6 +72,7 @@ fn manifest(id: &str, with_panel: bool) -> String {
   "platforms": ["{p}"],
   "entry": "{bin}",
   "binary": {{ "{p}": "{bin}" }},
+  "autoLoad": true,
   "permissions": {{ "ui": ["panel"] }}{panels}
 }}"#,
         p = platform(),
@@ -99,8 +100,13 @@ fn make_zip(zip_path: &Path, dll: &Path, panel: Option<&Path>) -> std::io::Resul
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // `--keep`：装完保留，不卸载。窗口级验证（tooling/window-verify.mjs）要用它把
+    // 插件留在真实 app_data 目录里 —— 那里的安装只能由真实安装器做，而「安装」
+    // 与「卸载」在这条用例里是两个独立结论，不该捆在一起。
+    let keep = args.iter().any(|a| a == "--keep");
+    let args: Vec<String> = args.into_iter().filter(|a| a != "--keep").collect();
     if args.len() < 3 {
-        eprintln!("用法: note_install_probe <note_plugin.dll> <work_dir> [panel.html]");
+        eprintln!("用法: note_install_probe <note_plugin.dll> <work_dir> [panel.html] [--keep]");
         std::process::exit(2);
     }
     let dll = PathBuf::from(&args[1]);
@@ -192,6 +198,14 @@ fn main() {
 
     // 4. 卸载：目录清掉，授权记录在 `forget_after_uninstall` 里一并清（D087 的语义）。
     //    这里只验「目录真的没了」—— 记录那条已有 `tests/grant.rs` 的断言。
+    if keep {
+        step(
+            "keep",
+            inst.dir.is_dir(),
+            json!({"dir": inst.dir.to_string_lossy(), "note": "保留安装，供窗口级验证使用"}),
+        );
+        return;
+    }
     match uninstall(&plugins, "landc.note") {
         Ok(()) => {}
         Err(e) => {

@@ -12,6 +12,35 @@ mod ui_extension;
 use std::sync::Mutex;
 use tauri::Manager;
 
+/// 把额外的 Chromium 参数交给 WebView2 —— 窗口级验证靠它开 DevTools 端口。
+///
+/// 为什么走 API 值而不是 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 环境变量：
+/// wry 会**无条件**调 `set_additional_browser_arguments`，而 WebView2 157 让 API 值
+/// 覆盖环境变量、158 起才合并 —— 同一个环境变量在一台机器上生效、在另一台不生效。
+/// （LandcNote 的 `desktop-verify.mjs` 2026-11-30 在 CI 上踩过一次，本机全绿、CI 端口从没出现。）
+///
+/// 一旦自己给 API 值，wry 就不再追加它的默认参数（`unwrap_or_else` 只在 None 时用默认），
+/// 所以 wry 的默认那几项要在这里补齐，否则会悄悄改掉产品行为。
+///
+/// release 构建里没有这个函数，产品不带测试开关。
+#[cfg(debug_assertions)]
+fn apply_extra_browser_args(config: &mut tauri::Config) {
+    let Ok(extra) = std::env::var("LANDCXIAN_BROWSER_ARGS") else {
+        return;
+    };
+    let extra = extra.trim();
+    if extra.is_empty() {
+        return;
+    }
+    let args = format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --autoplay-policy=no-user-gesture-required {extra}"
+    );
+    for w in config.app.windows.iter_mut() {
+        w.additional_browser_args = Some(args.clone());
+    }
+}
+
 fn main() {
     // --e2e：**在构建 Tauri 应用之前**就跑，不建窗口。
     // 原来它挂在 setup 里，而窗口由 Builder 先建 —— 非交互会话建不出 WebView2，
@@ -21,6 +50,12 @@ fn main() {
         let ok = commands::run_e2e_headless();
         std::process::exit(if ok { 0 } else { 1 });
     }
+
+    // context 先拿出来改配置：窗口参数（含 additionalBrowserArgs）在窗口建出来之前
+    // 就已经定了，Builder 内部再改来不及。
+    let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    apply_extra_browser_args(context.config_mut());
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -72,6 +107,6 @@ fn main() {
             commands::plugin_config_get_data_path,
             commands::notification_show,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

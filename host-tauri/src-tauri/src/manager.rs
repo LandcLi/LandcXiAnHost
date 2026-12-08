@@ -507,16 +507,36 @@ impl PluginManager {
         if !allow {
             self.deactivate_force(id);
         }
-        let mut store = self.grants();
-        if allow {
-            store.grant(&m);
-        } else {
-            store.deny(&m);
+        let consent = {
+            let mut store = self.grants();
+            if allow {
+                store.grant(&m);
+            } else {
+                store.deny(&m);
+            }
+            store
+                .save(&self.plugins_root)
+                .map_err(|e| ManifestError::new(format!("保存授权记录: {e}")))?;
+            store.consent(&m)
+        };
+
+        // 同意之后**接着把自己加载起来**，前提是这个插件本来就该在启动时跑
+        // （`effective_auto_load`，即用户覆盖值 ?? manifest.autoLoad）。
+        //
+        // 为什么必须有这一步：启动自加载会撞上「还没授权」而被闸门挡住，
+        // 之后用户在详情页点了同意，插件却要等下一次启动才会加载 —— 面板型插件
+        // （如 LandcNote）表现为「同意了，面板还是不出现」，用户只能再点一次别的
+        // 按钮去触发。授权与加载是两件事，但用户的一次点击应当同时完成它们。
+        //
+        // 只重试 effective_auto_load 的插件：autoLoad=false 的插件本来就等按需加载，
+        // 在这里顺手拉起来等于把「保守默认」改了。
+        if allow && self.get_effective_autoload(id) {
+            match self.ensure_loaded(id) {
+                Ok(()) => eprintln!("[manager] 授权后已加载 {id}"),
+                Err(e) => eprintln!("[manager] 授权后加载 {id} 失败（等下次触发）：{e}"),
+            }
         }
-        store
-            .save(&self.plugins_root)
-            .map_err(|e| ManifestError::new(format!("保存授权记录: {e}")))?;
-        Ok(store.consent(&m))
+        Ok(consent)
     }
 
     /// 加载被拒绝时给用户看的那句话。
@@ -616,8 +636,10 @@ impl PluginManager {
                     default_height: p.default_height,
                     can_close: p.can_close,
                     can_minimize: p.can_minimize,
-                    // 静态声明的面板默认隐藏（visible=false），由插件或用户操作触发显示
-                    visible: false,
+                    // 静态声明的面板默认隐藏，除非 manifest 明确写了 `defaultVisible`。
+                    // 隐藏那条路要插件在运行时用 `ui.panel.show` 打开 —— 但插件 init
+                    // 时静态面板还没注册完，见 `ManifestPanel::default_visible` 的说明。
+                    visible: p.default_visible,
                     minimized: false,
                     active: false,
                 });

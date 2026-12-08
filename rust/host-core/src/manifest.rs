@@ -316,6 +316,18 @@ pub struct ManifestPanel {
     /// 是否允许最小化（高度收为 0，tab 保留），默认 true
     #[serde(default = "default_true")]
     pub can_minimize: bool,
+    /// 注册后是否**直接显示**，默认 false。
+    ///
+    /// 默认 false 的理由是「装越多越乱」：声明了面板不等于现在就要占屏幕，
+    /// 宿主以前把显示交给 `host_call("ui.panel.show")`。
+    /// 但那条路有个死结 —— **面板不显示就不出现在 dock 上，用户没有任何入口去点**，
+    /// 而插件在 `plugin_init_v3` 里调 show 时静态面板还没注册完（管理器的注册
+    /// 发生在 `PluginLoader::load` 返回之后）。于是「声明了 panels」的插件在界面上
+    /// 根本不存在，LandcNote 的窗口级验证就是这么撞上的。
+    ///
+    /// 所以给作者一个表达「装完就该看见」的地方；不声明仍是原来的懒显示。
+    #[serde(default)]
+    pub default_visible: bool,
 }
 
 fn default_panel_height() -> u32 { 280 }
@@ -557,6 +569,7 @@ pub fn validate_manifest(raw: &serde_json::Value, host_version: &str) -> Result<
                 default_height: io.get("defaultHeight").and_then(|v| v.as_i64()).unwrap_or(280) as u32,
                 can_close: io.get("canClose").and_then(|v| v.as_bool()).unwrap_or(true),
                 can_minimize: io.get("canMinimize").and_then(|v| v.as_bool()).unwrap_or(true),
+                default_visible: io.get("defaultVisible").and_then(|v| v.as_bool()).unwrap_or(false),
             });
         }
     }
