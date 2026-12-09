@@ -53,6 +53,9 @@ pub enum Denial {
     /// `request` 是 `fs:write` 这种形状；`detail` 是验签器给的原话（含 `request_id`，
     /// 两端日志靠它对齐）。不含任何票内容。
     TicketNotCovered { request: String, detail: String },
+    /// 带票的调用方要调一个插件业务方法，而 manifest 没声明它的票要求。
+    /// fail-closed：不猜「大概算读吧」—— 猜错的表现是「只读票能写」。
+    TicketUnmapped { method: String },
 }
 
 impl Denial {
@@ -65,6 +68,7 @@ impl Denial {
             Denial::UnknownNs(_) => "UNKNOWN_NS",
             Denial::HttpUrl { .. } => "URL_NOT_ALLOWED",
             Denial::TicketNotCovered { .. } => "TICKET_NOT_COVERED",
+            Denial::TicketUnmapped { .. } => "TICKET_UNMAPPED",
             _ => "PERMISSION_DENIED",
         }
     }
@@ -87,6 +91,10 @@ impl Denial {
             ),
             Denial::TicketNotCovered { request, detail } => format!(
                 "票不覆盖 {request} —— manifest 允许了，是**调用方身份**不够：{detail}"
+            ),
+            Denial::TicketUnmapped { method } => format!(
+                "插件没声明 {method} 的票要求（manifest.requires[\"{method}\"] = \"资源:动作\"）；\
+                 带票的调用方不能调它 —— 要么补声明，要么不带票"
             ),
         }
     }
@@ -300,4 +308,43 @@ impl std::fmt::Debug for Caller {
             Some(_) => f.write_str("Caller::ticket(<已隐去>)"),
         }
     }
+}
+
+/// 插件**业务方法**的身份闸门（`note.add` 这类，不走 `host_call`）。
+///
+/// 为什么需要单独一条：`host_call` 的方法能按命名空间翻译成票上的动作，但
+/// `note.add` 动的是哪个资源、算读还是写，**只有插件知道** —— 宿主认识的只有
+/// manifest 里那张 `requires` 表。缺了这一步，一张只读票照样能 `note.add`，
+/// 而且不会有任何报错（票只在 host_call 上判）。
+///
+/// 三种情况：
+/// - 不带票（本地宿主，D017）→ 放行，`requires` 根本不看；
+/// - 带票且声明了 → 票必须覆盖，否则 `TICKET_NOT_COVERED`；
+/// - 带票但没声明 → `TICKET_UNMAPPED`（fail-closed，不猜）。
+pub fn gate_plugin_invoke(
+    caller: &Caller,
+    requires: &std::collections::BTreeMap<String, String>,
+    method: &str,
+) -> Result<(), Denial> {
+    let Some(ticket) = caller.ticket() else {
+        return Ok(());
+    };
+    let Some(spec) = requires.get(method) else {
+        return Err(Denial::TicketUnmapped { method: method.to_string() });
+    };
+    // 能在 manifest 校验里过关的 spec 一定是 `资源:动作`；这里仍然不 unwrap ——
+    // `requires` 也可能来自旧版本写下的文件（校验过、但格式约定变了）。
+    let (resource, action) = spec
+        .split_once(':')
+        .ok_or_else(|| Denial::TicketUnmapped { method: method.to_string() })?;
+    let action = match action {
+        "read" => Action::Read,
+        _ => Action::Write,
+    };
+    ticket
+        .allows(Resource::new(resource), action)
+        .map_err(|d| Denial::TicketNotCovered {
+            request: spec.clone(),
+            detail: d.to_string(),
+        })
 }

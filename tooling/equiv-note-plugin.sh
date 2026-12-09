@@ -397,4 +397,4 @@ fi
 echo "等价成立的口径：同一组步骤、两边可观察输出归一化后一致。"
 echo "**界面那一半在另一个脚本里**：本脚本只到「面板随包落地 + 脚本语法通过」，"
 echo "「窗口里真的画出来」由 tooling/window-verify.mjs 验（真窗口 + DevTools 读 DOM）。"
-echo "**不含**：票（D095：插件路径上没有票）、权限（manifest 未参与 note.* 的调用链）。"
+echo "**不含**：票（D100/D101 之后票在 `host_call` 与 `plugin_invoke` 上都生效，但本脚本\n  跑的是 system 身份，票那一段不参与 —— 票的两条拒绝路径见 host-core 的\n  tests/permission_boundary.rs 与 host-tauri 的 ticket_invoke_tests）、\n  权限（manifest.permissions 未参与 note.* 的调用链，那是插件自己的存储）。"

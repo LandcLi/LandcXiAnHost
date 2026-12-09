@@ -205,9 +205,42 @@ size_t plugin_invoke(const char *method, const char *params_json, char *out, siz
 int    plugin_dispose();
 ```
 
+## 调用方身份：`--ticket`（D100 / D101）
+
+不带票启动 = 本地系统身份，`manifest.permissions` 说了算（D017）。带票启动：
+
+```bash
+landc-xian-host --ticket @ticket.txt --pubkey "$(cat pub.hex)"
+```
+
+票**只能收窄**能力，永远不能扩。两条闸门，一个入口（`perm::Caller::authorize`）：
+
+| 闸门 | 管什么 | 拒绝码 |
+|---|---|---|
+| 能力 | `manifest.permissions` 声明了没有 | `PERMISSION_DENIED` |
+| 身份 | 调用方的票覆盖了没有 | `TICKET_NOT_COVERED` |
+
+顺序不能换：能力不过就不读票 —— 报「票没覆盖」会把排查引到控制平面，而真因在 manifest。
+
+**插件业务方法（`note.add` 这类）也过身份闸门**，靠 manifest 的 `requires`：
+
+```json
+"requires": { "note.add": "note:write", "note.list": "note:read" }
+```
+
+带票的调用方调一个**没声明**的方法 → `TICKET_UNMAPPED`（fail-closed）。
+宿主不猜「`note.add` 大概算写」—— 猜错的方向要么是只读票能写，要么是只读方法在
+只读票下也挂。不带票的本地宿主根本不看这张表。
+
+配置错（带票没给公钥、公钥不合法、票验不过）**直接退出**：带着「以为带了票」
+启动比不带票更危险。`Caller` 的 `Debug` 隐去票内容 —— 票是 bearer 凭据。
+
 ## 验证记录
 
 - CLI 验证 rust-core 业务 ✅
+- 单元/集成测试 **10 条** ✅（2026-12-09）：2 条走 `HostApi::call` 验「票拦住 manifest
+  允许的写、而且被拒的写真的没落盘」，1 条走 `mgr.invoke` 验业务方法
+  （`TICKET_NOT_COVERED` / `TICKET_UNMAPPED` / 放行三个方向），其余是卸载提示文案。
 - `--e2e` 无头自测 **50/50** ✅（install → 授权闸门 → libloading → host_call 反向链路 →
   撤销即停实例 → kv 落盘/读回 → 升级变宽权限后旧授权不顶用 → 依赖保护 → 卸载清记录）。
   这一行以前写的是「12/12」，而实际从 `plugins/` 被删那天起就是 0/45 —— 断言数对不上是因为

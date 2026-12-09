@@ -545,7 +545,9 @@ fn e2e_fixture_zip_with(
     // 默认只声明 fs.write：这样 `relay:fs.write` 该放行、`relay:fs.read`
     // 该被拒 —— 一条声明能同时验闸门的两个方向。
     let manifest = format!(
-        r#"{{"id":"{id}","name":"E2E Echo","version":"{version}","platforms":["{platform}"],"entry":"{bin}","binary":{{"{platform}":"{bin}"}},"permissions":{perms_json}}}"#
+        // `requires`：带票的调用方要调 `echo`，票上必须有 `demo:read`（D101）。
+        // 夹具里写上它，是为了让「票真的拦在 mgr.invoke 上」这件事能走真路径验。
+        r#"{{"id":"{id}","name":"E2E Echo","version":"{version}","platforms":["{platform}"],"entry":"{bin}","binary":{{"{platform}":"{bin}"}},"permissions":{perms_json},"requires":{{"echo":"demo:read"}}}}"#
     );
 
     let zip = std::env::temp_dir().join(format!(
@@ -1104,5 +1106,100 @@ mod uninstall_prompt_tests {
         let deps = vec!["a.one".to_string(), "b.two".to_string()];
         let (_, body, _) = uninstall_prompt("Demo", &deps, false);
         assert!(body.contains("a.one") && body.contains("b.two"), "{body}");
+    }
+}
+
+#[cfg(test)]
+mod ticket_invoke_tests {
+    //! 票拦插件**业务方法**这一条，必须在 `mgr.invoke` 上验。
+    //!
+    //! 只验 `perm::gate_plugin_invoke` 的话，「manager 到底有没有调它」没人证 ——
+    //! D095 那版「参照实现写在测试里」的毛病正是这个形状。
+    //!
+    //! 用玩具验签器（不模拟密码学），但 `verify_ticket` 与 `allows` 是真的；
+    //! `#[cfg(test)]` 保证它不会进产物。
+    use super::*;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    use kit_ticket::{
+        Action, Capability, Resource, SignatureVerifier, Subject, SubjectKind, Ticket,
+    };
+
+    struct ToySigner;
+    impl SignatureVerifier for ToySigner {
+        fn verify(&self, message: &[u8], signature: &[u8]) -> bool {
+            signature == b"toy-signature" && !message.is_empty()
+        }
+    }
+
+    /// 一张只覆盖 `demo:read` 的票。`echo` 的 requires 是 `demo:read`，所以
+    /// 这张票**应该**放行 —— 下面用它当正对照，另外拿 `demo:write` 的票当反例。
+    fn ticket(resource: &str, action: Action, nonce: &str) -> String {
+        let t = Ticket {
+            subject: Subject {
+                kind: SubjectKind::User,
+                id: "u-1".into(),
+                on_behalf_of: None,
+            },
+            capabilities: vec![Capability {
+                resource: Resource::new(resource),
+                actions: vec![action],
+                constraints: None,
+            }],
+            issued_at: 1_764_600_000 - 5,
+            expires_at: None,
+            nonce: nonce.into(),
+        };
+        format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&t).expect("序列化票")),
+            URL_SAFE_NO_PAD.encode(b"toy-signature")
+        )
+    }
+
+    fn caller(raw: &str) -> host_core::perm::Caller {
+        host_core::perm::Caller::from_ticket(raw, &ToySigner, 1_764_600_000).expect("票应当验得过")
+    }
+
+    #[test]
+    fn ticket_gates_plugin_business_methods() {
+        let dir = std::env::temp_dir().join(format!("xianhost-ticket-invoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let mgr = PluginManager::headless(dir.clone());
+
+        let (zip, id) = e2e_fixture_zip().expect("夹具 zip 造得出（先 cargo build -p minimal-plugin）");
+        let installed = mgr.install_from_zip(&zip.to_string_lossy()).expect("装得上");
+        assert_eq!(installed.id, id);
+        mgr.decide_consent(&id, true).expect("授权");
+        let first = mgr.invoke(&id, "echo", serde_json::json!({"m": 1}));
+        assert!(first.ok, "system 身份下 echo 应当通：{:?}", first.error);
+
+        // 票只覆盖 demo:write，而 `echo` 的 requires 是 demo:read → 拒在票上
+        mgr.set_caller(caller(&ticket("demo", Action::Write, "n-w")));
+        let denied = mgr.invoke(&id, "echo", serde_json::json!({"m": 2}));
+        assert!(!denied.ok, "只读方法被写票调用应当被拒");
+        assert_eq!(
+            denied.error.as_ref().map(|e| e.code.as_str()),
+            Some("TICKET_NOT_COVERED"),
+            "拒因要指向身份：{:?}",
+            denied.error
+        );
+
+        // 没声明 requires 的方法 → fail-closed 的 TICKET_UNMAPPED（不猜）
+        let unmapped = mgr.invoke(&id, "big", serde_json::json!({}));
+        assert_eq!(
+            unmapped.error.as_ref().map(|e| e.code.as_str()),
+            Some("TICKET_UNMAPPED"),
+            "manifest 没声明票要求的方法，带票调用应当被拒：{:?}",
+            unmapped.error
+        );
+
+        // 正对照：票上真有 demo:read → 同一个调用放行
+        mgr.set_caller(caller(&ticket("demo", Action::Read, "n-r")));
+        let allowed = mgr.invoke(&id, "echo", serde_json::json!({"m": 3}));
+        assert!(allowed.ok, "票覆盖 demo:read 时应当通：{:?}", allowed.error);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
