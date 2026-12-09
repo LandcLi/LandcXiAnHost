@@ -53,6 +53,10 @@ pub enum Denial {
     /// `request` 是 `fs:write` 这种形状；`detail` 是验签器给的原话（含 `request_id`，
     /// 两端日志靠它对齐）。不含任何票内容。
     TicketNotCovered { request: String, detail: String },
+    /// 票在撤销表里（D102）。
+    TicketRevoked,
+    /// 撤销表读不出来 —— fail-closed，但可重试（表可能只是暂时不可达）。
+    TicketUnavailable { detail: String },
     /// 带票的调用方要调一个插件业务方法，而 manifest 没声明它的票要求。
     /// fail-closed：不猜「大概算读吧」—— 猜错的表现是「只读票能写」。
     TicketUnmapped { method: String },
@@ -69,6 +73,8 @@ impl Denial {
             Denial::HttpUrl { .. } => "URL_NOT_ALLOWED",
             Denial::TicketNotCovered { .. } => "TICKET_NOT_COVERED",
             Denial::TicketUnmapped { .. } => "TICKET_UNMAPPED",
+            Denial::TicketRevoked => "TICKET_REVOKED",
+            Denial::TicketUnavailable { .. } => "TICKET_UNAVAILABLE",
             _ => "PERMISSION_DENIED",
         }
     }
@@ -91,6 +97,12 @@ impl Denial {
             ),
             Denial::TicketNotCovered { request, detail } => format!(
                 "票不覆盖 {request} —— manifest 允许了，是**调用方身份**不够：{detail}"
+            ),
+            Denial::TicketRevoked => {
+                "这张票已被撤销（该重签；本地缓存不影响判定 —— 撤销表变了立刻生效）".to_string()
+            }
+            Denial::TicketUnavailable { detail } => format!(
+                "查不了撤销状态，按拒绝处理（可重试）：{detail}"
             ),
             Denial::TicketUnmapped { method } => format!(
                 "插件没声明 {method} 的票要求（manifest.requires[\"{method}\"] = \"资源:动作\"）；\
@@ -232,16 +244,31 @@ pub fn action_of(ns: &str, op: &str) -> Action {
 #[derive(Clone)]
 pub struct Caller {
     ticket: Option<VerifiedTicket>,
+    /// 撤销表（可选）。有票时才用它；没有票的 system 身份不看。
+    ///
+    /// 为什么放在 `Caller` 而不是构造时判一次：宿主是**长期进程**，
+    /// 「启动时判一次」等于「票的 TTL 内撤销永远不生效」。这里每次判定都问一遍，
+    /// 实现自己按 `mtime + 长度` 缓存（见 `revocation::CachedRevocations`）。
+    revocations: Option<std::sync::Arc<dyn kit_ticket::RevocationList + Send + Sync>>,
 }
 
 impl Caller {
     /// 本地系统身份：没有票，`manifest.permissions` 说了算。
     pub fn system() -> Self {
-        Self { ticket: None }
+        Self { ticket: None, revocations: None }
     }
 
     pub fn with_ticket(ticket: VerifiedTicket) -> Self {
-        Self { ticket: Some(ticket) }
+        Self { ticket: Some(ticket), revocations: None }
+    }
+
+    /// 挂一张撤销表。带票的判定会先问它，再判能力覆盖。
+    pub fn with_revocations(
+        mut self,
+        list: std::sync::Arc<dyn kit_ticket::RevocationList + Send + Sync>,
+    ) -> Self {
+        self.revocations = Some(list);
+        self
     }
 
     /// 解析 + 验签。`now` 由调用方给（不经这里取时钟，测试才能造过期票）。
@@ -287,15 +314,27 @@ impl Caller {
         }
 
         if let Some(t) = &self.ticket {
-            let action = action_of(ns, op);
-            if let Err(d) = t.allows(Resource::new(ns), action) {
-                return Err(Denial::TicketNotCovered {
-                    request: format!("{ns}:{}", action.as_str()),
-                    detail: d.to_string(),
-                });
-            }
+            self.check_ticket(t, ns, action_of(ns, op))?;
         }
         Ok((ns, op))
+    }
+
+    /// 票的三件事，顺序固定：**撤销 → 覆盖 → （由调用方决定放行）**。
+    ///
+    /// 撤销放最前面：一张已被撤销的票，报「没覆盖这个动作」会把人引到权限配置上，
+    /// 而真正该做的是重签一张。撤销表不可达按拒绝处理（D053 的 fail-closed）。
+    fn check_ticket(&self, t: &VerifiedTicket, resource: &str, action: Action) -> Result<(), Denial> {
+        if let Some(list) = &self.revocations {
+            match list.is_revoked(t.nonce()) {
+                Ok(false) => {}
+                Ok(true) => return Err(Denial::TicketRevoked),
+                Err(detail) => return Err(Denial::TicketUnavailable { detail }),
+            }
+        }
+        t.allows(Resource::new(resource), action).map_err(|d| Denial::TicketNotCovered {
+            request: format!("{resource}:{}", action.as_str()),
+            detail: d.to_string(),
+        })
     }
 }
 
@@ -341,10 +380,7 @@ pub fn gate_plugin_invoke(
         "read" => Action::Read,
         _ => Action::Write,
     };
-    ticket
-        .allows(Resource::new(resource), action)
-        .map_err(|d| Denial::TicketNotCovered {
-            request: spec.clone(),
-            detail: d.to_string(),
-        })
+    // 撤销与覆盖的判法必须与 `host_call` 那条完全一致 —— 否则「业务方法”与
+    // 「资源方法」对同一张票给出两个答案，那种不一致只有攻击者会先发现。
+    caller.check_ticket(ticket, resource, action)
 }

@@ -43,13 +43,17 @@ pub type PluginInvokeFn = unsafe extern "C" fn(*const c_char, *const c_char, *mu
 pub struct PluginHandler {
     pub fn_invoke: PluginInvokeFn,
     pub buf: Mutex<Vec<u8>>,
+    /// **被调方**的票要求（`manifest.requires`）。注册时抄一份，因为
+    /// `plugin_op` 在插件线程里跑，不该再回头读磁盘上的 manifest。
+    pub requires: std::collections::BTreeMap<String, String>,
 }
 
 impl PluginHandler {
-    fn new(fn_invoke: PluginInvokeFn) -> Self {
+    fn new(fn_invoke: PluginInvokeFn, requires: std::collections::BTreeMap<String, String>) -> Self {
         Self {
             fn_invoke,
             buf: Mutex::new(vec![0u8; 64 * 1024]),
+            requires,
         }
     }
 
@@ -175,9 +179,15 @@ impl HostApi {
         self.ui_registry.clone()
     }
 
-    /// 注册跨插件调用句柄（PluginManager.ensure_loaded 成功后调）
-    pub fn register_plugin_handler(&self, plugin_id: &str, fn_invoke: PluginInvokeFn) {
-        let handler = Arc::new(PluginHandler::new(fn_invoke));
+    /// 注册跨插件调用句柄（PluginManager.ensure_loaded 成功后调）。
+    /// `requires` 是被调方的票要求 —— 传进来而不是回头读：这条路径在插件线程里跑。
+    pub fn register_plugin_handler(
+        &self,
+        plugin_id: &str,
+        fn_invoke: PluginInvokeFn,
+        requires: std::collections::BTreeMap<String, String>,
+    ) {
+        let handler = Arc::new(PluginHandler::new(fn_invoke, requires));
         self.plugin_handlers.lock().unwrap().insert(plugin_id.to_string(), handler);
     }
 
@@ -431,6 +441,17 @@ impl HostApi {
                         }
                     }
                 };
+                // 被调方的票要求也要过（D101 的「没做的」补齐）：`plugin.call` 走的是
+                // `host_call`，闸门对**调用方**的 `plugin:write` 判过了，但被调方
+                // `note.add` 这类业务方法的要求没人查 —— 一张只读票可以通过 A 去让 B 写。
+                // 两份要求都满足才放行（这是叠加，不是替代）。
+                {
+                    let caller = self.caller();
+                    if let Err(d) = host_core::perm::gate_plugin_invoke(&caller, &handler.requires, method) {
+                        self.audit(caller_id, &format!("plugin.call→{target_id}"), "", "DENIED");
+                        return Err(HostError::new(d.code(), d.message()));
+                    }
+                }
                 eprintln!("[plugin_op] 已取 handler，开始调 handler.invoke");
                 let params_str = if inner_params.is_null() { "{}".to_string() } else { inner_params.to_string() };
                 let result = handler.invoke(method, &params_str)?;
@@ -874,6 +895,109 @@ mod ticket_tests {
         // 票上有的动作仍然通（正对照）
         api.call("p", "fs.read", r#"{"path":"a.txt"}"#, &perms)
             .expect("fs:read 在票上");
+    }
+
+    /// 多能力票：`plugin.call` 这条链上要同时满足**调用方**的 `plugin:write`
+    /// 与被调方的 `requires`，所以测试得能造「一部分覆盖」的票。
+    fn ticket_caps(caps: &[(&str, Action)], nonce: &str) -> String {
+        let t = Ticket {
+            subject: Subject {
+                kind: SubjectKind::User,
+                id: "u-1".into(),
+                on_behalf_of: None,
+            },
+            capabilities: caps
+                .iter()
+                .map(|(r, a)| Capability {
+                    resource: Resource::new(*r),
+                    actions: vec![*a],
+                    constraints: None,
+                })
+                .collect(),
+            issued_at: 1_764_600_000 - 5,
+            expires_at: None,
+            nonce: nonce.into(),
+        };
+        format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&t).expect("序列化票")),
+            URL_SAFE_NO_PAD.encode(b"toy-signature")
+        )
+    }
+
+    /// 一个不加载 dll 也能当「被调插件」的桩：只认 C ABI 的写入协议。
+    unsafe extern "C" fn stub_invoke(
+        _m: *const c_char,
+        _p: *const c_char,
+        out: *mut c_char,
+        out_len: usize,
+    ) -> usize {
+        let body = br#"{"ok":true,"data":{"from":"stub"}}"#;
+        let need = body.len() + 1;
+        if out_len < need {
+            return need;
+        }
+        std::ptr::copy_nonoverlapping(body.as_ptr(), out as *mut u8, body.len());
+        *out.add(body.len()) = 0;
+        need
+    }
+
+    #[test]
+    fn plugin_call_checks_the_callee_requirements_too() {
+        let root = tmp_root("cross");
+        let api = HostApi::new(root.clone());
+        // 被调方：`secret.write` 要求 `note:write`
+        let mut req = std::collections::BTreeMap::new();
+        req.insert("secret.write".to_string(), "note:write".to_string());
+        api.register_plugin_handler("landc.target", stub_invoke, req);
+
+        // 调用方只声明了「能调 landc.target」
+        let perms: Permissions = serde_json::from_value(serde_json::json!({
+            "plugin": ["landc.target"]
+        }))
+        .expect("权限 JSON");
+        let body = r#"{"id":"landc.target","method":"secret.write","params":{}}"#;
+
+        // 正对照：system 身份下通
+        api.call("caller", "plugin.call", body, &perms)
+            .expect("system 身份应当能跨插件调用");
+
+        // 票里有 plugin:write（够过 host_call 那道），但没有 note:write
+        api.set_caller(
+            host_core::perm::Caller::from_ticket(
+                &ticket_caps(&[("plugin", Action::Write)], "n-cross-1"),
+                &ToySigner,
+                1_764_600_000,
+            )
+            .expect("票应当验得过"),
+        );
+        let err = api
+            .call("caller", "plugin.call", body, &perms)
+            .expect_err("被调方的 note:write 没覆盖");
+        assert_eq!(
+            err.code, "TICKET_NOT_COVERED",
+            "拒因要指向被调方的资源，不是「调用方不能调插件」：{:?}",
+            err.message
+        );
+
+        // 被调方没声明的要求 → fail-closed
+        let unmapped = r#"{"id":"landc.target","method":"secret.read","params":{}}"#;
+        let e2 = api
+            .call("caller", "plugin.call", unmapped, &perms)
+            .expect_err("未声明的方法，带票不能调");
+        assert_eq!(e2.code, "TICKET_UNMAPPED");
+
+        // 正对照：两张要求都覆盖 → 通
+        api.set_caller(
+            host_core::perm::Caller::from_ticket(
+                &ticket_caps(&[("plugin", Action::Write), ("note", Action::Write)], "n-cross-2"),
+                &ToySigner,
+                1_764_600_000,
+            )
+            .expect("票应当验得过"),
+        );
+        api.call("caller", "plugin.call", body, &perms)
+            .expect("两道要求都覆盖时应当通");
     }
 
     #[test]

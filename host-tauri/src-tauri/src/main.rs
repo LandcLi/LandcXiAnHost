@@ -80,7 +80,24 @@ fn caller_from_args(argv: &[String]) -> Result<host_core::perm::Caller, String> 
     let pubkey = indirect(&pubkey)?;
     let verifier = kit_ticket::ed25519::Verifier::from_hex(pubkey.trim())
         .map_err(|e| format!("--pubkey 不合法：{e}"))?;
-    host_core::perm::Caller::from_ticket(&raw, &verifier, kit_ticket::now_secs())
+    let caller = host_core::perm::Caller::from_ticket(&raw, &verifier, kit_ticket::now_secs())?;
+
+    // 撤销表（D102）：不给就是「不查撤销」——那是显式选择，不是默认安全。
+    // 给了就必须读得出来：路径写错时**启动即失败**，而不是跑起来之后
+    // 每次调用都 fail-closed（那种表现是「插件全挂」，而原因在启动参数里）。
+    match opt_arg(argv, "--revocations") {
+        None => Ok(caller),
+        Some(path) => {
+            let path = indirect(&path)?;
+            let list = host_core::revocation::CachedRevocations::new(&path);
+            // 启动时先读一次：读不出来就现在报，别等到第一次调用。
+            use kit_ticket::RevocationList as _;
+            list.is_revoked("__startup_probe__")
+                .map_err(|e| format!("--revocations 给的撤销表读不出来：{e}"))?;
+            eprintln!("[main] 撤销表：{path}（每次带票判定都会查，表变了立刻生效）");
+            Ok(caller.with_revocations(std::sync::Arc::new(list)))
+        }
+    }
 }
 
 fn main() {
@@ -98,7 +115,7 @@ fn main() {
     let argv: Vec<String> = std::env::args().collect();
     let probe_origin = if argv.iter().any(|a| a == "--e2e-embedded") {
         Some(form_probe::Origin::Embedded)
-    } else if let Some(i) = argv.iter().position(|a| a == "--e2e-installed") {
+    } else if argv.iter().any(|a| a == "--e2e-installed") {
         Some(form_probe::Origin::Installed)
     } else {
         None
@@ -197,4 +214,48 @@ fn main() {
         ])
         .run(context)
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod caller_args_tests {
+    //! 命令行 → 身份 这条接线也要钉：参数拼错时的表现是「以为带了票、其实是全权」，
+    //! 而那种状态从外面完全看不出来。
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn without_ticket_it_is_the_local_system_identity() {
+        let c = caller_from_args(&args(&[])).expect("不带票不该失败");
+        assert!(c.ticket().is_none(), "不带 --ticket 就是本地系统身份（D017）");
+        assert!(format!("{c:?}").contains("system"));
+    }
+
+    #[test]
+    fn ticket_without_pubkey_is_a_usage_error() {
+        let e = caller_from_args(&args(&["--ticket", "abc.def"])).expect_err("必须拒");
+        assert!(e.contains("--pubkey"), "要点名缺的是公钥：{e}");
+    }
+
+    #[test]
+    fn empty_ticket_is_rejected() {
+        let e = caller_from_args(&args(&["--ticket", "", "--pubkey", "00"])).expect_err("必须拒");
+        assert!(e.contains("空"), "空票要说「空」，别说「验签失败」：{e}");
+    }
+
+    #[test]
+    fn bad_pubkey_is_rejected() {
+        let e = caller_from_args(&args(&["--ticket", "abc.def", "--pubkey", "zz"]))
+            .expect_err("公钥不合法必须拒");
+        assert!(e.contains("--pubkey"), "要点名是公钥的问题：{e}");
+    }
+
+    #[test]
+    fn indirect_file_that_does_not_exist_is_reported() {
+        let e = caller_from_args(&args(&["--ticket", "@/definitely/not/here.txt", "--pubkey", "00"]))
+            .expect_err("读不到文件必须拒");
+        assert!(e.contains("失败"), "要说清是读文件失败：{e}");
+    }
 }

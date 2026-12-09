@@ -210,14 +210,20 @@ int    plugin_dispose();
 不带票启动 = 本地系统身份，`manifest.permissions` 说了算（D017）。带票启动：
 
 ```bash
-landc-xian-host --ticket @ticket.txt --pubkey "$(cat pub.hex)"
+landc-xian-host --ticket @ticket.txt --pubkey "$(cat pub.hex)" --revocations @revoked.txt
 ```
+
+`--revocations` 是**撤销表**（一行一个 nonce，`#` 注释）：不给就是「不查撤销」，
+给了就必须读得出来（启动即失败，别让它变成「跑起来之后每次调用都拒」）。
+带票的每次判定都查一次，按 `(mtime, 长度)` 缓存 —— 表变了立刻生效，
+代价是每次多一次 `stat`。
 
 票**只能收窄**能力，永远不能扩。两条闸门，一个入口（`perm::Caller::authorize`）：
 
 | 闸门 | 管什么 | 拒绝码 |
 |---|---|---|
 | 能力 | `manifest.permissions` 声明了没有 | `PERMISSION_DENIED` |
+| 身份 | 撤销表里有这张票的 nonce 吗 | `TICKET_REVOKED` / `TICKET_UNAVAILABLE` |
 | 身份 | 调用方的票覆盖了没有 | `TICKET_NOT_COVERED` |
 
 顺序不能换：能力不过就不读票 —— 报「票没覆盖」会把排查引到控制平面，而真因在 manifest。
@@ -238,9 +244,11 @@ landc-xian-host --ticket @ticket.txt --pubkey "$(cat pub.hex)"
 ## 验证记录
 
 - CLI 验证 rust-core 业务 ✅
-- 单元/集成测试 **10 条** ✅（2026-12-09）：2 条走 `HostApi::call` 验「票拦住 manifest
-  允许的写、而且被拒的写真的没落盘」，1 条走 `mgr.invoke` 验业务方法
-  （`TICKET_NOT_COVERED` / `TICKET_UNMAPPED` / 放行三个方向），其余是卸载提示文案。
+- 单元/集成测试 **16 条** ✅（2026-12-09）：2 条走 `HostApi::call` 验「票拦住 manifest
+  允许的写、而且被拒的写真的没落盘」；1 条走 `mgr.invoke` 验业务方法
+  （`TICKET_NOT_COVERED` / `TICKET_UNMAPPED` / 放行三个方向）；1 条用**桩函数指针**
+  验跨插件 `plugin.call` 叠加被调方 `requires`；5 条验命令行 → 身份（不带票 = system /
+  带票没公钥 / 空票 / 公钥非法 / `@文件` 读不到）；其余是卸载提示文案与入口文案。
 - `--e2e` 无头自测 **50/50** ✅（install → 授权闸门 → libloading → host_call 反向链路 →
   撤销即停实例 → kv 落盘/读回 → 升级变宽权限后旧授权不顶用 → 依赖保护 → 卸载清记录）。
   这一行以前写的是「12/12」，而实际从 `plugins/` 被删那天起就是 0/45 —— 断言数对不上是因为

@@ -233,3 +233,84 @@ fn denial_names_the_gate() {
     assert_ne!(ticket_denial.code(), "PERMISSION_DENIED");
     assert_eq!(ticket_denial.code(), "TICKET_NOT_COVERED");
 }
+
+// ---------------- 撤销表（D102） ----------------
+
+fn revocations_with(nonces: &[&str], tag: &str) -> (host_core::revocation::CachedRevocations, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "xianhost-perm-rev-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|x| x.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).expect("建临时目录");
+    let path = dir.join("revoked.txt");
+    std::fs::write(&path, nonces.join("\n") + "\n").expect("写撤销表");
+    (host_core::revocation::CachedRevocations::new(&path), path)
+}
+
+#[test]
+fn revoked_ticket_is_denied_even_if_it_covers_the_action() {
+    // 票覆盖 fs:read（能力与覆盖都够），但撤销表里有它的 nonce。
+    // 改代码把撤销那一段去掉 → 这条会变绿，正好是「静默放行」的样子。
+    let (list, _p) = revocations_with(&["n-1"], "hit");
+    let caller = Caller::from_ticket(&signed(&fs_read_ticket(NOW)), &ToySigner, NOW)
+        .expect("票应当验得过")
+        .with_revocations(std::sync::Arc::new(list));
+
+    let d = caller
+        .authorize(&perms(json!({ "fs": ["own"] })), "fs.read", &json!({}))
+        .expect_err("撤销了的票不该放行");
+    assert_eq!(d.code(), "TICKET_REVOKED");
+    assert!(
+        d.message().contains("撤销"),
+        "报错要指向撤销，不是权限：{}",
+        d.message()
+    );
+}
+
+#[test]
+fn revocation_list_without_the_nonce_does_not_block() {
+    // 正对照：同一张票、同一张表，只是表里没有它 —— 必须放行。
+    // 少了这条，「撤销表读错」和「撤销表正常工作」看起来一模一样。
+    let (list, _p) = revocations_with(&["other-nonce"], "miss");
+    let caller = Caller::from_ticket(&signed(&fs_read_ticket(NOW)), &ToySigner, NOW)
+        .expect("票应当验得过")
+        .with_revocations(std::sync::Arc::new(list));
+    caller
+        .authorize(&perms(json!({ "fs": ["own"] })), "fs.read", &json!({}))
+        .expect("没被撤销就该放行");
+}
+
+#[test]
+fn unreachable_revocation_list_fails_closed() {
+    let missing = std::env::temp_dir().join("xianhost-perm-rev-does-not-exist.txt");
+    let _ = std::fs::remove_file(&missing);
+    let caller = Caller::from_ticket(&signed(&fs_read_ticket(NOW)), &ToySigner, NOW)
+        .expect("票应当验得过")
+        .with_revocations(std::sync::Arc::new(
+            host_core::revocation::CachedRevocations::new(&missing),
+        ));
+    let d = caller
+        .authorize(&perms(json!({ "fs": ["own"] })), "fs.read", &json!({}))
+        .expect_err("查不了撤销状态不能放行");
+    assert_eq!(d.code(), "TICKET_UNAVAILABLE", "要可区分：这是「查不了」，不是「被撤销」");
+}
+
+#[test]
+fn revocation_also_applies_to_plugin_methods() {
+    // 业务方法那条闸门必须用**同一套**判定：撤销了就该在两道门上都拦住。
+    // 只在一处判的话，「资源方法被拦、业务方法照跑」这种不一致很难被发现。
+    let (list, _p) = revocations_with(&["n-1"], "plugin");
+    let caller = Caller::from_ticket(&signed(&fs_read_ticket(NOW)), &ToySigner, NOW)
+        .expect("票应当验得过")
+        .with_revocations(std::sync::Arc::new(list));
+
+    let mut requires = std::collections::BTreeMap::new();
+    requires.insert("note.list".to_string(), "fs:read".to_string());
+    let d = perm::gate_plugin_invoke(&caller, &requires, "note.list")
+        .expect_err("撤销了的票，业务方法也要拒");
+    assert_eq!(d.code(), "TICKET_REVOKED");
+}
