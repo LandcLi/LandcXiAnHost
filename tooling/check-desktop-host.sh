@@ -25,7 +25,13 @@ if [ -n "${LANDC_TOOLCHAIN_ENV:-}" ] && [ -f "$LANDC_TOOLCHAIN_ENV" ]; then
   set -u
 fi
 
-echo "== 1/6 Rust 核心：全量测试（含 path 沙箱边界） =="
+echo "== 1/6 判定入口唯一性 + Rust 核心全量测试（含 path 沙箱边界） =="
+# 宿主里直接调 `perm::check` = 那一处绕过了票，而且**静默**（没报错、没日志，
+# 只有带票的调用方拿到全权）。D095 就是这么过来的：交界写在测试文件里，
+# 生产只调 check，三条判据全绿。检查器自己也有 `--selftest`（注回旧写法必须红）。
+python "$REPO/tooling/check-single-gate.py" --selftest
+python "$REPO/tooling/check-single-gate.py"
+
 # **必须先 build，不能只 test。** `cargo test` 只构建测试跑得到的 artifacts，
 # 而 `minimal-plugin` 是 `crate-type = ["cdylib"]` —— 它不属于任何 test target
 # 的依赖，所以 `cargo test --workspace` **不会产出** minimal_plugin.dll。
