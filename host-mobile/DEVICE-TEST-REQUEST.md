@@ -13,9 +13,9 @@
 
 | 项 | 值 |
 |---|---|
-| 仓库 / 提交 | `LandcXiAnHost` @ **`6b0b563`**（`main`，工作树干净） |
+| 仓库 / 提交 | `LandcXiAnHost` @ **`f4dab80`**（`main`，工作树干净） |
 | APK | `host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk` |
-| APK 大小 / sha256 | `162291822` bytes / `76e04c36a0625ee6555f6da718511a6991c0ad68a9ca0d98b41ef128602523fe` |
+| APK 大小 / sha256 | `162291822` bytes / `0df8710ae444e474fc77f0c92cc443ef8e5c5032902dfdfb70af79fdc81b1a85` |
 | 包名 | `com.landc.xianhost_mobile`（debug 签名） |
 | ABI | `lib/arm64-v8a/` 下 `libxianhost_core.so` + `libminimal_plugin.so` |
 | 插件包（B 段用） | `out/landc.minimal-android-arm64-v8a.zip` / `191402` bytes / sha256 `4baf198f8c3fd1d5a9283e431346b660e52dd434227db57c9a72b6a069e038df` |
@@ -121,7 +121,9 @@ Android 10（API 29）起，**应用不能执行自己数据目录里的文件**
 
 ## 7. 这轮**不**验的
 
-- 真机上的**升级/降级**（策略未定：允许降级吗、要不要回滚）。
+- 真机上的**升级/降级**：策略已定（D105，升级与同版本允许、降级拒 `315`、回滚走
+  「卸载再装」），判据在 `host-core` 的 install 契约测试里（走真路径、变异会红）。
+  真机不重复验 —— 同一份代码、同一条路径，重复只会增加一次手工成本。
 - `db` / `http` / `clipboard` / `notify` / `plugin.call` —— 移动端本来就只实现 `core` / `fs` / `kv`，
   调到这些会拿到明确的 `NOT_IMPLEMENTED`，不是这轮要证的东西。
 - 从**文件选择器**挑 zip：壳里还是手填路径（没有 `path_provider` / `file_picker` 依赖），
