@@ -13,9 +13,9 @@
 
 | 项 | 值 |
 |---|---|
-| 仓库 / 提交 | `LandcXiAnHost` @ **`7e60d17`**（`main`，工作树干净） |
+| 仓库 / 提交 | `LandcXiAnHost` @ **`6b0b563`**（`main`，工作树干净） |
 | APK | `host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk` |
-| APK 大小 / sha256 | `162291822` bytes / `7f8eb3484d7ee1248899c99a0242b6a1401a6dae703ab3c2cd57435d1f81af5f` |
+| APK 大小 / sha256 | `162291822` bytes / `76e04c36a0625ee6555f6da718511a6991c0ad68a9ca0d98b41ef128602523fe` |
 | 包名 | `com.landc.xianhost_mobile`（debug 签名） |
 | ABI | `lib/arm64-v8a/` 下 `libxianhost_core.so` + `libminimal_plugin.so` |
 | 插件包（B 段用） | `out/landc.minimal-android-arm64-v8a.zip` / `191402` bytes / sha256 `4baf198f8c3fd1d5a9283e431346b660e52dd434227db57c9a72b6a069e038df` |

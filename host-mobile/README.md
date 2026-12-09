@@ -28,7 +28,10 @@ bash tooling/build-apk.sh           # 交叉编译 .so → 打 APK → 断言包
 或分开跑：
 
 ```bash
-cd rust && cargo build && cargo test                 # 55 条（闭环 7 / manifest 13 / 闸门 13 / C ABI 6 / 安装与生命周期 16）
+cd rust && cargo build && cargo test                 # 整仓 141 条（2026-12-09）
+#   这一行以前写「55 条（闭环 7 / manifest 13 / 闸门 13 / C ABI 6 / 安装与生命周期 16）」，
+#   那是某个子集的旧数。现在 host-core 与移动共用同一份核心，票/撤销/requires 都在里面，
+#   所以报整仓的总数（`cargo test --workspace` 的通过条数），不再按子集拆 —— 拆了必然过期。
 cd host-mobile/runtime && dart pub get && dart test   # 29 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期 + 用户授权 + 依赖保护 + 重启重开
 ```
 
