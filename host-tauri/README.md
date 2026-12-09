@@ -210,10 +210,12 @@ int    plugin_dispose();
 不带票启动 = 本地系统身份，`manifest.permissions` 说了算（D017）。带票启动：
 
 ```bash
-landc-xian-host --ticket @ticket.txt --pubkey "$(cat pub.hex)" --revocations @revoked.txt
+landc-xian-host --ticket @ticket.txt --pubkey "$(cat pub.hex)" --revocations revoked.txt
 ```
 
-`--revocations` 是**撤销表**（一行一个 nonce，`#` 注释）：不给就是「不查撤销」，
+`--revocations` 的值是**路径**（不像 `--ticket` / `--pubkey` 那样支持 `@文件` ——
+写 `@` 会把文件名当内容读，报「卷标语法不正确」，与撤销毫无关系）。表格式一行一个 nonce，
+`#` 注释；不给就是「不查撤销」，
 给了就必须读得出来（启动即失败，别让它变成「跑起来之后每次调用都拒」）。
 带票的每次判定都查一次，按 `(mtime, 长度)` 缓存 —— 表变了立刻生效，
 代价是每次多一次 `stat`。
@@ -240,6 +242,13 @@ landc-xian-host --ticket @ticket.txt --pubkey "$(cat pub.hex)" --revocations @re
 
 配置错（带票没给公钥、公钥不合法、票验不过）**直接退出**：带着「以为带了票」
 启动比不带票更危险。`Caller` 的 `Debug` 隐去票内容 —— 票是 bearer 凭据。
+
+**查它认不认**：`landc-xian-host --check-identity [--ticket … --pubkey … --revocations …]`
+不开窗口，把同一段 `caller_from_args` 跑一遍，打印
+`{identity, subject, owner, capabilities, revoked}` 后退出。退出码 0 = 票读得懂；
+`revoked` 单独一个字段（`null` = 没配撤销表，与 `false` = 查过没撤销分开）。
+`tooling/check-identity-cli.sh` 用它跑真 ed25519 的 16 项判据
+（`LandcNote` 的 `ticket-issue` 签发，换把公钥/改一个字节/撤销/路径写错各一条）。
 
 ## 验证记录
 

@@ -88,8 +88,11 @@ fn caller_from_args(argv: &[String]) -> Result<host_core::perm::Caller, String> 
     match opt_arg(argv, "--revocations") {
         None => Ok(caller),
         Some(path) => {
-            let path = indirect(&path)?;
-            let list = host_core::revocation::CachedRevocations::new(&path);
+            // **这里不套 `indirect`**：`--ticket` / `--pubkey` 是「值」，`@文件` 表示
+            // 「值写在这个文件里」；而 `--revocations` 的**值就是路径**。套一层会把
+            // 文件名当内容读进来，然后拿着文件内容去当路径 —— 报错是
+            // 「文件名、目录名或卷标语法不正确」，与「撤销表格式错」看起来毫无关系。
+            let list = host_core::revocation::CachedRevocations::new(path.trim());
             // 启动时先读一次：读不出来就现在报，别等到第一次调用。
             use kit_ticket::RevocationList as _;
             list.is_revoked("__startup_probe__")
@@ -100,7 +103,60 @@ fn caller_from_args(argv: &[String]) -> Result<host_core::perm::Caller, String> 
     }
 }
 
+/// `--check-identity` 的输出：这张票是谁、能干什么、还算不算数。
+///
+/// 为什么要有这个自检入口：真实 ed25519 的 hex 解析、`@文件` 间接值、撤销表挂载，
+/// 这三条只有在**带票启动**时才走到 —— 而带票启动会开窗口，窗口在非交互会话里
+/// 建不出来。于是那三条的生产路径一直只有单元测试（玩具验签器）在证。
+/// 这个入口把同一段代码放到「不开窗口」的地方跑一遍。
+fn identity_json(c: &host_core::perm::Caller) -> serde_json::Value {
+    let Some(t) = c.ticket() else {
+        return serde_json::json!({"ok": true, "identity": "system"});
+    };
+    let caps: Vec<String> = t
+        .capabilities()
+        .iter()
+        .flat_map(|cap| {
+            cap.actions
+                .iter()
+                .map(move |a| format!("{}:{}", cap.resource.as_str(), a.as_str()))
+        })
+        .collect();
+    let revoked = match c.revocation_status() {
+        Ok(v) => serde_json::json!(v),
+        Err(e) => serde_json::json!({"error": e}),
+    };
+    serde_json::json!({
+        "ok": true,
+        "identity": "ticket",
+        "subject": t.subject().id,
+        "on_behalf_of": t.subject().on_behalf_of,
+        // 归属与调用者是两个字段：owner = on_behalf_of ?? subject.id
+        "owner": t.subject().on_behalf_of.clone().unwrap_or_else(|| t.subject().id.clone()),
+        "nonce": t.nonce(),
+        "expires_at": t.expires_at(),
+        "capabilities": caps,
+        "revoked": revoked,
+    })
+}
+
 fn main() {
+    // --check-identity：把命令行里的票过一遍**真实**验签 + 撤销表，打印身份后退出。
+    // 不开窗口 —— 这一段与启动时走的是同一个 `caller_from_args`。
+    if std::env::args().any(|a| a == "--check-identity") {
+        let argv: Vec<String> = std::env::args().collect();
+        match caller_from_args(&argv) {
+            Ok(c) => {
+                println!("{}", identity_json(&c));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                println!("{}", serde_json::json!({"ok": false, "error": e}));
+                std::process::exit(1);
+            }
+        }
+    }
+
     // --e2e：**在构建 Tauri 应用之前**就跑，不建窗口。
     // 原来它挂在 setup 里，而窗口由 Builder 先建 —— 非交互会话建不出 WebView2，
     // 进程就卡在建窗口那一步，自测一条都走不到（实测 90 秒超时、日志只有一行

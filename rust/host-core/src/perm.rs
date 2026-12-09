@@ -293,6 +293,18 @@ impl Caller {
         self.ticket.as_ref()
     }
 
+    /// 这张票在撤销表里吗？`None` = 没有票，或没配撤销表（= 不查）。
+    ///
+    /// 单独给一个方法，是因为「验一下这张票现在还算不算数」是一个**独立动作**：
+    /// `--check-identity` 要它，运维排查要它，而它不该顺手改掉 `authorize`
+    /// 的任何语义（那里只关心放不放行）。
+    pub fn revocation_status(&self) -> Result<Option<bool>, String> {
+        match (&self.ticket, &self.revocations) {
+            (Some(t), Some(l)) => l.is_revoked(t.nonce()).map(Some),
+            _ => Ok(None),
+        }
+    }
+
     /// 放行判定的**唯一入口**：能力 → 身份。
     ///
     /// 顺序不能换：能力不过就**不读票**。报「票没覆盖」会把排查方向引到控制平面，
