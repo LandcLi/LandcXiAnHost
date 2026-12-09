@@ -75,11 +75,25 @@ manifest = {
 }
 
 os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+
+# 时间戳**固定**：zip 默认写「现在」，于是同样的输入每次 sha256 都不同 ——
+# 而这一份包的 sha 要写进真机执行单里当基线，变了就得追一遍「是不是内容变了」。
+# 固定成 1980-01-01（zip 能表示的最小值）之后，sha 只随内容变。
+FIXED = (1980, 1, 1, 0, 0, 0)
+
+
+def put(z: zipfile.ZipFile, name: str, data: bytes) -> None:
+    info = zipfile.ZipInfo(name, date_time=FIXED)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = 0o644 << 16
+    z.writestr(info, data)
+
+
 # 两个条目都放根。install 会剥「唯一共同顶层目录」，根下平铺时前缀为空，
 # 解到 `<root>/<id>/manifest.json` 与 `<root>/<id>/libminimal_plugin.so`。
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-    z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-    z.write(so, "libminimal_plugin.so")
+    put(z, "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+    put(z, "libminimal_plugin.so", open(so, "rb").read())
 print(f"  写出 {out}")
 PY
 

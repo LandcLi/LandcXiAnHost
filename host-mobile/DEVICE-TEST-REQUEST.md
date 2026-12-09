@@ -13,14 +13,15 @@
 
 | 项 | 值 |
 |---|---|
-| 仓库 / 提交 | `LandcXiAnHost` @ **`cd92ff8`**（`main`，工作树干净） |
+| 仓库 / 提交 | `LandcXiAnHost` @ **`4948cf6`**（`main`，工作树干净） |
 | APK | `host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk` |
-| APK 大小 / sha256 | `162243142` bytes / `827e884cd91029d9f78acda762910197f3c72a7528cb7219a48074525e3d85d8` |
+| APK 大小 / sha256 | `162275438` bytes / `b7f5646f207e209f0577356cfbf2ccbfe29c611d9db07adfe4f1f1586bd2845b` |
 | 包名 | `com.landc.xianhost_mobile`（debug 签名） |
 | ABI | `lib/arm64-v8a/` 下 `libxianhost_core.so` + `libminimal_plugin.so` |
-| 插件包（B 段用） | `out/landc.minimal-android-arm64-v8a.zip` / `191402` bytes / sha256 `32581d23bc1cbf65faec12db771c01eb1cd5658737bad56256e2304de63237cb` |
+| 插件包（B 段用） | `out/landc.minimal-android-arm64-v8a.zip` / `191402` bytes / sha256 `4baf198f8c3fd1d5a9283e431346b660e52dd434227db57c9a72b6a069e038df` |
 
-重新构建的命令（若要重新出包，两个 sha 都会变，**报告里写新的**）：
+重新构建的命令（APK 每次重编 sha 都会变 —— 报告里写实际那个；**插件包的 sha 是稳定的**，
+时间戳固定过，同样的代码重打两次一样，所以它变了就说明内容真的变了）：
 
 ```bash
 cd repos/LandcXiAnHost && ABIS=arm64-v8a bash tooling/build-apk.sh
