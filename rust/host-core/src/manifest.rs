@@ -755,7 +755,7 @@ fn semver_valid(v: &str) -> bool {
     }
 }
 
-fn semver_gte(a: &str, b: &str) -> bool {
+pub(crate) fn semver_gte(a: &str, b: &str) -> bool {
     let pa: Vec<u32> = a.split('-').next().unwrap_or("").split('.').map(|s| s.parse().unwrap_or(0)).collect();
     let pb: Vec<u32> = b.split('-').next().unwrap_or("").split('.').map(|s| s.parse().unwrap_or(0)).collect();
     for i in 0..3 {

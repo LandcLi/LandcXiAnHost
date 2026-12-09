@@ -58,6 +58,26 @@ fn manifest(extra_perms: &str) -> String {
     )
 }
 
+/// 同 [`manifest`]，但版本号可指定 —— 降级/同版本/升级三条路要各造一个包。
+fn manifest_v(version: &str, extra_perms: &str) -> String {
+    let p = current_platform();
+    format!(
+        r#"{{
+  "id": "landc.demo-echo",
+  "name": "Demo Echo",
+  "version": "{version}",
+  "platforms": ["{p}"],
+  "entry": "{bin}",
+  "binary": {{ "{p}": "{bin}" }},
+  "permissions": {extra_perms}
+}}"#,
+        bin = bin_name(),
+        p = p,
+        version = version,
+        extra_perms = extra_perms
+    )
+}
+
 fn make_zip(path: &Path, entries: &[(&str, &[u8])]) {
     let f = std::fs::File::create(path).expect("建 zip");
     let mut zw = zip::ZipWriter::new(f);
@@ -749,4 +769,59 @@ fn manifest_指向的二进制没了就报缺二进制() {
     std::fs::remove_file(plugins.join("landc.demo-echo").join(bin_name())).unwrap();
     let e = resolve_installed(plugins, "landc.demo-echo", "0.1.0").unwrap_err();
     assert!(matches!(e, InstallError::MissingBinary(_)), "{e:?}");
+}
+
+// ---------------- 降级（D105） ----------------
+
+#[test]
+fn 降级被拒而升级与同版本允许() {
+    let root = tmpdir("downgrade");
+    let plugins = root.join("plugins");
+    let bytes = plugin_bytes();
+    let perms = r#"{"fs":["own"]}"#;
+
+    let pack = |v: &str| {
+        let z = root.join(format!("v{v}.zip"));
+        make_zip(
+            &z,
+            &[
+                ("manifest.json", manifest_v(v, perms).as_bytes()),
+                (bin_name().as_str(), &bytes),
+            ],
+        );
+        z
+    };
+
+    // 先装 0.2.0
+    install_zip(&pack("0.2.0"), &plugins).expect("高版本先装上");
+    let installed = plugins.join("landc.demo-echo").join("manifest.json");
+    let before = std::fs::read(&installed).expect("读已装 manifest");
+
+    // 0.1.0 → 拒。**拒绝必须发生在解压之前**：判据是「已装的那份一个字节没动」，
+    // 不是「报了个错」。
+    let e = install_zip(&pack("0.1.0"), &plugins).expect_err("降级必须被拒");
+    assert!(
+        matches!(e, InstallError::Downgrade { .. }),
+        "拒因要是 Downgrade，不是 312（那会让用户去重新打包）：{e:?}"
+    );
+    assert_eq!(e.code(), 315, "315 与 312 分开：处置动作不同");
+    let msg = e.to_string();
+    assert!(
+        msg.contains("0.2.0") && msg.contains("0.1.0"),
+        "错误里要同时点名两个版本，否则用户不知道谁比谁低：{msg}"
+    );
+    assert!(msg.contains("卸载"), "要给出回滚姿势：{msg}");
+    assert_eq!(
+        std::fs::read(&installed).expect("再读已装 manifest"),
+        before,
+        "被拒之后已装的那份不能被动过"
+    );
+    no_leftover(&plugins);
+
+    // 同版本：允许（覆盖安装是幂等操作，用户「重装一次」不该被拦）
+    install_zip(&pack("0.2.0"), &plugins).expect("同版本重装应当允许");
+
+    // 升级：允许
+    let up = install_zip(&pack("0.3.0"), &plugins).expect("升级应当允许");
+    assert_eq!(up.version, "0.3.0");
 }

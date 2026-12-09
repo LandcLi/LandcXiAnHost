@@ -207,6 +207,9 @@ fn name_of(code: u32) -> &'static str {
         312 => "INSTALL_FAILED",
         313 => "NOT_GRANTED",
         314 => "HAS_DEPENDENTS",
+        // 315：版本比已装的低。与 312（包装坏了）分开 —— 这个动作是
+        // 「升版本号」或「先卸载再装」，不是重新打包。
+        315 => "DOWNGRADE",
         _ => "UNKNOWN",
     }
 }

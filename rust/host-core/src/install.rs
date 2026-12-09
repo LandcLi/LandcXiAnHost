@@ -83,6 +83,9 @@ pub enum InstallError {
     MissingBinary(String),
     /// 还有别的插件依赖它 —— 删了会让依赖者打不开
     HasDependents(Vec<String>),
+    /// 包里的版本**低于**已装的那份 —— 拒绝（D105）。
+    /// 回滚的正确姿势是「先卸载（`.data/<id>` 保留）再装旧版」，不是覆盖安装。
+    Downgrade { installed: String, incoming: String },
 }
 
 impl InstallError {
@@ -95,6 +98,9 @@ impl InstallError {
         match self {
             InstallError::ManifestRejected(_) => 311,
             InstallError::HasDependents(_) => 314,
+            // 315：与 312（包装坏了）分开。312 让用户去重新打包，
+            // 而这里的动作是「要么升版本号，要么先卸载再装」。
+            InstallError::Downgrade { .. } => 315,
             _ => 312,
         }
     }
@@ -111,6 +117,11 @@ impl std::fmt::Display for InstallError {
             InstallError::HasDependents(ids) => {
                 write!(f, "还有插件依赖它: {}", ids.join(", "))
             }
+            InstallError::Downgrade { installed, incoming } => write!(
+                f,
+                "拒绝降级：已装 {installed}，包里是 {incoming}。\
+                 想回滚请先卸载再装旧版（卸载不删 .data/<id>，数据还在）"
+            ),
         }
     }
 }
@@ -211,6 +222,27 @@ pub fn install_zip(zip_path: &Path, plugins_root: &Path) -> Result<InstalledPlug
         return Err(InstallError::MissingBinary(format!(
             "manifest 指向 {bin_rel_str}，但包里没有这个条目"
         )));
+    }
+
+    // 4b. 拒绝降级（D105）。放在**解压之前**：拒绝的前提是「一个字节都没动」，
+    // 先解到 .tmp 再删也能做到「没动」，但会白拷一遍几十 MB 的二进制，
+    // 而且中途失败留下的 .tmp 需要清理 —— 判据在便宜的时机判。
+    //
+    // 同版本允许：覆盖安装是幂等操作，用户「重装一次」不该被拦。
+    let installed_manifest = plugins_root.join(&manifest.id).join(MANIFEST_NAME);
+    if let Ok(text) = fs::read_to_string(&installed_manifest) {
+        // 已装的那份读不懂就算了（不因为「旧包不健康」阻拦装新的）：
+        // 列目录那条路会给它标 problem，修复动作正是「重装」。
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(installed) = v.get("version").and_then(|x| x.as_str()) {
+                if !crate::manifest::semver_gte(&manifest.version, installed) {
+                    return Err(InstallError::Downgrade {
+                        installed: installed.to_string(),
+                        incoming: manifest.version.clone(),
+                    });
+                }
+            }
+        }
     }
 
     // 5. 解到临时目录
