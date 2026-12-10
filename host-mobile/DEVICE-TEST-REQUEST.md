@@ -28,7 +28,8 @@
 
 ```bash
 # 依赖：Rust（含 cargo-ndk）、Android NDK + SDK、Flutter、adb
-ABIS=arm64-v8a bash tooling/build-apk.sh      # → host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk
+bash tooling/build-apk.sh      # 默认双 ABI，真机/模拟器通用
+                               # → host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk
 bash tooling/pack-mobile-plugin.sh            # → out/landc.minimal-android-arm64-v8a.zip
 ```
 
@@ -54,16 +55,22 @@ bash tooling/pack-mobile-plugin.sh            # → out/landc.minimal-android-ar
 | APK | `host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk` |
 | APK 大小 / sha256 | `162291822` bytes / `0df8710ae444e474fc77f0c92cc443ef8e5c5032902dfdfb70af79fdc81b1a85` |
 | 包名 | `com.landc.xianhost_mobile`（debug 签名） |
-| ABI | `lib/arm64-v8a/` 下 `libxianhost_core.so` + `libminimal_plugin.so` |
+| ABI | **双 ABI 的 fat APK**：`lib/arm64-v8a/` 与 `lib/x86_64/` 下各有 `libxianhost_core.so` + `libminimal_plugin.so`（2026-12-10 从包内实测 ELF `e_machine` = `0xb7` AARCH64 / `0x3e` x86-64） |
 | 插件包（B 段用） | `out/landc.minimal-android-arm64-v8a.zip` / `191402` bytes / sha256 `4baf198f8c3fd1d5a9283e431346b660e52dd434227db57c9a72b6a069e038df` |
 
 重新构建的命令（APK 每次重编 sha 都会变 —— 报告里写实际那个；**插件包的 sha 是稳定的**，
 时间戳固定过，同样的代码重打两次一样，所以它变了就说明内容真的变了）：
 
 ```bash
-cd repos/LandcXiAnHost && ABIS=arm64-v8a bash tooling/build-apk.sh
+cd repos/LandcXiAnHost && bash tooling/build-apk.sh       # 默认 ABIS="arm64-v8a x86_64"，与基线包一致
 cd repos/LandcXiAnHost && bash tooling/pack-mobile-plugin.sh     # 出 B 段那个 zip
 ```
+
+> **别用 `ABIS=arm64-v8a` 重编后声称「就是基线那个包」。** `build-android-libs.sh` **不清理**
+> `jniLibs/<abi>/`，换 ABI 重编会把上一轮的目录留着 —— 产出的是「新编的 arm64 + 上一轮的
+> x86_64」混合包，两套来自不同构建时刻，sha 与内容都无法对应任何一次确定的构建。
+> 2026-12-10 那轮就踩了这个（报告称「已恢复」，但 `ABIS=arm64-v8a` 编不出含 x86_64 的包，
+> 那句话本身不成立）。要重编就先 `rm -rf host-mobile/app/android/app/src/main/jniLibs/*`。
 
 ### 硬性环境
 
@@ -75,6 +82,22 @@ adb shell getprop ro.hardware           # 不得是 ranchu / goldfish
 ```
 
 **模拟器不算数**（D070 推翻的就是「x86 上跑通 = 真机也行」）。三条任一命中即判 BLOCKED。
+
+### 手上只有模拟器时，本单怎么交（2026-12-10 补，别再自行解释）
+
+照跑 A/B 段没问题，**结论口径不是 PASS**：
+
+- 判 **`BLOCKED`**（设备不合规，附四条 `getprop` 原文），另交一份 **`模拟器旁证`** ——
+  把 A/B 段逐条原文抄回来、截图给全，但**不许**写「模拟器结果有效」或「不存在模拟器不算数的情况」。
+  那是甲方（D070）才有的判定权，执行方写这句就是越权。
+- 模拟器旁证**只能支撑「代码逻辑在这条路径上跑得通」**，不能支撑这三件事：
+  1. 基线包里 **arm64** 的那两个 `.so` 能 dlopen —— 模拟器加载的是 x86_64 那份，
+     两个文件不同（`lib/arm64-v8a/libxianhost_core.so` 与 `lib/x86_64/` 那份大小都不一样）；
+  2. **B5**（应用数据目录里 dlopen）在真机上成立 —— Android 10+ 的 noexec 策略模拟器上没有，
+     这条恰恰是本单最可能红、也最值钱的一条（见第 6 节）；
+  3. 跨系统版本（模拟器 API 33 vs 真机 Android 17）的存储权限行为。
+- 截图**必须滚到页面最底部**：A5② 与 A7 的「插件 → 宿主」区都在「结果」区下方，
+  屏幕外没截到不等于没发生（2026-12-10 那轮以此把 A5② 记成「未复现」，属错误措辞）。
 
 ## 2. A 段：内置插件（验 flutter 引擎里的 ffi + 真机 dlopen）
 
@@ -93,7 +116,7 @@ adb logcat -c && adb logcat > a.log &     # 先清再抓，别让旧日志混进
 | **A2** | 点「设置 manifest」（默认 JSON 不动） | 结果区三行：`manifest 已通过：{"id":"landc.demo-echo","version":"0.1.0"}` / `fs.read → 放行` / `clipboard.read → 拒绝` | 校验器在设备上跑通，且权限表按声明判 |
 | **A3** | 点「加载」（路径保持默认 `libminimal_plugin.so`） | 结果区 `插件已加载，ABI v3`，并且**顶部出现 `ABI v3` 小标签** | **本轮的核心判据**：从 APK 的 lib 目录 `dlopen` 插件、`plugin_init_v3` 返回 0 |
 | **A4** | 点 `echo` | 结果区 JSON 里 `"data"` 下有 `"echo": {"from": "flutter-ui"}` | 参数真的从 Dart 走到了 Rust 插件 |
-| **A5** | 点 `ping（反向调宿主）` | ① 结果区 `"host"` 下是 `{"ok": true, "data": {"pong": true, "host": "flutter"}}`；② 页面下方「插件 → 宿主（Dart 侧收到）」区出现一行 `core.ping  {"from":"minimal-plugin"}` | 反向通道：Rust 插件经函数指针回调进 Dart。`from` 是 `minimal-plugin` 才说明这行是**插件**发的，不是宿主自己调的 |
+| **A5** | 点 `ping（反向调宿主）` | ① 结果区 `"host"` 下是 `{"ok": true, "data": {"pong": true, "host": "flutter"}}`；② 页面**最底部**「插件 → 宿主（Dart 侧收到）」区出现**两行**：第一行 `core.ping  {"from":"minimal-plugin"}`，第二行 `  → {"ok":true,"data":{"pong":true,"host":"flutter"}}`（缩进两个空格 + `→`） | 反向通道：Rust 插件经函数指针回调进 Dart。`from` 是 `minimal-plugin` 才说明这行是**插件**发的，不是宿主自己调的。**必须滚到页面最底部再截图**——该区在「结果」区下方，2026-12-10 那轮就是没滚到底，误当成「未复现」 |
 | **A6** | 点 `fs.read（已声明）` | 错误码是 **`IO`**（消息含 `No such file or directory`），**不是** `PERMISSION_DENIED` | 闸门放行了 `fs`（声明过 `own`），请求真的落到了文件系统。文件不存在是预期的 —— 这条验的是「没被拦」 |
 | **A7** | 点 `clipboard.read（未声明）` | 返回 `"code": "PERMISSION_DENIED"`；**且「插件 → 宿主」区不新增任何一行** | 拒绝发生在 handler 之前。新增了行就说明闸门在事后才判 |
 | **A8** | 点 `big（100 KB）` | 结果区出现 `"blob": "xxx…`，末尾有 `…（共 N 字符）…`；`N` 在 100000 上下；顶部没有红框 | 超过 64 KiB 初始缓冲时的扩容重试协议 |
@@ -104,15 +127,16 @@ A9 之后把 logcat 停掉一并交回。**红框（页面上的红底错误条�
 ## 3. B 段：从 zip 安装（验安装 / 授权 / 重启重开 / 卸载）
 
 ```bash
-# 应用能直接读自己的外部目录，不需要额外权限；别 push 到 /sdcard/Download
-adb shell mkdir -p /sdcard/Android/data/com.landc.xianhost_mobile/files
-adb push out/landc.minimal-android-arm64-v8a.zip \
-         /sdcard/Android/data/com.landc.xianhost_mobile/files/
+# push 到 /data/local/tmp（应用可读）。**不要** push 到 /sdcard/Android/data/<pkg>/files：
+# 2026-12-10 实测（Android 13 模拟器）应用打开那里的文件被拒 ——
+#   code=312 IO: 打开 "/sdcard/Android/data/com.landc.xianhost_mobile/files/....zip": Permission denied (os error 13)
+# 原因是 adb push 进去的文件属主/SELinux 上下文与应用的沙箱不匹配，不是应用少权限。
+adb push out/landc.minimal-android-arm64-v8a.zip /data/local/tmp/
 ```
 
 | # | 操作 | 通过条件 | 说明 |
 |---|---|---|---|
-| **B1** | 在「插件包 .zip」框里填 `/sdcard/Android/data/com.landc.xianhost_mobile/files/landc.minimal-android-arm64-v8a.zip`，点「安装并加载」 | 结果区 `已安装：landc.demo-echo v0.1.0`；下一行 `授权：需要你确认（新增 fs:own、ui:statusBar）`；末行 `—— 还没加载。确认权限后点「同意并加载」。`；把「安装目录」框里的路径原文抄下来 | 装完**不加载**：先摆权限给用户看 |
+| **B1** | 在「插件包 .zip」框里填 `/data/local/tmp/landc.minimal-android-arm64-v8a.zip`，点「安装并加载」 | 结果区 `已安装：landc.demo-echo v0.1.0`；下一行 `授权：需要你确认（新增 fs:own、ui:statusBar）`；末行 `—— 还没加载。确认权限后点「同意并加载」。`；把「安装目录」框里的路径原文抄下来 | 装完**不加载**：先摆权限给用户看 |
 | **B2** | 先别点同意：点「列出已装」，再点该 id 的「打开」 | 结果区 `「landc.demo-echo」还没授权，装载被拦住了。`（**不是**红框、不是 `rc=313`）；**不得**出现 `已打开：` | 未授权一律拦下，且判定在 Rust 里（Dart 忘了查也不会放行） |
 | **B3** | 点「同意并加载」 | 结果区含「已同意」，随后 `插件已加载，ABI v3`，顶部出现 `ABI v3` 标签 | 同意后才 `setManifest` + `load`，顺序不能反 |
 | **B4** | 点 `echo` | 同 A4（`"from": "flutter-ui"`） | 装进来的那份也能调 |
@@ -124,7 +148,7 @@ adb push out/landc.minimal-android-arm64-v8a.zip \
 ## 4. 证据怎么交
 
 - **A/B 每一条一个文本块**：`编号 | 操作 | 屏幕原文 | 截图文件名`。屏幕原文从「结果」区复制，**不要复述**（比如不要写「返回成功」）。
-- 截图至少 5 张：A1、A3（要能看见 `ABI v3` 标签）、A5（要能看见「插件 → 宿主」那行）、B1（权限清单）、B5。
+- 截图至少 5 张：A1、A3（要能看见 `ABI v3` 标签）、A5（**必须滚到最底部**，要能看见两行）、B1（权限清单）、B5。A7 也要一张能看见「插件 → 宿主」区**没有**新增行的图。
 - `a.log` 全量交回（`adb logcat -d > a.log`）。
 - 设备信息四条命令的输出原文。
 
