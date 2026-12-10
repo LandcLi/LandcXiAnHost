@@ -1,0 +1,11 @@
+git HEAD: 605b3347672589ea9c2675f4b25108b57bbb0b41
+APK: 07811879075400c0eef48484418a4af2e78838c82abcc43022c6ac87b95ff89f *host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk
+ZIP: 863182040b2e34a57b1b910e7ebfbf3d2a5e25574cc565224e2e9388d8a6be0b *out/landc.minimal-android-arm64-v8a.zip
+--- getprop ---
+ro.product.cpu.abi = arm64-v8a
+ro.kernel.qemu = 
+ro.build.characteristics = nosdcard
+ro.hardware = qcom
+ro.product.model = 24122RKC7C
+ro.build.version.release = 17
+ro.build.version.sdk = 37
