@@ -623,6 +623,19 @@ class _HostPageState extends State<HostPage> {
                   () => _invoke('relay:clipboard.read', {})),
               _action('big（100 KB）', ready, () => _invoke('big')),
               _action('badjson（应失败）', ready, () => _invoke('badjson')),
+              // 验**真正的** Rust → Dart 反向通道。
+              // `ping` 那条不能用：`core.ping` 是 always-allowed，且在 `CoreHost::dispatch`
+              // 里被本地回答（ns == "core" 直接返回 pong），`LocalHosts` 的顺序是
+              // core → fs → kv，第一步就 `Some(...)` 了，永远走不到 `None`
+              // 那条 `dart_call` 分支。所以 `ping` 只能证明「插件调到了宿主」，
+              // 证不了「宿主回调进了 Dart」—— 2026-12-10 真机那轮就是因此把 A5② 判成
+              // FAIL 的（不是 bug，是判据选错了方法）。
+              // `ui` 是核心三个 host（core/fs/kv）都不认识的命名空间，manifest 里又
+              // 声明了 `ui: ['statusBar']` 过得了闸门 —— 于是必然落到 `dart_call`，
+              // Dart 侧 `demoHostCall` 走 default 分支返回 NOT_IMPLEMENTED，但
+              // `_hostCalls.insert(...)` 在 reply 之前就执行了，所以那一行**必然出现**。
+              _action('relay:ui.statusBar（走 Dart 回调）', ready,
+                  () => _invoke('relay:ui.statusBar', {'title': 'reload'})),
             ],
           ),
           if (_error != null) ...[

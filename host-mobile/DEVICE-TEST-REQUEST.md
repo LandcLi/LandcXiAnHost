@@ -6,14 +6,14 @@
 > 写这份单的那一侧能做的都做完了：APK 与插件包都构建并自检过，判据的**期望原文**
 > 全部从代码里读出来（不是复述）。剩下的在物理设备上。
 >
-> **最短路径**：拿到 APK 与插件 zip → `adb install -r` → A 段 9 步 → B 段 8 步 →
+> **最短路径**：拿到 APK 与插件 zip → `adb install -r` → A 段 10 步 → B 段 8 步 →
 > 按第 4 节交证据。**仓库里没有这两个文件**（它们是构建产物，APK 还超 GitHub 单文件上限）：
 > 要么让甲方给，要么自己 build —— 只需 clone 这一个仓，约 15 分钟，见 0.1 的 B。
 > 别在仓库里找 `.apk`。`adb devices` 看不到设备就先解决那个，后面的步骤全都依赖它。
 
 ## 0. 一句话
 
-装上 `app-debug.apk`，按 A 段 9 步、B 段 8 步点一遍，**把屏幕上的原文抄回来**。
+装上 `app-debug.apk`，按 A 段 10 步、B 段 8 步点一遍，**把屏幕上的原文抄回来**。
 **两块都失败也算结果** —— 失败的理由（逐字）比「过了」更值钱，见第 6 节。
 
 ## 0.1 如果你是**新 clone 下来**执行这份单的（先读这段）
@@ -66,8 +66,11 @@ rm -rf host-mobile/app/android/app/src/main/jniLibs/*
 **自己构建的话 sha256 会变**（APK 里有时间戳）。这时：
 
 - **以你实际构建出的 sha256 为准**，第 1 节的数字作废重记；
-- 插件 zip 的 sha256 **应当仍然是** `4baf198f…`（时间戳固定过，可复现）；
-  它变了就说明内容真的变了，别当没看见，报上来。
+- 插件 zip 的 sha256 **不能假定一定等于** `4baf198f…`：时间戳固定只保证
+  **同一台机器、同一套 NDK/工具链**上重复打包一致。换构建环境，`.so` 本身就会变
+  （2026-12-10 实测：基线里 `libminimal_plugin.so` = 467032 B，执行方重建 = 445008 B，
+  zip 191402 → 192707 B）。**sha 变了不等于源码变了**：报上来，并附
+  `unzip -l` 里 `.so` 的字节数，两个数字一起交，别只交 sha。
 - 报告里必须写：`git rev-parse HEAD`、实测 apk sha256、下面四条 `getprop` 的原文。
 
 **设备侧前置**（做不到就 `BLOCKED`，不要猜）：开发者选项里打开 **USB 调试**，
@@ -81,7 +84,7 @@ rm -rf host-mobile/app/android/app/src/main/jniLibs/*
 
 | 项 | 值 |
 |---|---|
-| 仓库 / 提交 | `LandcXiAnHost` @ **`cf91327`**（`main`，工作树干净） |
+| 仓库 / 提交 | `LandcXiAnHost` @ `main`（**不钉 sha**：执行时 `git rev-parse HEAD` 原文抄回即可。钉死会随每次推送过期，2026-12-10 已因此误导过一轮） |
 | 与基线包的关系 | 基线 APK 是在 `f4dab80` 上构建的。`f4dab80..cf91327` 之间**移动端代码零改动**（改的只有文档、证据截图、桌面端 `host-tauri`、`tooling`；`host-mobile/app/lib`、`rust/host-mobile-core`、`rust/minimal-plugin` 一个字节没动，可 `git diff --stat f4dab80..cf91327` 自核）。所以**基线包仍代表当前代码**，自己重编只是 sha 变（时间戳），不是代码变 |
 | APK | `host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk` |
 | APK 大小 / sha256 | `162291822` bytes / `0df8710ae444e474fc77f0c92cc443ef8e5c5032902dfdfb70af79fdc81b1a85` |
@@ -127,8 +130,9 @@ adb shell getprop ro.hardware           # 不得是 ranchu / goldfish
   2. **B5**（应用数据目录里 dlopen）在真机上成立 —— Android 10+ 的 noexec 策略模拟器上没有，
      这条恰恰是本单最可能红、也最值钱的一条（见第 6 节）；
   3. 跨系统版本（模拟器 API 33 vs 真机 Android 17）的存储权限行为。
-- 截图**必须滚到页面最底部**：A5② 与 A7 的「插件 → 宿主」区都在「结果」区下方，
-  屏幕外没截到不等于没发生（2026-12-10 那轮以此把 A5② 记成「未复现」，属错误措辞）。
+- 截图**必须滚到页面最底部**：A7 与 A10 的「插件 → 宿主」区都在「结果」区下方。
+  **两个方向都得靠滚到底才看得准**：A7 要求「没有新增行」，A10 要求「出现两行」。
+  A5② 同理 —— 但它的正确结果是**没有** `core.ping` 行（见 A 段末尾的注）。
 
 ## 2. A 段：内置插件（验 flutter 引擎里的 ffi + 真机 dlopen）
 
@@ -147,13 +151,29 @@ adb logcat -c && adb logcat > a.log &     # 先清再抓，别让旧日志混进
 | **A2** | 点「设置 manifest」（默认 JSON 不动） | 结果区三行：`manifest 已通过：{"id":"landc.demo-echo","version":"0.1.0"}` / `fs.read → 放行` / `clipboard.read → 拒绝` | 校验器在设备上跑通，且权限表按声明判 |
 | **A3** | 点「加载」（路径保持默认 `libminimal_plugin.so`） | 结果区 `插件已加载，ABI v3`，并且**顶部出现 `ABI v3` 小标签** | **本轮的核心判据**：从 APK 的 lib 目录 `dlopen` 插件、`plugin_init_v3` 返回 0 |
 | **A4** | 点 `echo` | 结果区 JSON 里 `"data"` 下有 `"echo": {"from": "flutter-ui"}` | 参数真的从 Dart 走到了 Rust 插件 |
-| **A5** | 点 `ping（反向调宿主）` | ① 结果区 `"host"` 下是 `{"ok": true, "data": {"pong": true, "host": "flutter"}}`；② 页面**最底部**「插件 → 宿主（Dart 侧收到）」区出现**两行**：第一行 `core.ping  {"from":"minimal-plugin"}`，第二行 `  → {"ok":true,"data":{"pong":true,"host":"flutter"}}`（缩进两个空格 + `→`） | 反向通道：Rust 插件经函数指针回调进 Dart。`from` 是 `minimal-plugin` 才说明这行是**插件**发的，不是宿主自己调的。**必须滚到页面最底部再截图**——该区在「结果」区下方，2026-12-10 那轮就是没滚到底，误当成「未复现」 |
+| **A5** | 点 `ping（反向调宿主）` | ① 结果区 `"host"` 下是 `{"ok": true, "data": {"pong": true, "host": "flutter"}}`；② 页面最底部「插件 → 宿主（Dart 侧收到）」区**不该出现 `core.ping` 行** —— **不出现是正确结果，不是失败**（原因见下方注） | 验「插件能反向调宿主」：`host` 字段有值就说明插件经函数指针调到了宿主。**但它证不了「宿主回调进 Dart」** —— 那条由 **A10** 验 |
 | **A6** | 点 `fs.read（已声明）` | 错误码是 **`IO`**（消息含 `No such file or directory`），**不是** `PERMISSION_DENIED` | 闸门放行了 `fs`（声明过 `own`），请求真的落到了文件系统。文件不存在是预期的 —— 这条验的是「没被拦」 |
 | **A7** | 点 `clipboard.read（未声明）` | 返回 `"code": "PERMISSION_DENIED"`；**且「插件 → 宿主」区不新增任何一行** | 拒绝发生在 handler 之前。新增了行就说明闸门在事后才判 |
 | **A8** | 点 `big（100 KB）` | 结果区出现 `"blob": "xxx…`，末尾有 `…（共 N 字符）…`；`N` 在 100000 上下；顶部没有红框 | 超过 64 KiB 初始缓冲时的扩容重试协议 |
 | **A9** | 点 `badjson（应失败）` | 返回 `"code": "BAD_ENVELOPE"` | 非法回执被宿主识别，不是原样透传给上层 |
+| **A10** | 点 `relay:ui.statusBar（走 Dart 回调）` | 结果区是 `"ok":false` + `NOT_IMPLEMENTED`（**预期**，壳本来没实现 ui）；**页面最底部**「插件 → 宿主（Dart 侧收到）」区出现**两行**：第一行 `ui.statusBar  {"title":"reload"}`，第二行 `  → {"ok":false,...NOT_IMPLEMENTED...}` | **真正验反向通道（Rust → Dart 函数指针）的一条**。`ui` 是 core/fs/kv 三个 host 都不认识的命名空间；manifest 声明了 `ui: ['statusBar']`，过得了闸门；于是 `LocalHosts` 三个都返回 `None`，必然落到 `dart_call`。Dart 侧 `_hostCalls.insert(...)` 在 reply 之前执行，所以那行**必然出现** —— 不出现才是回调断了。**必须放在 A7 之后点**：A7 要验「没有新增行」，先点 A10 会污染那个基线 |
 
-A9 之后把 logcat 停掉一并交回。**红框（页面上的红底错误条）出现即记录原文**，别只看逻辑。
+A10 之后把 logcat 停掉一并交回。**红框（页面上的红底错误条）出现即记录原文**，别只看逻辑。
+
+> **A5② 为什么要求「不该出现」（2026-12-10 真机轮次修正，上一版写错了）**
+>
+> 上一版执行单写的是「底部出现两行 `core.ping … → …`」。这条在移动端**永远不可能成立**，
+> 依据是代码不是推断：
+> - `rust/host-core/src/hostcall.rs::CoreHost::dispatch` 第一行 `if ns != "core" { return None; }`，
+>   `"ping" => json!({ "pong": true, "host": self.host })` —— **本地直接回答**；
+> - `LocalHosts::dispatch` 的分派顺序是 `CoreHost → FsHost → KvHost`，第一步就 `Some(...)`；
+> - 所以走不到 `None` 那条 `dart_call` 分支，Dart 的 `onHostCall` 不触发，`_hostCalls` 为空。
+>
+> **顶层的 `host:"flutter"` 不能用来反推走的是哪条路** —— `CoreHost::new(self.host)` 里
+> 也写了一份同样的 `"flutter"`。上一轮复核就是在这里错的（把「值相同」当成「唯一来源」）。
+>
+> **别把 A5② 记成 FAIL 然后去修通道**：那条通道没坏，是判据选错了方法。验通道走 A10。
+
 
 ## 3. B 段：从 zip 安装（验安装 / 授权 / 重启重开 / 卸载）
 
@@ -179,7 +199,7 @@ adb push out/landc.minimal-android-arm64-v8a.zip /data/local/tmp/
 ## 4. 证据怎么交
 
 - **A/B 每一条一个文本块**：`编号 | 操作 | 屏幕原文 | 截图文件名`。屏幕原文从「结果」区复制，**不要复述**（比如不要写「返回成功」）。
-- 截图至少 5 张：A1、A3（要能看见 `ABI v3` 标签）、A5（**必须滚到最底部**，要能看见两行）、B1（权限清单）、B5。A7 也要一张能看见「插件 → 宿主」区**没有**新增行的图。
+- 截图至少 6 张：A1、A3（要能看见 `ABI v3` 标签）、**A10（滚到最底部，要能看见那两行）**、B1（权限清单）、B5。A7 也要一张能看见「插件 → 宿主」区**没有**新增行的图。
 - `a.log` 全量交回（`adb logcat -d > a.log`）。
 - 设备信息四条命令的输出原文。
 
