@@ -9,6 +9,7 @@ mod host_api;
 mod loader;
 mod manager;
 mod protocol;
+mod ticket_probe;
 mod ui_extension;
 
 use std::sync::Mutex;
@@ -197,6 +198,27 @@ fn main() {
         let _ = std::fs::create_dir_all(&path);
         let ok = form_probe::run(origin, &path, plugin_id.as_deref());
         std::process::exit(if ok { 0 } else { 1 });
+    }
+
+    // --ticket-probe：带**这一张**票调一次插件方法，只回答「放行还是拒绝」。
+    //
+    // 与 CLI 那一半组成 D104 缺的那条自动判据：同一张票、同一个业务效果，
+    // 两条路径必须同结论。「命令 → 能力」三张表里任何一张写错，这里就会分叉。
+    // 不开窗口、不装包 —— 装与同意由 `--e2e-installed` 那一步做完。
+    if std::env::args().any(|a| a == "--ticket-probe") {
+        let argv: Vec<String> = std::env::args().collect();
+        let caller = match caller_from_args(&argv) {
+            Ok(c) => c,
+            Err(e) => {
+                // 身份读不懂就别装懂：退出 2，别让调用方把「配置错」当成「票不够」。
+                println!(
+                    "{}",
+                    serde_json::json!({"ok": false, "error": {"code": "CALLER", "message": e}})
+                );
+                std::process::exit(2);
+            }
+        };
+        std::process::exit(ticket_probe::run(&argv, caller));
     }
 
     // context 先拿出来改配置：窗口参数（含 additionalBrowserArgs）在窗口建出来之前
