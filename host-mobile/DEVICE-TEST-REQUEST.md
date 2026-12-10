@@ -6,9 +6,10 @@
 > 写这份单的那一侧能做的都做完了：APK 与插件包都构建并自检过，判据的**期望原文**
 > 全部从代码里读出来（不是复述）。剩下的在物理设备上。
 >
-> **最短路径**：拿到 APK 与插件 zip（第 0.1 节，仓库里没有它们）→ `adb install -r` →
-> A 段 9 步 → B 段 8 步 → 按第 4 节交证据。`adb devices` 看不到设备就先解决那个，
-> 后面的步骤全都依赖它。
+> **最短路径**：拿到 APK 与插件 zip → `adb install -r` → A 段 9 步 → B 段 8 步 →
+> 按第 4 节交证据。**仓库里没有这两个文件**（它们是构建产物，APK 还超 GitHub 单文件上限）：
+> 要么让甲方给，要么自己 build —— 只需 clone 这一个仓，约 15 分钟，见 0.1 的 B。
+> 别在仓库里找 `.apk`。`adb devices` 看不到设备就先解决那个，后面的步骤全都依赖它。
 
 ## 0. 一句话
 
@@ -26,11 +27,40 @@
 
 **B. 你自己在本机构建**（要工具链，约 15 分钟）：
 
+**只 clone 这一个仓就够，不需要兄弟仓。** 移动端这条链是自包含的：`rust/` 三个 crate
+（`host-core` / `minimal-plugin` / `host-mobile-core`）全在仓内，Flutter 的
+`xianhost_runtime` 是仓内 `host-mobile/runtime` 的 path 依赖，`rust/Cargo.lock` 与
+`host-mobile/app/pubspec.lock` 都进了库 —— 跟桌面端那套「要先取 LandcKit」不一样。
+（已核：`grep 'path = "../'` 在全部 Cargo.toml 里零命中。）
+
+构建前先自检这四样，**缺任何一个就判 BLOCKED，别硬编**：
+
 ```bash
-# 依赖：Rust（含 cargo-ndk）、Android NDK + SDK、Flutter、adb
-bash tooling/build-apk.sh      # 默认双 ABI，真机/模拟器通用
+cargo ndk --version    # 交叉编译要用；缺了就 cargo install cargo-ndk
+flutter --version      # 要能直接执行（或设 FLUTTER_ROOT）
+echo "$ANDROID_HOME"   # 要有 NDK，即 $ANDROID_HOME/ndk/<ver>/ 存在
+adb version
+```
+
+然后：
+
+```bash
+bash tooling/build-apk.sh      # 默认 ABIS="arm64-v8a x86_64"，真机/模拟器通用
                                # → host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk
 bash tooling/pack-mobile-plugin.sh            # → out/landc.minimal-android-arm64-v8a.zip
+```
+
+**构建会占 C 盘约 5 GB**：脚本默认把工作副本复制到 `C:\xianhost-build` 再编（网络盘上
+第二次构建必挂，D060，所以这是故意的）。目标盘余量不够就换：
+
+```bash
+LOCAL_DISK_DIR='D:\xh-build' bash tooling/build-apk.sh
+```
+
+**重编前先清旧 ABI，否则出混合包**（见第 1 节那条注）：
+
+```bash
+rm -rf host-mobile/app/android/app/src/main/jniLibs/*
 ```
 
 **自己构建的话 sha256 会变**（APK 里有时间戳）。这时：
@@ -51,7 +81,8 @@ bash tooling/pack-mobile-plugin.sh            # → out/landc.minimal-android-ar
 
 | 项 | 值 |
 |---|---|
-| 仓库 / 提交 | `LandcXiAnHost` @ **`f4dab80`**（`main`，工作树干净） |
+| 仓库 / 提交 | `LandcXiAnHost` @ **`cf91327`**（`main`，工作树干净） |
+| 与基线包的关系 | 基线 APK 是在 `f4dab80` 上构建的。`f4dab80..cf91327` 之间**移动端代码零改动**（改的只有文档、证据截图、桌面端 `host-tauri`、`tooling`；`host-mobile/app/lib`、`rust/host-mobile-core`、`rust/minimal-plugin` 一个字节没动，可 `git diff --stat f4dab80..cf91327` 自核）。所以**基线包仍代表当前代码**，自己重编只是 sha 变（时间戳），不是代码变 |
 | APK | `host-mobile/app/build/app/outputs/flutter-apk/app-debug.apk` |
 | APK 大小 / sha256 | `162291822` bytes / `0df8710ae444e474fc77f0c92cc443ef8e5c5032902dfdfb70af79fdc81b1a85` |
 | 包名 | `com.landc.xianhost_mobile`（debug 签名） |
