@@ -1,128 +1,58 @@
 #!/usr/bin/env bash
-# 一条命令出三种产物（阶跃 4 出口条件二的字面要求）。
+# 一条命令出三种产物 —— **不是第二份实现**，只是把「本仓 + LandcNote 这个插件」
+# 交给契约仓的通用构建器（D119）。
 #
 #   bash tooling/build-artifacts.sh [输出目录] [--release]
 #
-# 默认 debug（构建快、能直接跑探针）。`--release` 出的是**能发出去的那份** ——
-# 它顺带验一件事：宿主的 release profile 带 `lto = true` / `panic = "abort"` /
-# `strip = true`，静态链接进来的插件在 LTO 之后仍然可用不是想当然的。
+# ## 为什么这个文件还在
 #
-# 产物：
-#   ① landc.note.zip                  插件包（宿主 dlopen 的 dll + manifest + 面板页）
-#   ② landc-xian-host-embedded(.exe)  独立桌面程序（宿主 + 这一个插件，代码链接在 exe 里）
-#   ③ landc-note-standalone(.exe)     独立程序 + 模块导出（rlib 编进普通 exe，
-#                                      既走 C ABI 也走 Rust API）
+# `tooling/check-desktop-host.sh` 与 `host-tauri/README.md` 都调这个路径，而且用的是
+# 旧的参数约定（第一个位置参数是**输出目录**）。删掉会让它们同时失效；
+# 把构建逻辑留在这里，又变成了「同一类规则两个实现」。所以它只做一次转交，
+# 外加把参数翻译成通用版约定的那点活。
 #
-# 为什么这条命令在**宿主**仓：② 需要一个宿主，「宿主 + 一个插件」这个组合的
-# 归属只能是宿主仓。插件仓不该知道宿主怎么构建 —— 反过来也一样。
+# ## 旧约定 → 新约定
 #
-# 它只做构建，不做断言。三种产物**行为等价**的判据在
-# `tooling/equiv-note-plugin.sh`（三种形态各交一份步骤流，喂同一个文件）。
+#   旧：build-artifacts.sh <输出目录> [--release]
+#   新：LandcClientFrame/tooling/build-artifacts.sh <插件目录> --out <输出目录> --host <本仓>
+#
+# 产物名也变了：插件包从 `landc.note.zip` 变成 `<manifest.id>-<version>.zip`
+# （`landc.note-0.1.0.zip`）。版本进文件名不是装饰 —— 旧名字让「装着 0.1.0 还是 0.2.0」
+# 只能靠看包内容才知道。
+#
+# ## 它仍然守着的那个口径
+#
+# 这条命令只负责把三份产物**做出来**并各自真跑一次；三种产物之间**行为等价**的判据
+# 只有一处，在 `tooling/equiv-note-plugin.sh`。混进来会让「构建」和「等价」互相掩护。
 
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-NOTE="${LANDCNOTE_REPO:-$ROOT/../LandcNote}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST="$(cd "$HERE/.." && pwd)"
+FRAME="${LANDCFRAME:-$HOST/../LandcClientFrame}"
+NOTE="${LANDCNOTE_REPO:-$HOST/../LandcNote}"
 
-OUT=""
-PROFILE="debug"
-CARGO_ARGS=()
-for arg in "$@"; do
-  case "$arg" in
-    --release) PROFILE="release"; CARGO_ARGS+=(--release) ;;
-    *) OUT="$arg" ;;
-  esac
-done
-OUT="${OUT:-$ROOT/out/artifacts}"
-
+if [ ! -f "$FRAME/tooling/build-artifacts.sh" ]; then
+  echo "找不到契约仓的通用构建器：$FRAME/tooling/build-artifacts.sh" >&2
+  echo "  三形态构建规则在 LandcClientFrame（D119「每类规则只允许一个实现」）。" >&2
+  echo "  用 LANDCFRAME 指定它的位置。" >&2
+  exit 2
+fi
 if [ ! -d "$NOTE" ]; then
   echo "找不到 LandcNote 仓：$NOTE（可用 LANDCNOTE_REPO 指定）" >&2
   exit 2
 fi
 
-# 工具链：cargo 不保证在 PATH 里（本机约定见 local-toolchain skill）
-if ! command -v cargo >/dev/null 2>&1; then
-  ENV_SH="$ROOT/../.workbuddy/skills/local-toolchain/scripts/toolchain-env.sh"
-  [ -f "$ENV_SH" ] && . "$ENV_SH"
-fi
-command -v cargo >/dev/null 2>&1 || { echo "找不到 cargo" >&2; exit 2; }
+OUTPOS=""
+PROFILE_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --release) PROFILE_ARGS+=(--release) ;;
+    -*) echo "未知参数：$arg（这个转发层只认 [输出目录] [--release]）" >&2; exit 2 ;;
+    *) OUTPOS="$arg" ;;
+  esac
+done
 
-mkdir -p "$OUT"
-say() { printf '  %s\n' "$*"; }
-
-# 选真实存在的那个路径。别用 `[ -x foo ] || FOO=foo.exe`：MSYS 的 test 会透明地
-# 把 `foo` 匹配到 `foo.exe`，于是变量里留下的是**没有扩展名**的路径，
-# 而清单/输出里就少个 .exe（文件在盘上叫 foo.exe，文档说它叫 foo）。
-pick() {
-  # **先试 .exe**：MSYS 的 `-f foo` 会透明地匹配到 `foo.exe`，先试无扩展名那条
-  # 就永远拿到不存在的名字，而清单里就会写一个盘上不存在的文件名。
-  if [ -f "$1.exe" ]; then printf '%s' "$1.exe"
-  elif [ -f "$1" ]; then printf '%s' "$1"
-  else printf '%s' "$1"; fi
-}
-
-echo "== ① 插件 zip =="
-ZIP="$OUT/landc.note.zip"
-# 三种产物要同一个 profile：出一套 release 包却混进 debug 的 dll，
-# 那是「清单说的和实际内容不符」的另一种写法。
-PACK_ARGS=()
-[ "$PROFILE" = "release" ] && PACK_ARGS+=(--release)
-bash "$NOTE/tooling/pack-plugin.sh" "${PACK_ARGS[@]}" --out "$ZIP" || { echo "打包失败" >&2; exit 1; }
-say "${ZIP##*/}  $(wc -c < "$ZIP" | tr -d ' ') B"
-
-echo "== ② 独立桌面程序（宿主 + 插件，编译期内嵌） =="
-( cd "$ROOT/host-tauri/src-tauri" && cargo build --offline "${CARGO_ARGS[@]}" --features embed-note ) || {
-  echo "编 embed-note 版宿主失败" >&2; exit 1; }
-HOSTBIN="$(pick "$ROOT/host-tauri/src-tauri/target/$PROFILE/landc-xian-host")"
-[ -f "$HOSTBIN" ] || { echo "编完却找不到宿主产物：$HOSTBIN" >&2; exit 1; }
-HOSTOUT="$OUT/${HOSTBIN##*/}"
-cp "$HOSTBIN" "$HOSTOUT" || { echo "拷宿主失败" >&2; exit 1; }
-say "${HOSTOUT##*/}  $(wc -c < "$HOSTOUT" | tr -d ' ') B"
-
-# Tauri 的 Windows 构建**动态**链接 WebView2Loader.dll（debug/release 都一样）。
-# 只拷 exe 出去，拿到的人运行时报 "error while loading shared libraries:
-# WebView2Loader.dll" —— 退出码 127，而那是加载器的话，不是我们的程序说的。
-LOADER="$(pick "$ROOT/host-tauri/src-tauri/target/$PROFILE/WebView2Loader.dll")"
-LOADER_NOTE=""
-if [ -f "$LOADER" ]; then
-  cp "$LOADER" "$OUT/" || { echo "拷 WebView2Loader.dll 失败" >&2; exit 1; }
-  LOADER_NOTE="${LOADER##*/}"
-  say "${LOADER##*/}  $(wc -c < "$OUT/${LOADER##*/}" | tr -d ' ') B（Tauri 动态链接，必须与 exe 同目录）"
-fi
-
-# 自检：刚编出来的这一份**真的跑得起来**。少了 loader 就是退出码 127，
-# 而 127 不会让任何断言变红 —— 只会让拿到目录的人打不开。
-SELF="$(mktemp -d -t landc-artifact-selfcheck-XXXXXX)"
-"$HOSTOUT" --e2e-embedded --data-dir "$SELF" > "$SELF/probe.jsonl" 2>&1 || {
-  echo "刚编出来的独立桌面程序跑不起来（探针退出码 $?）：" >&2
-  tail -10 "$SELF/probe.jsonl" >&2; rm -rf "$SELF"; exit 1; }
-rm -rf "$SELF"
-say "自检：--e2e-embedded 跑通（插件代码在 exe 里）"
-
-echo "== ③ 独立程序 + 模块导出 =="
-( cd "$NOTE/rust" && cargo build --offline -q "${CARGO_ARGS[@]}" -p note-plugin --example standalone ) || {
-  echo "编 standalone 失败" >&2; exit 1; }
-SABIN="$(pick "$NOTE/rust/target/$PROFILE/examples/standalone")"
-[ -f "$SABIN" ] || { echo "编完却找不到独立程序：$SABIN" >&2; exit 1; }
-SAOUT="$OUT/${SABIN##*/}"
-cp "$SABIN" "$SAOUT" || { echo "拷独立程序失败" >&2; exit 1; }
-say "${SAOUT##*/}  $(wc -c < "$SAOUT" | tr -d ' ') B"
-
-# 清单一并落盘：拿到目录的人应当能知道这三份**分别是什么**，
-# 而不是从文件名猜（`.exe` 有两份，含义完全不同）。
-cat > "$OUT/ARTIFACTS.md" <<EOF
-# 三种产物（$(date -u +%Y-%m-%dT%H:%M:%SZ)，$PROFILE）
-
-| 文件 | 是什么 | 怎么验 |
-|---|---|---|
-| \`landc.note.zip\` | 插件包：宿主 \`dlopen\` 的二进制 + manifest + 面板页 | 装进宿主（\`--e2e-installed\`） |
-| \`${HOSTOUT##*/}\` + \`${LOADER_NOTE}\` | 独立桌面程序：宿主 + 这一个插件，插件代码**链接在 exe 里**（磁盘上不需要插件 dll）。\`WebView2Loader.dll\` 是 Tauri 的运行时依赖，必须与 exe 同目录 | \`--e2e-embedded\` |
-| \`${SAOUT##*/}\` | 独立程序 + 模块导出：\`rlib\` 编进普通 exe，可走 C ABI 也可 \`use note_plugin::api::NoteApi\` | 直接运行，输出步骤流 |
-
-三份**行为**等价的判据只有一处：\`LandcXiAnHost/tooling/equiv-note-plugin.sh\`。
-本脚本只负责把三份产物做出来。
-EOF
-say "ARTIFACTS.md"
-
-echo
-echo "产物在：$OUT"
+CMD=(bash "$FRAME/tooling/build-artifacts.sh" "$NOTE/rust/note-plugin" --host "$HOST")
+[ -n "$OUTPOS" ] && CMD+=(--out "$OUTPOS")
+exec "${CMD[@]}" "${PROFILE_ARGS[@]}"
