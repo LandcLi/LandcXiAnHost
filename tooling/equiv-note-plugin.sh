@@ -397,4 +397,12 @@ fi
 echo "等价成立的口径：同一组步骤、两边可观察输出归一化后一致。"
 echo "**界面那一半在另一个脚本里**：本脚本只到「面板随包落地 + 脚本语法通过」，"
 echo "「窗口里真的画出来」由 tooling/window-verify.mjs 验（真窗口 + DevTools 读 DOM）。"
-echo "**不含**：票（D100/D101 之后票在 `host_call` 与 `plugin_invoke` 上都生效，但本脚本\n  跑的是 system 身份，票那一段不参与 —— 票的两条拒绝路径见 host-core 的\n  tests/permission_boundary.rs 与 host-tauri 的 ticket_invoke_tests）、\n  权限（manifest.permissions 未参与 note.* 的调用链，那是插件自己的存储）。"
+# 这一段**必须用单引号**：文本里有 `host_call` / `plugin_invoke` 两个反引号，
+# 而双引号里它们是**命令替换** —— 会真的去执行 `host_call` 这个命令（找不到就打印
+# `command not found`，并且把反引号内容从输出里吞掉）。这不是排版问题：
+# 一段本该只打印的说明，实际在跑两次 shell 查找。
+printf '%s\n' \
+  '**不含**：票（D100/D101 之后票在 `host_call` 与 `plugin_invoke` 上都生效，但本脚本' \
+  '  跑的是 system 身份，票那一段不参与 —— 票的两条拒绝路径见 host-core 的' \
+  '  tests/permission_boundary.rs 与 host-tauri 的 ticket_invoke_tests）、' \
+  '  权限（manifest.permissions 未参与 note.* 的调用链，那是插件自己的存储）。'
