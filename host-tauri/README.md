@@ -185,6 +185,32 @@ npm run tauri:build
 # 产物在 src-tauri/target/release/bundle/
 ```
 
+**「能编出来」不等于「能发」**（D120）。自己用 `cargo build` 出单文件时，三条缺一不可：
+
+1. **前端必须是真构建的产物**。`dist/` 是 gitignore 的，仓库里不带；工作区里那个
+   42 字节的 `<title>placeholder</title>` 会让 exe **双击空白、退出码 0**
+   （`cargo build` 不会跑 vite）。`LandcClientFrame/tooling/build-artifacts.sh` 的 ②
+   已带守卫：发现占位页会自己 `npm run build` 一次。
+2. **`--release`**。debug 产物 336 MB 且带调试期开关（`LANDCXIAN_BROWSER_ARGS`、
+   DevTools 端口），那是给验证用的，不是给用户的；release 约 6.5 MB。
+3. **`--features custom-protocol`**。这是 `tauri build` 的生产形态；少了它就不是
+   同一种东西（资源解析走开发服务器那一套）。
+
+仍未做：**安装器与代码签名**（`bundle.targets = "all"` 从没跑过，未签名 exe 会被
+SmartScreen 拦）、**WebView2 运行时**（`WebView2Loader.dll` 只是加载器，Win10 老机器
+可能没有运行时）、**更新通道与崩溃日志**（`eprintln` 在 release 的 GUI 进程里等于丢进黑洞）。
+
+### 在 Linux 上构建（服务器是 Linux 时）
+```bash
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+                 librsvg2-dev libayatana-appindicator3-dev
+npm install && npm run build      # 先出 dist，否则 exe 里没有界面
+cargo build --release --features embed-external,custom-protocol
+```
+**不能从 Windows 交叉编**（要 webkit2gtk 的原生库）；服务器没有图形会话时只能构建、
+不能运行 —— 验界面必须在有桌面的机器上做。`.exe` 与 `WebView2Loader.dll` 在 Linux 上
+一个都用不上。
+
 ## 架构要点
 
 - **`fs` 在核心里**（`host_core::hostcall`，D089）：`host_api::fs_op` 只负责
