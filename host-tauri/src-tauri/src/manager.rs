@@ -489,6 +489,19 @@ impl PluginManager {
         // 否则 Windows 上那份 .dll 还开着，替换会失败。
         let peeked = self.peek_manifest_from_zip(zip_path)?;
         let id = peeked.id.clone();
+
+        // 内嵌插件不能靠 zip 覆盖：`ensure_loaded` 里 `embedded::find` 优先于磁盘，
+        // 所以装进去的 dll 永远不会被加载 —— 而界面读的是磁盘上的 manifest，
+        // 会显示「已安装 新版本」。用户看到版本变了、行为没变，比直接拒绝坏得多。
+        // 卸载那条路已经这么挡了（见 `uninstall`），安装这条路原先漏了。
+        if host_core::embedded::find(&self.embedded, &id).is_some() {
+            return Err(ManifestError::new(format!(
+                "插件 {id} 是编译进宿主的内嵌插件，装同 id 的 zip 不会生效：\
+                 加载时优先用 exe 里那一份（代码在二进制里，不读磁盘）。\
+                 要换版本，得换一个内嵌了该版本的构建。"
+            )));
+        }
+
         self.close_windows(&id);
         self.deactivate_force(&id);
 
