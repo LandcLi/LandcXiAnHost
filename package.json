@@ -7,7 +7,6 @@
     "dev": "pnpm -C host-tauri run tauri:dev",
     "build": "pnpm -C host-tauri run tauri:build",
     "build:web": "pnpm -C host-tauri run build",
-    "build:plugin": "pnpm -C plugins/demo-echo run build",
     "e2e": "pnpm -C host-tauri run tauri:dev -- -- --e2e"
   },
   "pnpm": {

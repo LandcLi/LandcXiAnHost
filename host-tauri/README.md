@@ -1,6 +1,13 @@
-# Landc XiAn Host — Tauri 2 版宿主
+# Landc XiAn Host — 桌面端（Tauri 2）
 
-插件化工具箱宿主，Tauri 2 + Rust + React。一套 Rust 代码编译到 Win/Mac/Linux/Android/iOS 五端。
+插件化工具箱宿主的**桌面端**：Tauri 2 + Rust 主进程 + React/TypeScript 外壳（跑在 webview 里）。
+
+**移动端不是这一套。** 移动端是 Dart/Flutter，在 `../host-mobile`；两端只共享 `../rust/host-core`
+这一份 Rust 核心（甲方 2026-12-06 定，D070）。Tauri 2 自己确实能编 Android/iOS，但本项目
+**不用它做移动端**：移动的 `host_call` 由 Dart 的 `NativeCallable` 实现，桌面的由 Rust 的
+`host_call_trampoline` 实现 —— 这一处差别让 UI 层契约必然分叉，插件也随之分两类
+（桌面 `webui/` 的 HTML 面板 ↔ 移动 Flutter 页）。所以本文件描述的是**桌面那一半**，
+它不承诺「一套代码出五端」。
 
 ## 工程结构
 
@@ -217,7 +224,9 @@ cargo build --release --features embed-external,custom-protocol
   把「数据目录在哪」告诉它。原来这段（resolve + read/write/list/stat，约 80 行）
   是桌面独有的私有实现，移动端因此完全没有 `fs` —— 插件调 `fs.read` 拿到
   `NOT_IMPLEMENTED`，而界面上一个报错都没有。
-- **统一 C ABI**（v2.1，缓冲区模式）：`plugin_init` / `plugin_invoke(method, params, out, out_len)` / `plugin_dispose`。宿主提供缓冲区，跨边界零内存所有权转移。
+- **统一 C ABI**（v3，缓冲区模式）：`plugin_init_v3(ctx, host_call, data_dir, config)` /
+  `plugin_invoke(method, params, out, out_len)` / `plugin_dispose`。宿主给缓冲区，跨边界零内存
+  所有权转移；契约签名只在 `LandcClientFrame/rust/kit-plugin` 实现一份。
 - **libloading 直连**：宿主直接 dlopen 插件 cdylib 调 C ABI，无中间层。
 - **plugin:// 自定义协议**：安全加载插件 webui 静态资源，防路径逃逸。
 - **双面桥**：init script 注入 `window.host` → `__TAURI_INTERNALS__.invoke`。
