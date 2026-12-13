@@ -1026,6 +1026,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "embed-plugin"
+version = "0.0.0"
+
+[[package]]
 name = "embed-resource"
 version = "3.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1693,6 +1697,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "host-core"
 version = "0.1.0"
 dependencies = [
+ "kit-plugin",
  "kit-store",
  "kit-ticket",
  "libloading 0.8.9",
@@ -2167,6 +2172,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kit-plugin"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kit-store"
 version = "0.1.0"
 dependencies = [
@@ -2192,6 +2205,7 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "dirs 5.0.1",
+ "embed-plugin",
  "host-core",
  "http",
  "kit-ticket",
@@ -2463,6 +2477,7 @@ name = "note-plugin"
 version = "0.1.0"
 dependencies = [
  "core-note",
+ "kit-plugin",
  "serde_json",
 ]
 

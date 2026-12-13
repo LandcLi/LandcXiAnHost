@@ -167,9 +167,30 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
+    // --e2e-embedded-exports：**通用**内嵌探针。上一条的步骤表是 note.* 写死的，
+    // 换一个插件（比如 Frame 的 hello-plugin）就没法用；这一条只按 manifest 的
+    // exports 走，因此「宿主能内嵌任意插件」这句才有判据。
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.iter().any(|a| a == "--e2e-embedded-exports") {
+        let dir = argv
+            .iter()
+            .position(|a| a == "--data-dir")
+            .and_then(|i| argv.get(i + 1))
+            .cloned()
+            .unwrap_or_else(|| {
+                std::env::temp_dir()
+                    .join(format!("xianhost-exports-{}", std::process::id()))
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        let path = std::path::PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&path);
+        let ok = form_probe::run_exports(&path);
+        std::process::exit(if ok { 0 } else { 1 });
+    }
+
     // --e2e-embedded / --e2e-installed <id>：产物形态探针。三种产物用同一组业务步骤，
     // 差别只有「插件代码从哪儿来」。数据目录由调用方给（等价脚本要让 CLI 指到同一个库）。
-    let argv: Vec<String> = std::env::args().collect();
     let probe_origin = if argv.iter().any(|a| a == "--e2e-embedded") {
         Some(form_probe::Origin::Embedded)
     } else if argv.iter().any(|a| a == "--e2e-installed") {

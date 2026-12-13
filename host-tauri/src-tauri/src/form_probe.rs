@@ -5,6 +5,9 @@
 //!
 //! - `--e2e-installed <id>`：插件是装进来的 dll，走 dlopen；
 //! - `--e2e-embedded`：插件代码链接在 exe 里，磁盘上没有它的二进制。
+//! - `--e2e-embedded-exports`：**通用**版内嵌探针 —— 不认任何具体插件，
+//!   只按内嵌 manifest 的 `exports` 逐条问「这个方法路由得到吗」。上一条的步骤表
+//!   是 `note.*` 写死的（它要和 LandcNote 的 CLI 逐字比），换一个插件就没法用。
 //!
 //! 两条路都经过宿主的授权闸门、`PluginLoader`、缓冲区协议与信封，**只有函数指针
 //! 的来处不同**。所以两者的步骤流可以用同一个判据文件比
@@ -164,4 +167,138 @@ pub fn run(origin: Origin, data_dir: &Path, plugin_id: Option<&str>) -> bool {
 
     // 前面每一步都 ok（bad 只数到 unknown 这一条）+ unknown 确实被拒。
     bad == 1 && unknown_rejected
+}
+
+/// **通用**内嵌探针：不写死任何业务步骤，只认内嵌 manifest。
+///
+/// 判据只有两条，但必须成对出现，否则都可以被空实现骗过：
+///
+/// 1. **正对照**：manifest 里声明的每个 `exports[].name` 都路由得到 ——
+///    插件若把方法表写错（改了名、少写一条），这里立刻红。
+/// 2. **负对照**：一个没声明的方法名必须被拒（插件自己回 `NO_METHOD`）——
+///    否则「全都路由得到」可能只是「宿主什么都接」。
+///
+/// 加上形态自身那条：磁盘上**不该**有这个插件的二进制（代码在 exe 里）。
+pub fn run_exports(data_dir: &Path) -> bool {
+    let mgr = PluginManager::headless(data_dir.to_path_buf());
+
+    let list = crate::embedded_plugins::all();
+    let Some(spec) = list.first() else {
+        println!("[PROBE] 没有内嵌插件 —— 这个构建既没开 embed-external 也没开 embed-note");
+        return false;
+    };
+    let id = match host_core::embedded::id_of(spec.manifest_json) {
+        Ok(id) => id,
+        Err(e) => {
+            println!("[PROBE] 内嵌 manifest 取不出 id：{e}");
+            return false;
+        }
+    };
+    let manifest = match mgr.get_manifest(&id) {
+        Ok(m) => m,
+        Err(_) => {
+            println!("[PROBE] 内嵌插件 {id} 的 manifest 取不到（资源没落到插件目录）");
+            return false;
+        }
+    };
+
+    let mut bad = 0usize;
+    let mut step = |name: &str, v: Value| {
+        if v["ok"].as_bool() != Some(true) {
+            bad += 1;
+        }
+        println!(
+            "{}",
+            json!({"step": name, "ok": v["ok"], "data": v["data"], "error": v["error"]})
+        );
+    };
+
+    step(
+        "form.identity",
+        json!({ "ok": !id.is_empty(), "data": { "id": id, "exports": manifest.exports.len() } }),
+    );
+
+    // 形态分界线：内嵌 = 代码在 exe 里，磁盘上不许有那个二进制。
+    let pdir = mgr.plugin_dir(&id);
+    let bin_rel = manifest
+        .binary
+        .get(host_core::manifest::current_platform())
+        .cloned();
+    let bin_present = bin_rel
+        .as_ref()
+        .map(|b| pdir.join(b).exists())
+        .unwrap_or(false);
+    step(
+        "form.binary",
+        json!({
+            "ok": !bin_present,
+            "data": { "binaryRel": bin_rel, "present": bin_present, "expected": false }
+        }),
+    );
+
+    // 内嵌不是免检通道：授权闸门照走。
+    let consent_before = mgr.consent_of(&id).ok();
+    step(
+        "consent.needed",
+        json!({
+            "ok": matches!(consent_before, Some(host_core::grant::Consent::Needed { .. })),
+            "data": { "state": format!("{consent_before:?}") }
+        }),
+    );
+    match mgr.decide_consent(&id, true) {
+        Ok(c) => step(
+            "consent.granted",
+            json!({ "ok": matches!(c, host_core::grant::Consent::Granted), "data": {} }),
+        ),
+        Err(e) => step(
+            "consent.granted",
+            json!({ "ok": false, "error": { "message": e.message } }),
+        ),
+    }
+
+    let call = |m: &str, p: Value| serde_json::to_value(mgr.invoke(&id, m, p)).unwrap_or(Value::Null);
+
+    // 正对照：声明过的每个方法都要路由得到。
+    // 参数一律 null —— 通用探针不知道每个方法的参数形状；它问的是「在不在」，
+    // 不是「业务对不对」（业务判据在插件自己那边，或专形态的探针里）。
+    let mut any_ok = false;
+    for e in manifest.exports.clone() {
+        let v = call(&e.name, Value::Null);
+        let rejected_as_unknown = v["error"]["code"].as_str() == Some("NO_METHOD");
+        if v["ok"].as_bool() == Some(true) {
+            any_ok = true;
+        }
+        step(
+            &format!("export.{}", e.name),
+            json!({
+                "ok": !rejected_as_unknown,
+                "data": { "rejectedAsUnknown": rejected_as_unknown, "result": v },
+            }),
+        );
+    }
+
+    // 「路由得到」不等于「插件真的跑了」：宿主自己的加载失败（`DLOPEN_FAILED` 等）
+    // 同样不是 `NO_METHOD`。所以再加一条**必须有方法真的执行成功**。
+    //
+    // 这一条是变异撑起来的：用 `--features embed-external,mutant-dlopen`（把内嵌
+    // 强制退回 dlopen、而磁盘上并没有 dll）重编，若这条不变红，就说明上面那组
+    // 「全路由得到」只是在验宿主有没有接电话，没验电话那头有没有人。
+    step(
+        "form.executed",
+        json!({
+            "ok": any_ok,
+            "data": { "anyExportRan": any_ok, "declared": manifest.exports.len() }
+        }),
+    );
+
+    // 负对照：没声明的方法必须被拒。名字故意取得不可能撞上真实导出。
+    let nope = call("__landc_definitely_not_a_method__", Value::Null);
+    let unknown_rejected =
+        nope["ok"].as_bool() == Some(false) && nope["error"]["code"].as_str() == Some("NO_METHOD");
+    step(
+        "export.unknown_rejected",
+        json!({ "ok": unknown_rejected, "data": { "result": nope } }),
+    );
+
+    bad == 0
 }

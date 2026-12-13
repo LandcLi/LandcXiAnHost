@@ -1,0 +1,19 @@
+# 内嵌插件的**占位**工程 —— 由生成器覆写，不要手改。
+#
+# 「独立桌面程序」= 宿主 + 你这一个插件（D068）。宿主不能把某个插件的名字写死，
+# 否则「打包成桌面程序」就只对 LandcNote 成立。所以宿主这里留一个**固定的路径**，
+# 由 LandcClientFrame 的生成器把「你要内嵌的那个插件」生成到此处：
+#
+#   bash LandcClientFrame/tooling/gen-embed.sh <插件目录> [宿主目录]
+#
+# 生成器会重写本目录的 Cargo.toml 与 src/lib.rs。没生成就编（`--features embed-external`）
+# 会得到 src/lib.rs 里那句明确的 compile_error! —— 而不是一个看不懂的符号缺失。
+#
+# 注意：生成态含**本机路径**（插件在盘上的位置与 include_str! 的绝对路径），
+# 所以仓库里该留的永远是这一份占位版。生成后工作区会脏两条，属正常；
+# 想还原：git -C LandcXiAnHost checkout -- host-tauri/src-tauri/embed/plugin
+[package]
+name = "embed-plugin"
+version = "0.0.0"
+edition = "2021"
+publish = false

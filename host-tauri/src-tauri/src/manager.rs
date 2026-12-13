@@ -1320,12 +1320,27 @@ fn inject_postmessage_bridge(html: &mut String, plugin_id: &str) {
     var p = pending[e.data.id];
     if (!p) return;
     delete pending[e.data.id];
-    if (e.data.ok) p.resolve(e.data.data); else p.reject(new Error(e.data.error || 'invoke failed'));
+    // **两层 ok 不能混用**：`e.data.ok` 是 postMessage 这一层的（传没传到），
+    // 恒为 true；`plugin_invoke` 的业务信封还包了一层 {{ok,data,error}}，
+    // 它在 `e.data.data` 里。不分开判，插件 UI 拿到的永远是整个信封，
+    // 于是 `resp.serving` 这类字段全是 undefined —— 表现为「界面能画、点了没反应」。
+    if (!e.data.ok) {{ p.reject(new Error(e.data.error || 'invoke failed')); return; }}
+    var payload = e.data.data;
+    if (p.api === 'plugin_invoke' && payload && typeof payload === 'object' && 'ok' in payload) {{
+      if (payload.ok === false) {{
+        var err = payload.error || {{}};
+        p.reject(new Error((err.code ? err.code + ': ' : '') + (err.message || 'invoke failed')));
+        return;
+      }}
+      p.resolve('data' in payload ? payload.data : null);
+      return;
+    }}
+    p.resolve(payload);
   }});
   function call(api, args) {{
     return new Promise(function(resolve, reject) {{
       var id = ++seq;
-      pending[id] = {{ resolve: resolve, reject: reject }};
+      pending[id] = {{ resolve: resolve, reject: reject, api: api }};
       window.parent.postMessage({{ __host: 'req', id: id, api: api, pluginId: PID, args: args }}, '*');
     }});
   }}

@@ -11,106 +11,17 @@
 //! 这样两端不需要各自实现一遍缓冲区协议和信封解析 —— 那是最容易漂移的地方。
 
 use libloading::{Library, Symbol};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_void};
+use std::os::raw::{c_char, c_void};
 
-/// ABI v3 的反向调用签名。必须与 `host-tauri/src/host_api.rs` 中的
-/// `HostCallFn` 逐字一致，也必须与 Dart 侧 `NativeCallable` 的签名一致。
-pub type HostCallFn = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    method: *const c_char,
-    params: *const c_char,
-    out: *mut c_char,
-    out_len: usize,
-) -> usize;
-
-pub type FnInitV3 = unsafe extern "C" fn(*mut c_void, HostCallFn, *const c_char, *const c_char) -> c_int;
-pub type FnInitV2 = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
-pub type FnInvoke = unsafe extern "C" fn(*const c_char, *const c_char, *mut c_char, usize) -> usize;
-pub type FnDispose = unsafe extern "C" fn() -> c_int;
-
-/// 一个**编译期内嵌**插件的 ABI 面。
-///
-/// 三种产物（插件 zip / 独立桌面程序 / 独立程序 + 模块导出）在 D068 那句话里是
-/// 「同一份实现、换个链接目标」。换链接目标唯一改变的只有一件事：函数指针从哪儿来 ——
-/// dlopen 拿 `Symbol<F>`,静态链接拿 `plugin_init_v3 as FnInitV3`。**拿到之后**
-/// 缓冲区协议、信封解析、dispose 幂等、权限闸门全都该是同一份代码；
-/// 如果它们分叉了，说明「换个链接目标」这句话当时只是叙述。
-///
-/// 所以这里不写第二套调用逻辑，只把函数指针收进来。
-#[derive(Clone, Copy)]
-pub struct StaticAbi {
-    /// 2 或 3。写错比缺符号更危险：abi=3 却按 v2 调会把 `ctx` 当 `data_dir`。
-    pub abi: u32,
-    pub init_v3: Option<FnInitV3>,
-    pub init_v2: Option<FnInitV2>,
-    pub invoke: FnInvoke,
-    pub dispose: FnDispose,
-}
-
-impl StaticAbi {
-    /// v3 形态的便利构造：内嵌插件实际用的都是这个。
-    pub fn v3(init: FnInitV3, invoke: FnInvoke, dispose: FnDispose) -> Self {
-        Self { abi: 3, init_v3: Some(init), init_v2: None, invoke, dispose }
-    }
-}
-
-const INITIAL_BUF: usize = 64 * 1024;
-const MAX_BUF: usize = 256 * 1024 * 1024;
-
-/// 宿主交给插件的那对身份。`ctx` 用 usize 而不是裸指针：usize 是 Send+Sync，
-/// 否则 `PluginInstance` 无法放进的 `Mutex<HashMap<_,_>>`。
-#[derive(Clone, Copy)]
-pub struct HostBridge {
-    pub ctx: usize,
-    pub call: HostCallFn,
-}
-
-/// 宿主侧错误码。3xx 段是 D073 里留给宿主的（1xx 数据平面、2xx 控制平面）。
-///
-/// 为什么要数字：字符串消息会随措辞改，而 Dart 侧要能分支处理；
-/// 只有数字是稳定的，`as_str()` 只给人看、进日志。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u32)]
-pub enum HostErrorCode {
-    DlopenFailed = 301,
-    MissingInit = 302,
-    MissingSymbol = 303,
-    InitFailed = 304,
-    BadCString = 305,
-    ResultTooLarge = 306,
-    UnstableSize = 307,
-    EmptyResult = 308,
-    BadUtf8 = 309,
-    BadEnvelope = 310,
-    /// manifest 校验没过。3xx 段是宿主侧错误，manifest 是宿主的判断，
-    /// 所以放这里而不是 1xx（插件自己报的）或 2xx（票据拒绝）。
-    ManifestRejected = 311,
-}
-
-impl HostErrorCode {
-    pub fn code(self) -> u32 {
-        self as u32
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::DlopenFailed => "DLOPEN_FAILED",
-            Self::MissingInit => "MISSING_INIT",
-            Self::MissingSymbol => "MISSING_SYMBOL",
-            Self::InitFailed => "INIT_FAILED",
-            Self::BadCString => "BAD_CSTRING",
-            Self::ResultTooLarge => "RESULT_TOO_LARGE",
-            Self::UnstableSize => "UNSTABLE_SIZE",
-            Self::EmptyResult => "EMPTY_RESULT",
-            Self::BadUtf8 => "BAD_UTF8",
-            Self::BadEnvelope => "BAD_ENVELOPE",
-            Self::ManifestRejected => "MANIFEST_REJECTED",
-        }
-    }
-}
+// 契约类型（C ABI 签名 / 缓冲区协议 / 信封 / 错误码 / HostBridge / StaticAbi）
+// **只有一份**，在 `LandcClientFrame/rust/kit-plugin`（D118）。宿主这里只做加载
+// 与调用，不再自己定义一份 —— 那会让「插件作者抄哪份、宿主认哪份」变成两个问题。
+pub use kit_plugin::abi::{
+    FnDispose, FnInitV2, FnInitV3, FnInvoke, HostBridge, HostCallFn, HostErrorCode, InvokeEnvelope,
+    InvokeError, StaticAbi, INITIAL_BUF, MAX_BUF,
+};
 
 #[derive(Debug, Clone)]
 pub struct LoadError {
@@ -131,33 +42,6 @@ impl std::fmt::Display for LoadError {
 }
 
 impl std::error::Error for LoadError {}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InvokeEnvelope {
-    pub ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<InvokeError>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InvokeError {
-    pub code: String,
-    pub message: String,
-}
-
-impl InvokeEnvelope {
-    pub fn err(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            ok: false,
-            data: None,
-            error: Some(InvokeError { code: code.into(), message: message.into() }),
-        }
-    }
-}
 
 /// 插件实例的**函数指针来源**。这是 dlopen 与编译期内嵌之间唯一允许分叉的地方：
 /// `Library` 必须保活到 dispose 之后（函数指针指向它的映像），静态链接则无可保活之物。

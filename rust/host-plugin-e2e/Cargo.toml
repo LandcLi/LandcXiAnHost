@@ -1,0 +1,21 @@
+[package]
+name = "host-plugin-e2e"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "端到端验证：真宿主核心加载只依赖 kit-plugin 的第三方插件（hello-plugin）。插件以 .dll 产物形式接入，本 crate 不在源码上依赖它"
+
+# 这条判据要证的是「插件作者与宿主在源码上互不认识、只在 ABI 边界相遇」。
+# 所以本 crate 只依赖 host-core（宿主侧），**不**依赖 hello-plugin ——
+# 后者通过 .dll 产物加载，和真实部署时一样。
+
+[dependencies]
+host-core = { path = "../host-core" }
+serde_json = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn" }
+
+[workspace]
+# 独立 workspace：避免把师徒关系写进 host-core 那个 workspace 的成员表，
+# 也避免 hello-plugin 的构建被顺带拉进来。

@@ -112,14 +112,13 @@ pub struct HostCallCtx {
     pub perms: Permissions,
 }
 
-/// host_call_fn C 函数签名（ABI v3）
-pub type HostCallFn = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    method: *const c_char,
-    params: *const c_char,
-    out: *mut c_char,
-    out_len: usize,
-) -> usize;
+/// host_call_fn C 函数签名（ABI v3）。
+///
+/// **不再在这里定义** —— 契约（含这个签名）只有一份，在
+/// `LandcClientFrame/rust/kit-plugin`（D118），经 `host-core` 再导出。
+/// 以前这里、`host-core/plugin.rs`、`note-plugin/lib.rs` 各写一份 `HostCallFn`，
+/// 三份一旦各自漂移，插件与宿主就按不同签名调用而**不会报错**。
+pub use host_core::HostCallFn;
 
 /// 宿主资源代管器：所有插件的资源访问都从这里走
 pub struct HostApi {

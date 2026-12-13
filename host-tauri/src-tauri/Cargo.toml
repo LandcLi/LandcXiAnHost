@@ -13,6 +13,10 @@ path = "src/main.rs"
 # 「独立桌面程序」这一种产物：宿主 + 编译期内接的 LandcNote 插件。
 # 编出来的 exe 里没有 note_plugin.dll，插件代码是链接进来的。
 embed-note = ["dep:note-plugin"]
+# 同一件事的**通用**版本：内嵌哪个插件不由宿主决定，而由 `embed/plugin`
+# （生成器 `LandcClientFrame/tooling/gen-embed.sh` 写出来的那个 crate）决定。
+# 与 embed-note 二选一 —— 优先 embed-external（见 embedded_plugins.rs 的 cfg）。
+embed-external = ["dep:embed-plugin"]
 # 变异开关：强行让内嵌插件也走 dlopen。只给判据用 ——
 # 如果探针在这个构建下**照样全绿**，说明那套断言根本没验到「代码在 exe 里」。
 mutant-dlopen = []
@@ -31,6 +35,10 @@ host-core = { path = "../../rust/host-core" }
 # 它证明的是「同一份插件实现换个链接目标」（D068），不是产品默认形态 ——
 # 所以默认关闭，且不开这个 feature 时宿主连这个依赖都不编。
 note-plugin = { path = "../../../LandcNote/rust/note-plugin", optional = true }
+# 通用内嵌位：路径固定（生成器只改这里的内容，不改宿主的 Cargo.toml），
+# 因此宿主对「内嵌的是哪个插件」一无所知 —— 那句「插件不知道自己在哪种宿主里」
+# （D068）在这一侧也成立。占位 crate 不编时不参与构建。
+embed-plugin = { path = "embed/plugin", optional = true }
 serde_json = "1"
 libloading = "0.8"
 dirs = "5"
