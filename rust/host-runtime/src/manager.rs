@@ -48,6 +48,9 @@ pub struct PreparedWindow {
     pub title: String,
     pub init_script: String,
     pub plugin_id: String,
+    /// 窗口默认尺寸：manifest 的 `window`，没声明就是历史默认 1024×720（D127）。
+    pub width: f64,
+    pub height: f64,
 }
 
 // `create_plugin_window` 已移到 `host-tauri/src/window.rs`（D123）：
@@ -1090,12 +1093,20 @@ impl PluginManager {
         // 桥脚本只注入 window.host（直接调 __TAURI_INTERNALS__.invoke）
         // HTML 由 WebView 通过 plugin:// 协议自动加载，无需 document.write
         let init_script = build_plugin_bridge_script(id);
+        // 窗口尺寸（D127）：manifest 声明优先，不声明退回历史默认 1024×720。
+        // 范围已在 validate_manifest 里卡过（320..4096 / 200..4096），这里不再夹。
+        let (width, height) = manifest
+            .window
+            .map(|w| (w.width, w.height))
+            .unwrap_or((1024.0, 720.0));
         eprintln!("[window] prepare_open id={} (URL=plugin://localhost/{}/)", id, id);
         Ok(PreparedWindow {
             label,
             title,
             init_script,
             plugin_id: id.to_string(),
+            width,
+            height,
         })
     }
 

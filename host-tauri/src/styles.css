@@ -769,6 +769,21 @@ body {
   background: var(--panel);
   min-height: 0;
 }
+/* 拖拽条：4px 可点区 + 悬停显色。不能太厚 —— 它吃的是可视高度。
+   拖拽期间用 .dragging 保持高亮，否则鼠标一快就跑出条外、看不出在拖。 */
+.panel-resizer {
+  flex: 0 0 auto;
+  height: 4px;
+  margin-top: -2px;
+  cursor: ns-resize;
+  background: transparent;
+  transition: background 120ms;
+}
+.panel-resizer:hover,
+.panel-resizer.dragging {
+  background: var(--accent, #3f6f6a);
+  opacity: 0.6;
+}
 .panel-dock-tabs {
   display: flex;
   align-items: center;
@@ -841,7 +856,10 @@ body {
   color: var(--bg);
 }
 .panel-dock-content {
-  flex: 1;
+  /* 原来是 flex: 1 —— 而 flex:1 展开是 flex-basis:0，它会**盖掉内联 height**：
+     拖拽把 height 改成 482px，算出来的布局仍是 0 基准，实测高度纹丝不动。
+     内容区的高度只有一个来源（拖拽/声明值），所以这里不参与 flex 分配。 */
+  flex: 0 0 auto;
   position: relative;
   background: var(--panel);
   overflow: hidden;

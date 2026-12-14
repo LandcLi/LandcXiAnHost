@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import {
   api,
@@ -514,7 +514,10 @@ export default function App() {
           </div>
         </main>
 
-        <PanelDock uiState={uiState} />
+        {/* 白标（②形态）下不挂底部面板：主插件已经用 entry 占满整个窗口，
+            它的 panel 再渲染一遍就是同一份界面显示两次（实测截图里看得清清楚楚）。
+            状态栏保留 —— 插件用它显示状态是合理的，不占主区域。 */}
+        {!shell && <PanelDock uiState={uiState} />}
         <StatusBar uiState={uiState} onItemClick={handleStatusBarClick} />
       </div>
     </div>
@@ -530,6 +533,10 @@ function PanelDock({ uiState }: { uiState: UiState | null }) {
   const [panelHtml, setPanelHtml] = useState<Record<string, string>>({})
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
   const [dockHeight, setDockHeight] = useState<number>(280)
+  // 用户拖过之后就别再被 defaultHeight 覆盖 —— 否则一装新面板/一刷新，
+  // 他刚调好的高度就跳回去了。
+  const userResized = useRef(false)
+  const [dragging, setDragging] = useState(false)
 
   // 取当前激活面板
   const activePanel: Panel | null = activeKey
@@ -543,8 +550,32 @@ function PanelDock({ uiState }: { uiState: UiState | null }) {
 
   useEffect(() => {
     if (panels.length === 0) return
+    if (userResized.current) return // 尊重用户拖出来的高度
     setDockHeight(desiredHeight)
   }, [desiredHeight, panels.length])
+
+  // 拖拽调高：面板固定贴窗口底部，所以高度 = 窗口高 - 指针 Y。
+  // 下限 120（再低连一行标题都放不下），上限 75% 窗口高（不能把主内容挤没）。
+  useEffect(() => {
+    if (!dragging) return
+    const onMove = (e: MouseEvent) => {
+      const h = window.innerHeight - e.clientY
+      const max = Math.round(window.innerHeight * 0.75)
+      setDockHeight(Math.max(120, Math.min(h, max)))
+      userResized.current = true
+    }
+    const onUp = () => setDragging(false)
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    // 拖拽时禁止选中文本，否则会整页泛蓝
+    const prevSelect = document.body.style.userSelect
+    document.body.style.userSelect = 'none'
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.style.userSelect = prevSelect
+    }
+  }, [dragging])
 
   // 切 tab 时拉面板 HTML
   useEffect(() => {
@@ -593,6 +624,13 @@ function PanelDock({ uiState }: { uiState: UiState | null }) {
 
   return (
     <section className="panel-dock" style={{ height: 'auto' }}>
+      {/* 拖拽条：体检发现 280 高只能显示约 3 条列表项，而「边看列表边写」
+          恰恰是笔记类插件的日常 —— 高度必须由用户决定，不能只有声明值。 */}
+      <div
+        className={`panel-resizer${dragging ? ' dragging' : ''}`}
+        onMouseDown={e => { e.preventDefault(); setDragging(true) }}
+        title="拖动调整高度"
+      />
       <div className="panel-dock-tabs">
         {panels.map(p => {
           const key = `${p.pluginId}/${p.panelId}`

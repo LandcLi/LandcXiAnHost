@@ -52,6 +52,8 @@ pub async fn create_plugin_window(
     let title = prepared.title.clone();
     let init_script = prepared.init_script.clone();
     let plugin_id = prepared.plugin_id.clone();
+    // 尺寸由插件声明（D127）：抄进闭包，prepared 在闭包里活不了那么久
+    let (win_w, win_h) = (prepared.width, prepared.height);
     let app_clone = app.clone();
 
     eprintln!("[window] 创建独立窗口 label={} plugin_id={} url=plugin://localhost/{}/", label, plugin_id, plugin_id);
@@ -71,7 +73,7 @@ pub async fn create_plugin_window(
         };
         let result = WebviewWindowBuilder::new(&app_clone, &label, WebviewUrl::External(url))
             .title(&title)
-            .inner_size(1024.0, 720.0)
+            .inner_size(win_w, win_h)
             .decorations(true)
             .closable(true)
             .initialization_script(&init_script)
