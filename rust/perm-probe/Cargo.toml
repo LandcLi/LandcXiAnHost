@@ -1,0 +1,17 @@
+[package]
+name = "perm-probe"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "权限探针：只声明 fs:own，去撞 db/http/clipboard/notify，验证闸门对真实插件生效"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kit-plugin = { path = "../../../LandcClientFrame/rust/kit-plugin" }
+serde_json = "1"
+
+[workspace]
+# 独立 workspace：它是「一个插件工程」，与 hello-plugin 同构。
+# 不并入 LandcXiAnHost/rust 的 workspace（那边是宿主一侧的 crate）。

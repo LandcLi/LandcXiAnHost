@@ -1,5 +1,8 @@
 [workspace]
 members = ["host-core", "host-runtime", "host-cli", "minimal-plugin", "host-mobile-core"]
+# perm-probe 是「一个插件工程」（自带 [workspace]），不是宿主一侧的 crate，
+# 所以显式排除 —— 否则父 workspace 会报「package 不在 members 里」。
+exclude = ["perm-probe"]
 resolver = "2"
 
 # 独立 workspace：不把 host-tauri 拉进来。

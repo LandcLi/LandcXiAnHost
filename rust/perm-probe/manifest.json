@@ -1,0 +1,33 @@
+{
+  "id": "example.perm-probe",
+  "name": "权限探针",
+  "version": "0.1.0",
+  "description": "只声明 fs:own，去撞 db/http/clipboard/notify —— 验证闸门对真实插件生效",
+  "author": "Landc",
+  "license": "MIT",
+  "platforms": ["win32", "darwin", "linux"],
+  "entry": "perm_probe.dll",
+  "binary": {
+    "win32": "perm_probe.dll",
+    "darwin": "libperm_probe.dylib",
+    "linux": "libperm_probe.so"
+  },
+  "abi": 3,
+  "permissions": {
+    "fs": ["own"]
+  },
+  "exports": [
+    {
+      "name": "probe.fs",
+      "description": "只探 fs：读写自己的数据目录",
+      "params": "无",
+      "returns": "{ checks: [{ method, ok, code? }] }"
+    },
+    {
+      "name": "probe.all",
+      "description": "一次探六项：fs 应通，db/http/clipboard/notify 应被拒",
+      "params": "无",
+      "returns": "{ declared, checks: [{ method, ok, code? }] }"
+    }
+  ]
+}
