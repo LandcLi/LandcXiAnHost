@@ -20,6 +20,9 @@ import 'package:ffi/ffi.dart';
 import 'src/native.dart';
 
 export 'src/native.dart' show CoreBinding, NativeHostCall;
+// 插件界面容器要用桥脚本（D130）。它是 runtime 的公开面：任何承载插件 WebView 的
+// 壳都该用**同一份**桥，否则「同名 window.host」这句话就没有保证。
+export 'src/host_bridge_js.dart' show kHostBridgeChannel, hostBridgeScript;
 
 /// 宿主对插件请求的处理函数。`method` 是插件传来的方法名（如 `log.info`），
 /// `params` 是已解码的 JSON（可能是 null）。返回值会被编码成 JSON 写回插件。

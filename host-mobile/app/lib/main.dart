@@ -10,6 +10,8 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:xianhost_runtime/xianhost_runtime.dart';
 
+import 'plugin_webview.dart';
+
 void main() {
   runApp(const XianHostApp());
 }
@@ -434,6 +436,31 @@ class _HostPageState extends State<HostPage> {
     }
   }
 
+  /// 打开插件的界面（D130）。插件二进制在 `plugins/<id>/<binary>`，
+  /// 所以它所在目录就是插件目录，界面在 `webui/index.html`。
+  void _openPluginUi() {
+    final rt = _rt;
+    if (rt == null) {
+      setState(() => _error = '先打开核心');
+      return;
+    }
+    final bin = _pluginCtrl.text.trim();
+    if (bin.isEmpty) {
+      setState(() => _error = '先填插件二进制路径');
+      return;
+    }
+    final dir = File(bin).parent.path;
+    final id = dir.split(Platform.pathSeparator).last;
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => PluginWebViewPage(
+        runtime: rt,
+        pluginId: id,
+        pluginDir: dir,
+        title: id,
+      ),
+    ));
+  }
+
   void _loadPlugin() {
     final rt = _rt;
     if (rt == null) {
@@ -513,6 +540,18 @@ class _HostPageState extends State<HostPage> {
           _pathField(_zipCtrl, '插件包 .zip', _installZip, '安装并加载'),
           _pathField(_rootCtrl, '安装目录', _installZip, '装到这里'),
           _pathField(_pluginCtrl, '插件二进制路径（手填）', _loadPlugin, '加载'),
+          const SizedBox(height: 8),
+          // 用 WebView 打开插件自己的界面（D130）：插件包与桌面同一份，
+          // 这里只是换了个「容器」—— Flutter 不能运行时加载 Dart 界面，
+          // 但插件的界面本来就是 HTML。
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: _openPluginUi,
+              icon: const Icon(Icons.open_in_browser, size: 18),
+              label: const Text('打开插件界面'),
+            ),
+          ),
           const SizedBox(height: 12),
           _section('用户授权'),
           // 面板只在装过/查过之后出现：没内容时摆两个按钮，用户不知道在回答什么。
