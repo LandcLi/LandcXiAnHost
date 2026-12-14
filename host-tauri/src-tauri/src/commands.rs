@@ -2,7 +2,7 @@
 // 对应 Electron 版 ipc.ts 的 ipcMain.handle
 
 use crate::loader::InvokeEnvelope;
-use crate::manager::{PluginDetail, PluginManager, PluginSummary};
+use crate::manager::{PluginDetail, PluginManager, PluginSummary, SettingView};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, State};
@@ -89,6 +89,31 @@ pub fn host_shell_get_ui_state(state: State<'_, Mutex<PluginManager>>) -> crate:
 #[tauri::command]
 pub fn host_shell_get_shell_mode(state: State<'_, Mutex<PluginManager>>) -> Option<String> {
     state.lock().ok().and_then(|m| m.app_shell())
+}
+
+// ---------- 设置（D125：插件只声明，宿主渲染 + 存储） ----------
+
+/// 设置页要的数据：声明（manifest）+ 当前生效值（config.json）。
+#[tauri::command]
+pub fn host_shell_get_plugin_settings(
+    state: State<'_, Mutex<PluginManager>>,
+    id: String,
+) -> Result<Vec<SettingView>, String> {
+    let mgr = state.lock().map_err(|_| "宿主状态已损坏".to_string())?;
+    mgr.settings_of(&id)
+}
+
+/// 写一个设置项。值在这里按声明校验（类型 / 范围 / 选项），
+/// 前端不重复判断 —— 一份契约只校一次。
+#[tauri::command]
+pub fn host_shell_set_plugin_setting(
+    state: State<'_, Mutex<PluginManager>>,
+    id: String,
+    key: String,
+    value: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let mgr = state.lock().map_err(|_| "宿主状态已损坏".to_string())?;
+    mgr.set_setting(&id, &key, value)
 }
 
 /// 用户点击状态栏项：路由到 plugin_invoke(plugin_id, command, {})

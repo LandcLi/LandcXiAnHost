@@ -14,7 +14,8 @@ import {
   type StatusBarItem,
   type Panel,
   type SidebarView,
-  type ToolbarButton
+  type ToolbarButton,
+  type SettingView
 } from './api'
 import './styles.css'
 
@@ -22,6 +23,7 @@ type View =
   | { mode: 'list' }
   | { mode: 'embed'; pluginId: string; pluginName: string; html: string }
   | { mode: 'detail'; pluginId: string }
+  | { mode: 'settings'; pluginId: string; pluginName: string }
 
 // 权限命名空间标签
 const NS_LABELS: Record<string, string> = {
@@ -309,6 +311,30 @@ export default function App() {
       </aside>
 
       <div className="main-wrap">
+        {/* 白标（②形态）下侧边栏不渲染，于是「设置」失去了入口 ——
+            独立应用恰恰必须能改设置。这里给一个浮动入口：不占布局、
+            不改变插件 iframe 的可视区域，位置在右上角（窗口控制按钮左侧）。 */}
+        {shell && view.mode === 'embed' && (
+          <button
+            className="btn"
+            title="设置"
+            onClick={() =>
+              setView({ mode: 'settings', pluginId: shell, pluginName: view.pluginName })
+            }
+            style={{
+              position: 'fixed',
+              top: 6,
+              right: 12,
+              zIndex: 50,
+              padding: '2px 8px',
+              fontSize: 12,
+              background: 'var(--panel, #fff)',
+              opacity: 0.85
+            }}
+          >
+            ⚙ 设置
+          </button>
+        )}
         <Toolbar uiState={uiState} onItemClick={handleToolbarClick} />
         <main className={`main ${uiState?.sidebar.active ? 'has-sidebar-view' : ''}`}>
           {uiState?.sidebar.active && <SidebarViewPane uiState={uiState} />}
@@ -367,6 +393,22 @@ export default function App() {
                           <button className="btn" onClick={() => handleShowDetail(p.manifest.id)}>
                             详情
                           </button>
+                          {/* 设置入口只在插件真的声明了设置项时出现 ——
+                              空设置页比没有入口更让人困惑 */}
+                          {(p.manifest.settings?.length ?? 0) > 0 && (
+                            <button
+                              className="btn"
+                              onClick={() =>
+                                setView({
+                                  mode: 'settings',
+                                  pluginId: p.manifest.id,
+                                  pluginName: p.manifest.name
+                                })
+                              }
+                            >
+                              设置
+                            </button>
+                          )}
                           <button className="btn btn-danger" onClick={() => handleUninstall(p.manifest.id)}>
                             卸载
                           </button>
@@ -400,6 +442,14 @@ export default function App() {
                 />
               </div>
             </>
+          )}
+
+          {view.mode === 'settings' && (
+            <PluginSettings
+              pluginId={view.pluginId}
+              pluginName={view.pluginName}
+              onBack={() => setView({ mode: 'list' })}
+            />
           )}
 
           {view.mode === 'detail' && (
@@ -764,6 +814,170 @@ function SidebarViewPane({ uiState }: { uiState: UiState | null }) {
         )}
       </div>
     </aside>
+  )
+}
+
+// ===== 设置页（D125：插件只声明，控件与存储都在宿主） =====
+// 为什么不做成"插件自己画设置界面"：独立应用里会同时出现宿主设置页与插件设置页 ——
+// 两个入口、同一个配置项可能两边都能改。所以只让插件声明（key/title/type/范围），
+// 宿主渲染、宿主校验、宿主存储。
+function PluginSettings({
+  pluginId,
+  pluginName,
+  onBack
+}: {
+  pluginId: string
+  pluginName: string
+  onBack: () => void
+}) {
+  const [items, setItems] = useState<SettingView[]>([])
+  const [loading, setLoading] = useState(true)
+  const [err, setErr] = useState<string | null>(null)
+  const [savedKey, setSavedKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    setLoading(true)
+    api.getPluginSettings(pluginId)
+      .then(v => { if (alive) { setItems(v); setErr(null) } })
+      .catch(e => { if (alive) setErr(String(e)) })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [pluginId])
+
+  const save = async (key: string, value: unknown) => {
+    try {
+      const v = await api.setPluginSetting(pluginId, key, value)
+      setItems(prev => prev.map(x => (x.item.key === key ? { ...x, value: v } : x)))
+      setErr(null)
+      setSavedKey(key)
+      window.setTimeout(() => setSavedKey(k => (k === key ? null : k)), 1600)
+    } catch (e) {
+      // 校验在后端；这里原样显示它说的话，不另编一套措辞。
+      // 同时清掉「已保存」——失败还挂着成功标记，等于告诉用户存进去了。
+      setSavedKey(null)
+      setErr(String(e))
+    }
+  }
+
+  const renderControl = (it: SettingView) => {
+    const { item, value } = it
+    switch (item.type) {
+      case 'boolean':
+        return (
+          <input
+            type="checkbox"
+            checked={Boolean(value)}
+            onChange={e => save(item.key, e.target.checked)}
+          />
+        )
+      case 'number':
+        return (
+          <input
+            type="number"
+            defaultValue={String(value ?? '')}
+            min={item.min ?? undefined}
+            max={item.max ?? undefined}
+            style={{ width: 120 }}
+            onBlur={e => {
+              const raw = e.target.value.trim()
+              if (raw === '') return
+              const n = Number(raw)
+              if (Number.isNaN(n)) { setErr(`「${item.title}」需要一个数字`); return }
+              save(item.key, n)
+            }}
+          />
+        )
+      case 'select':
+        return (
+          <select
+            value={String(value ?? '')}
+            onChange={e => save(item.key, e.target.value)}
+            style={{ minWidth: 160 }}
+          >
+            {item.options.map(o => (
+              <option key={o.value} value={o.value}>{o.label}</option>
+            ))}
+          </select>
+        )
+      default:
+        return (
+          <input
+            type="text"
+            defaultValue={String(value ?? '')}
+            style={{ width: 280 }}
+            onBlur={e => save(item.key, e.target.value)}
+          />
+        )
+    }
+  }
+
+  return (
+    <>
+      <div className="topbar">
+        <div className="topbar-title-row">
+          <button className="btn topbar-back" onClick={onBack}>← 返回</button>
+          <h2>{pluginName} 的设置</h2>
+        </div>
+      </div>
+
+      {err && <div className="message error">{err}</div>}
+
+      {loading ? (
+        <div className="empty">加载中…</div>
+      ) : items.length === 0 ? (
+        <div className="empty">
+          这个插件没有声明设置项。
+          <br />
+          <span style={{ fontSize: 12, opacity: 0.7 }}>
+            设置项由插件在 manifest 里声明，宿主负责渲染与保存。
+          </span>
+        </div>
+      ) : (
+        <div style={{ padding: '12px 20px', maxWidth: 720 }}>
+          {items.map(it => (
+            <div
+              key={it.item.key}
+              style={{
+                display: 'flex',
+                gap: 12,
+                alignItems: 'flex-start',
+                padding: '12px 0',
+                borderBottom: '1px solid var(--line)'
+              }}
+            >
+              <div style={{ flex: 1 }}>
+                <div style={{ fontWeight: 600 }}>{it.item.title}</div>
+                {it.item.description && (
+                  <div style={{ fontSize: 12, opacity: 0.65, marginTop: 2 }}>
+                    {it.item.description}
+                  </div>
+                )}
+                <div
+                  style={{
+                    fontSize: 11,
+                    opacity: 0.45,
+                    marginTop: 3,
+                    fontFamily: 'ui-monospace, monospace'
+                  }}
+                >
+                  {it.item.key}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 2 }}>
+                {renderControl(it)}
+                {savedKey === it.item.key && (
+                  <span style={{ fontSize: 12, color: 'var(--accent, #3f6f6a)' }}>已保存</span>
+                )}
+              </div>
+            </div>
+          ))}
+          <p style={{ fontSize: 12, opacity: 0.55, marginTop: 14 }}>
+            值存在 <code>config.json</code>（宿主管），插件下次加载时读到。
+          </p>
+        </div>
+      )}
+    </>
   )
 }
 

@@ -11,7 +11,8 @@
 use crate::host_api::HostApi;
 use crate::loader::{InvokeEnvelope, PluginLoader};
 use host_core::manifest::{
-    current_platform, validate_manifest, ManifestError, PluginManifest, Presentation,
+    current_platform, validate_manifest, ManifestError, PluginManifest, Presentation, SettingItem,
+    SettingKind,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -110,6 +111,73 @@ pub struct PluginDetail {
     pub user_auto_load: Option<bool>,
     /// 当前实际生效的「启动时自动加载」值（= user_auto_load ?? manifest.auto_load）
     pub effective_auto_load: bool,
+}
+
+/// 设置页的一项：声明（来自 manifest，插件写）+ 当前生效值（config.json，宿主管）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingView {
+    pub item: SettingItem,
+    pub value: serde_json::Value,
+}
+
+/// 用户没改过、插件也没写 default 时，宿主该显示什么。
+/// 不返回 `null`：控件需要一个可显示的值，`null` 会让输入框空着而看起来像"没保存"。
+fn effective_default(item: &SettingItem) -> serde_json::Value {
+    if !item.default.is_null() {
+        return item.default.clone();
+    }
+    match item.kind {
+        SettingKind::String => serde_json::Value::String(String::new()),
+        SettingKind::Boolean => serde_json::Value::Bool(false),
+        SettingKind::Number => serde_json::json!(item.min.unwrap_or(0.0)),
+        SettingKind::Select => item
+            .options
+            .first()
+            .map(|o| serde_json::Value::String(o.value.clone()))
+            .unwrap_or_else(|| serde_json::Value::String(String::new())),
+    }
+}
+
+/// 写入前的类型与范围校验。错误信息要能直接给用户看（前端原样显示）。
+fn validate_setting_value(item: &SettingItem, v: &serde_json::Value) -> Result<(), String> {
+    match item.kind {
+        SettingKind::String => {
+            if !v.is_string() {
+                return Err(format!("「{}」需要一段文字", item.title));
+            }
+        }
+        SettingKind::Boolean => {
+            if !v.is_boolean() {
+                return Err(format!("「{}」只能是开或关", item.title));
+            }
+        }
+        SettingKind::Number => {
+            let n = v
+                .as_f64()
+                .ok_or_else(|| format!("「{}」需要一个数字", item.title))?;
+            if let Some(lo) = item.min {
+                if n < lo {
+                    return Err(format!("「{}」不能小于 {lo}", item.title));
+                }
+            }
+            if let Some(hi) = item.max {
+                if n > hi {
+                    return Err(format!("「{}」不能大于 {hi}", item.title));
+                }
+            }
+        }
+        SettingKind::Select => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| format!("「{}」需要一个选项值", item.title))?;
+            if !item.options.iter().any(|o| o.value == s) {
+                let allowed: Vec<&str> = item.options.iter().map(|o| o.value.as_str()).collect();
+                return Err(format!("「{}」只能是 {}", item.title, allowed.join(" / ")));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub struct PluginManager {
@@ -956,6 +1024,53 @@ impl PluginManager {
         self.data_dir_of(id).to_string_lossy().into_owned()
     }
 
+    // ---------- 设置（D125：宿主渲染 + 宿主存储，插件只声明） ----------
+
+    /// 设置页要的一份数据：**声明 + 当前生效值**。
+    ///
+    /// 当前值优先取 `config.json`，没有就落到声明的 `default` 再落到类型零值 ——
+    /// 这样「用户没改过」和「插件没写 default」不需要两种分支去表达。
+    pub fn settings_of(&self, id: &str) -> Result<Vec<SettingView>, String> {
+        let m = self.get_manifest(id).map_err(|e| e.message)?;
+        let cfg = self.config_get(id);
+        Ok(m.settings
+            .iter()
+            .map(|item| {
+                let value = cfg
+                    .get(&item.key)
+                    .cloned()
+                    .unwrap_or_else(|| effective_default(item));
+                SettingView {
+                    item: item.clone(),
+                    value,
+                }
+            })
+            .collect())
+    }
+
+    /// 写一个设置项。**按声明校验**，不因为前端传了字符串就存字符串 ——
+    /// 存进去的值之后会被插件直接当真值用（比如 `autoSaveMs` 当延迟），
+    /// 类型错了会在插件里炸，而那时已经看不出是设置页的锅。
+    pub fn set_setting(
+        &self,
+        id: &str,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let m = self.get_manifest(id).map_err(|e| e.message)?;
+        let item = m
+            .settings
+            .iter()
+            .find(|s| s.key == key)
+            .ok_or_else(|| format!("插件 {id} 没有声明设置项 {key}"))?;
+        validate_setting_value(item, &value)?;
+
+        let mut patch = serde_json::Map::new();
+        patch.insert(key.to_string(), value.clone());
+        self.config_set(id, serde_json::Value::Object(patch));
+        Ok(value)
+    }
+
     // ---------- 插件窗口 ----------
 
     /// 持锁阶段：读 manifest + ensure_loaded + 准备窗口参数
@@ -1386,6 +1501,126 @@ fn inject_postmessage_bridge(html: &mut String, plugin_id: &str) {
         *html = s;
     } else {
         html.push_str(&bridge);
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    //! D125 的判据：**设置项由插件声明、宿主渲染与存储**。
+    //!
+    //! 三条要钉住：没改过时显示声明的默认值、写进去要按声明校验、写完能读回来。
+    //! 第三条尤其重要 —— 值写进 `config.json` 之后会被插件直接当真值用
+    //! （`autoSaveMs` 就是保存延迟），所以「写进去但读不回」等于设置页在骗人。
+
+    use super::PluginManager;
+
+    fn manifest() -> serde_json::Value {
+        serde_json::json!({
+            "id": "landc.demo",
+            "name": "Demo",
+            "version": "1.0.0",
+            "platforms": ["win32"],
+            "entry": "webui/index.html",
+            "binary": { "win32": "demo.dll" },
+            "settings": [
+                { "key": "autoSaveMs", "title": "自动保存延迟", "type": "number",
+                  "default": 550, "min": 100, "max": 5000 },
+                { "key": "mode", "title": "默认视图", "type": "select", "default": "notes",
+                  "options": [ {"value":"notes","label":"笔记"}, {"value":"tasks","label":"待办"} ] },
+                { "key": "confirm", "title": "删除前确认", "type": "boolean", "default": true }
+            ]
+        })
+    }
+
+    fn setup(tag: &str) -> (std::path::PathBuf, PluginManager) {
+        let dir = std::env::temp_dir().join(format!("hr-settings-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pdir = dir.join("plugins").join("landc.demo");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("manifest.json"),
+            serde_json::to_string_pretty(&manifest()).unwrap(),
+        )
+        .unwrap();
+        let mgr = PluginManager::headless_plain(dir.clone()); // 不铺内嵌，别盖掉手写的 manifest
+        (dir, mgr)
+    }
+
+    #[test]
+    fn shows_declared_defaults_before_any_change() {
+        let (dir, mgr) = setup("defaults");
+        let items = mgr.settings_of("landc.demo").expect("应当能读设置");
+        assert_eq!(items.len(), 3);
+
+        let get = |k: &str| {
+            items
+                .iter()
+                .find(|x| x.item.key == k)
+                .map(|x| x.value.clone())
+                .unwrap()
+        };
+        assert_eq!(get("autoSaveMs"), serde_json::json!(550));
+        assert_eq!(get("mode"), serde_json::json!("notes"));
+        assert_eq!(get("confirm"), serde_json::json!(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn value_must_match_declared_type_and_range() {
+        let (dir, mgr) = setup("validate");
+
+        // 类型不对
+        assert!(mgr
+            .set_setting("landc.demo", "autoSaveMs", serde_json::json!("很快"))
+            .is_err());
+        // 小于 min（100）
+        let e = mgr
+            .set_setting("landc.demo", "autoSaveMs", serde_json::json!(99))
+            .expect_err("99 小于 min=100，必须拒");
+        assert!(e.contains("不能小于"), "错误要说清边界：{e}");
+        // select 不在选项里
+        assert!(mgr
+            .set_setting("landc.demo", "mode", serde_json::json!("calendar"))
+            .is_err());
+        // 没声明的 key
+        assert!(mgr
+            .set_setting("landc.demo", "nope", serde_json::json!(1))
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn written_value_survives_and_reloads_from_config() {
+        let (dir, mgr) = setup("roundtrip");
+        mgr.set_setting("landc.demo", "autoSaveMs", serde_json::json!(1200))
+            .expect("1200 在 100..5000 内");
+        mgr.set_setting("landc.demo", "mode", serde_json::json!("tasks"))
+            .expect("tasks 是合法选项");
+
+        let reread = |k: &str| {
+            mgr.settings_of("landc.demo")
+                .unwrap()
+                .into_iter()
+                .find(|x| x.item.key == k)
+                .map(|x| x.value)
+                .unwrap()
+        };
+        assert_eq!(reread("autoSaveMs"), serde_json::json!(1200));
+        assert_eq!(reread("mode"), serde_json::json!("tasks"));
+
+        // 落盘了：新开一个 manager（等同重启宿主）也要读到
+        let mgr2 = PluginManager::headless_plain(dir.clone());
+        let v = mgr2
+            .settings_of("landc.demo")
+            .unwrap()
+            .into_iter()
+            .find(|x| x.item.key == "autoSaveMs")
+            .map(|x| x.value)
+            .unwrap();
+        assert_eq!(v, serde_json::json!(1200), "设置必须落盘，否则重启就丢");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

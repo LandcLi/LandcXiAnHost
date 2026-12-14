@@ -38,6 +38,10 @@ export interface PluginManifest {
   dependencies: Record<string, string>
   // 新增详情字段（v3 后）
   exports: ExportMethod[]
+  /** 插件声明的设置项（D125）；宿主据此渲染设置页。可能缺省（旧 manifest） */
+  settings?: SettingItem[]
+  /** 编成独立应用时的外壳呈现（D125）：hosted | app */
+  presentation?: 'hosted' | 'app'
   homepage: string | null
   repository: string | null
   license: string | null
@@ -55,6 +59,31 @@ export interface PluginSummary {
   dataPath: string
   loaded: boolean
   running: boolean
+}
+
+// ---- 设置（D125：插件只声明，宿主渲染 + 存储） ----
+// 类型的唯一来源是 manifest（kit-plugin），这里只是它的 TS 投影。
+export type SettingKind = 'string' | 'number' | 'boolean' | 'select'
+
+export interface SettingOption {
+  value: string
+  label: string
+}
+
+export interface SettingItem {
+  key: string
+  title: string
+  description: string
+  type: SettingKind
+  default?: unknown
+  min?: number | null
+  max?: number | null
+  options: SettingOption[]
+}
+
+export interface SettingView {
+  item: SettingItem
+  value: unknown
 }
 
 // 详情页：依赖项解析
@@ -209,6 +238,11 @@ export const api = {
   getUiState: (): Promise<UiState> => invoke('host_shell_get_ui_state'),
   /** ② 形态判定（D125）：有值 = 这个 exe 是「该插件的应用」，外壳要白标并直接打开它 */
   getShellMode: (): Promise<string | null> => invoke('host_shell_get_shell_mode'),
+  /** 设置页：声明 + 当前生效值。校验在后端，前端不重复判断 */
+  getPluginSettings: (id: string): Promise<SettingView[]> =>
+    invoke('host_shell_get_plugin_settings', { id }),
+  setPluginSetting: (id: string, key: string, value: unknown): Promise<unknown> =>
+    invoke('host_shell_set_plugin_setting', { id, key, value }),
   statusItemClick: (pluginId: string, itemId: string): Promise<unknown> =>
     invoke('host_shell_status_bar_click', { pluginId, itemId }),
   getPluginPanelHtml: (pluginId: string, panelId: string): Promise<string> =>

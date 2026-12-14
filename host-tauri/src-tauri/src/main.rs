@@ -311,6 +311,8 @@ fn main() {
             commands::host_shell_set_plugin_autoload,
             commands::host_shell_get_ui_state,
             commands::host_shell_get_shell_mode,
+            commands::host_shell_get_plugin_settings,
+            commands::host_shell_set_plugin_setting,
             commands::host_shell_status_bar_click,
             commands::host_shell_get_plugin_panel_html,
             commands::host_shell_panel_action,
