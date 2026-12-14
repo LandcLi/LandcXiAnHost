@@ -438,6 +438,10 @@ class _HostPageState extends State<HostPage> {
 
   /// 打开插件的界面（D130）。插件二进制在 `plugins/<id>/<binary>`，
   /// 所以它所在目录就是插件目录，界面在 `webui/index.html`。
+  ///
+  /// **没加载就先加载**：用户点「打开界面」的意思就是「我要用它」。
+  /// 让他先去别处点一次「加载」是多余的一步；而权限没同意时 load 会被闸门拒，
+  /// 那正是它该做的事 —— 拒的理由会显示出来，而不是我们替他绕过。
   void _openPluginUi() {
     final rt = _rt;
     if (rt == null) {
@@ -446,9 +450,24 @@ class _HostPageState extends State<HostPage> {
     }
     final bin = _pluginCtrl.text.trim();
     if (bin.isEmpty) {
-      setState(() => _error = '先填插件二进制路径');
+      setState(() => _error = '先填插件二进制路径（安装后会自己填）');
       return;
     }
+
+    if (_abi == 0) {
+      // 与「同意并加载」同一条路：先重设 manifest（权限可能刚变过），再 load。
+      final manifest = _manifestCtrl.text.trim();
+      if (manifest.isNotEmpty) rt.setManifest(manifest);
+      final rc = rt.load(bin, dataDir: _pendingDir ?? '');
+      if (rc != 0) {
+        setState(() => _error =
+            '加载失败 rc=$rc ${jsonEncode(rt.lastError())}\n'
+            '若提示权限未授权，先在下方「用户授权」里同意。');
+        return;
+      }
+      setState(() => _abi = rt.abi);
+    }
+
     final dir = File(bin).parent.path;
     final id = dir.split(Platform.pathSeparator).last;
     Navigator.of(context).push(MaterialPageRoute(

@@ -293,3 +293,34 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
 - **卸载要不要删 `.data/<id>`**：现在**不删**（与桌面一致，重装后配置与数据还在）。
   反面理由是隐私：用户点了卸载，插件的库还留在磁盘上。这条是产品决定，
   已记进决策等拍板；`clean_residue` 只清安装中间目录，不碰 `.data`。
+
+## 插件界面（D130）
+
+移动端现在能显示**插件自己的界面**了 —— 不是重写一份 Flutter UI，而是用 WebView
+加载插件包里的 `webui/index.html`（与桌面同一个文件，**插件零改动**）。
+
+```
+plugin_webview.dart   WebViewController 加载 html；桥插进 <head>；JSChannel → rt.invoke
+runtime/host_bridge_js.dart   注入 window.host（与桌面 build_plugin_bridge_script 逐项对齐）
+```
+
+三个必须知道的事实：
+
+- **桥要前置**。插件脚本同步取 `var host = window.host`，`onPageStarted` 里再注入不保证更早；
+  晚一步界面就报「桥未注入」。所以宿主把桥拼进 html 再 `loadHtmlString`。
+- **controller 必须先于加载放好**。页面一执行就会 `invoke`，回包靠 `runJavaScript`；
+  等加载返回再赋值，首轮调用全部无主，界面永远转圈。
+- **iOS 只能显示界面，加载不了 `.so`**（App Store 不允许加载第三方可执行代码）。
+  安卓两端对等；iOS 要宿主能力只能做纯 JS 插件或白标单应用。
+
+界面这一环之外，「装包 → 落盘 → 加载代码」两端走的是同一套：安卓能 `dlopen` `.so`。
+
+### 打 APK 的两个环境坑（本机现状）
+
+| 方向 | 结果 |
+|---|---|
+| `LOCAL_DISK_DIR` 指 C 盘 | 沙箱拦 flutter 进程写 C 盘（bash 的 `cp` 能写，flutter 不能），报 `.flutter-plugins-dependencies` 写失败 |
+| 直接在 Z 盘工作区 `flutter build apk` | 撞 D060：Gradle 9 的隐式依赖错误（网络盘 depfile 塌陷） |
+
+结论：**本机当前无法出 APK**，不是代码问题。要出包，需要放开 flutter 对本地盘的写权限
+（沙箱设置），或者在有本地盘的环境/CI 上跑 `tooling/build-apk.sh`。
