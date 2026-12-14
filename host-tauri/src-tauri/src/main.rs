@@ -266,6 +266,12 @@ fn main() {
                 Box::new(window::TauriWindows::new(app.handle().clone())),
                 data_dir,
             );
+            // ② 形态判定（D125）：内嵌的主插件声明了 presentation=app → 外壳白标。
+            // 打一行日志，否则「白标有没有生效」只能靠肉眼看侧边栏还在不在。
+            match manager.app_shell() {
+                Some(id) => eprintln!("[main] ② 形态：外壳白标，主插件 = {id}"),
+                None => eprintln!("[main] ① 形态：完整宿主（侧边栏 / 插件管理可见）"),
+            }
             // 身份先定，再自加载 —— 顺序反了的话，autoLoad 的插件在票生效之前
             // 就已经跑起来了，那一段的 host_call 是全权的。
             match caller_from_args(&std::env::args().collect::<Vec<_>>()) {
@@ -304,6 +310,7 @@ fn main() {
             commands::host_shell_get_plugin_detail,
             commands::host_shell_set_plugin_autoload,
             commands::host_shell_get_ui_state,
+            commands::host_shell_get_shell_mode,
             commands::host_shell_status_bar_click,
             commands::host_shell_get_plugin_panel_html,
             commands::host_shell_panel_action,

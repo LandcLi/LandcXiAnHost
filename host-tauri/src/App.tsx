@@ -86,6 +86,9 @@ export default function App() {
   const [uiState, setUiState] = useState<UiState | null>(null)
   const [message, setMessage] = useState<{ text: string; kind: 'info' | 'error' | 'success' } | null>(null)
   const [view, setView] = useState<View>({ mode: 'list' })
+  // ② 形态（D125）：有值 = 本 exe 是「该插件的应用」，外壳白标并直接打开它。
+  // 判定在后端（内嵌 + manifest 声明 app），前端不重复推导。
+  const [shell, setShell] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     setPlugins(await api.getPlugins())
@@ -93,6 +96,26 @@ export default function App() {
   }, [])
 
   useEffect(() => { refresh() }, [refresh])
+
+  // ② 形态：白标 + 直接打开主插件（D125）。
+  // 失败不静默：拿不到判定就按普通宿主走，用户仍能看到插件列表而不是白屏。
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const id = await api.getShellMode()
+        if (!alive || !id) return
+        setShell(id)
+        const list = await api.getPlugins()
+        const p = list.find(x => x.manifest.id === id)
+        await handleEmbed(id, p?.manifest.name ?? id)
+      } catch (e) {
+        console.error('白标判定失败，按普通宿主运行', e)
+      }
+    })()
+    return () => { alive = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // UI 扩展点 polling：1.5s 拉一次，状态栏项动态更新
   useEffect(() => {
@@ -251,7 +274,10 @@ export default function App() {
 
   return (
     <div className="app">
-      <aside className="sidebar">
+      {/* 白标（②形态）：整个侧边栏不渲染 —— 插件管理、宿主标识、版本号对
+          「一个应用」都是噪音。隐藏不卸载，是为了③形态（独立程序+模块导出）
+          还可能需要宿主 UI。 */}
+      <aside className="sidebar" style={shell ? { display: 'none' } : undefined}>
         <div className="sidebar-logo">
           <span className="logo-dot"></span>
           Landc XiAn

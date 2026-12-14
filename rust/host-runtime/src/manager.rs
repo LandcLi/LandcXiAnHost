@@ -10,7 +10,9 @@
 
 use crate::host_api::HostApi;
 use crate::loader::{InvokeEnvelope, PluginLoader};
-use host_core::manifest::{current_platform, validate_manifest, ManifestError, PluginManifest};
+use host_core::manifest::{
+    current_platform, validate_manifest, ManifestError, PluginManifest, Presentation,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -233,6 +235,27 @@ impl PluginManager {
         // 统一用 crate 版本 —— 两者同源（都来自 Cargo.toml / tauri.conf.json 的 0.1.0），
         // 而 CLI 也必须能回答「宿主版本」，否则 manifest 的 minHostVersion 校验没人做。
         env!("CARGO_PKG_VERSION").to_string()
+    }
+
+    /// ② 形态判定（D125）：**内嵌**进来的插件里，有没有一个声明了 `presentation: app`。
+    ///
+    /// 有 → 这个 exe 就是「那个插件的应用」，外壳应当白标（隐藏插件管理/安装入口/宿主标识），
+    /// 前端拿这个 id 直接打开它。
+    ///
+    /// 为什么要「内嵌」且「声明 app」两条同时成立：
+    /// - 只看声明：用户把 note 装进自己的宿主（① 形态），宿主就白标了，别人的插件全看不见；
+    /// - 只看内嵌：hello-plugin 之类被内嵌做验证的插件也会把宿主变成应用。
+    ///
+    /// 装进来的插件**永远不算** —— 那还是宿主，用户要看的是插件列表。
+    pub fn app_shell(&self) -> Option<String> {
+        for e in &self.embedded {
+            if let Ok(m) = serde_json::from_str::<PluginManifest>(e.manifest_json) {
+                if m.presentation == Presentation::App {
+                    return Some(m.id);
+                }
+            }
+        }
+        None
     }
 
     pub fn plugin_dir(&self, id: &str) -> PathBuf {

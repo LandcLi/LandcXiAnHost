@@ -79,6 +79,18 @@ pub fn host_shell_get_ui_state(state: State<'_, Mutex<PluginManager>>) -> crate:
     state.lock().unwrap().get_ui_state()
 }
 
+/// ② 形态：这个 exe 是不是「某个插件的应用」（D125）。
+///
+/// 返回主插件 id（`Some`）时前端要白标：隐藏插件管理、安装入口、宿主标识，
+/// 并直接打开这个插件的界面。`None` = 普通宿主（① 形态）。
+///
+/// 判据在 manager 里（内嵌 + manifest 声明 app），前端不重复判断 ——
+/// 「谁是主插件」这件事只有宿主知道。
+#[tauri::command]
+pub fn host_shell_get_shell_mode(state: State<'_, Mutex<PluginManager>>) -> Option<String> {
+    state.lock().ok().and_then(|m| m.app_shell())
+}
+
 /// 用户点击状态栏项：路由到 plugin_invoke(plugin_id, command, {})
 /// command 字段是插件 create 时声明的 method 名
 #[tauri::command]
@@ -649,6 +661,13 @@ pub fn run_e2e_headless() -> bool {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
     let mgr = PluginManager::headless(dir.clone());
+    // 形态判据（D125）：`--e2e` 用的是同一份 manager，所以这里也能看出
+    // 当前编的是 ① 还是 ② —— ② 形态下内嵌插件声明了 app，app_shell 有值。
+    // 打出来给构建脚本与排障看；GUI 侧那行日志在 setup 里（两条入口各打一次）。
+    match mgr.app_shell() {
+        Some(id) => eprintln!("[e2e] ② 形态：白标，主插件 = {id}"),
+        None => eprintln!("[e2e] ① 形态：完整宿主"),
+    }
     let ok = run_e2e(&mgr);
     let _ = std::fs::remove_dir_all(&dir);
     ok

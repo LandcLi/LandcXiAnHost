@@ -207,6 +207,8 @@ export const api = {
   getPluginDetail: (id: string): Promise<PluginDetail> =>
     invoke('host_shell_get_plugin_detail', { id }),
   getUiState: (): Promise<UiState> => invoke('host_shell_get_ui_state'),
+  /** ② 形态判定（D125）：有值 = 这个 exe 是「该插件的应用」，外壳要白标并直接打开它 */
+  getShellMode: (): Promise<string | null> => invoke('host_shell_get_shell_mode'),
   statusItemClick: (pluginId: string, itemId: string): Promise<unknown> =>
     invoke('host_shell_status_bar_click', { pluginId, itemId }),
   getPluginPanelHtml: (pluginId: string, panelId: string): Promise<string> =>
