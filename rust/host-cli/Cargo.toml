@@ -1,0 +1,18 @@
+[package]
+name = "host-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Landc XiAn Host 的命令行：插件纳管（列表 / 安装 / 卸载 / 启用停用 / 授权 / 调用）"
+
+[[bin]]
+name = "landc-xian-cli"
+path = "src/main.rs"
+
+# 只依赖 host-runtime，**不依赖 tauri**（D123）。
+# 这是它能在无图形会话的服务器上编译与运行的前提：
+# cargo tree -p host-cli 里不该出现 tauri / webkit。
+[dependencies]
+host-runtime = { path = "../host-runtime" }
+host-core = { path = "../host-core" }
+serde_json = "1"
+dirs = "5"

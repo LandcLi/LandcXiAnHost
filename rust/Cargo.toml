@@ -1,6 +1,7 @@
 [workspace]
-members = ["host-core", "minimal-plugin", "host-mobile-core"]
+members = ["host-core", "host-runtime", "host-cli", "minimal-plugin", "host-mobile-core"]
 resolver = "2"
 
 # 独立 workspace：不把 host-tauri 拉进来。
-# 桌面宿主用 path 依赖引 host-core，各编一份，互不影响 tauri 的 Cargo.lock。
+# 桌面宿主用 path 依赖引 host-core / host-runtime，各编一份，互不影响 tauri 的 Cargo.lock。
+# host-runtime 在这里（而不是在 host-tauri 里）是为了让 host-cli 能只依赖它 —— 见 D123。

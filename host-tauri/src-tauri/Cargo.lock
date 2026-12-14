@@ -1707,6 +1707,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-runtime"
+version = "0.1.0"
+dependencies = [
+ "arboard",
+ "dirs 5.0.1",
+ "embed-plugin",
+ "host-core",
+ "http",
+ "kit-ticket",
+ "note-plugin",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "html5ever"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2202,23 +2220,19 @@ dependencies = [
 name = "landc-xian-host"
 version = "0.1.0"
 dependencies = [
- "arboard",
  "base64 0.22.1",
  "dirs 5.0.1",
- "embed-plugin",
  "host-core",
+ "host-runtime",
  "http",
  "kit-ticket",
  "libloading 0.8.9",
- "note-plugin",
- "rusqlite",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
- "ureq",
  "url",
 ]
 

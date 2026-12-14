@@ -1,0 +1,44 @@
+[package]
+name = "host-runtime"
+version = "0.1.0"
+edition = "2021"
+description = "宿主运行时：插件纳管（安装/卸载/授权/自动加载/加载与调用）与资源代管，不依赖任何 UI 框架"
+
+# 这一层存在的理由（D123）：桌面宿主（Tauri）与命令行（host-cli）需要**同一份**纳管逻辑。
+# 之前它在 host-tauri 里，于是「想给 CLI 用」只有两条路 —— 拖上整条 Tauri 依赖链，
+# 或者抄一份。两者都不可接受：CLI 要在无图形会话的服务器上跑，抄一份是第二套实现。
+#
+# 它**不依赖 tauri**：建窗是宿主的事（`WindowOps` trait 注入），运行时只产 PreparedWindow。
+
+[features]
+# 内嵌插件的两条路（D068 / D119）。默认都不开：产品构建不内嵌任何插件。
+# 这些 feature 原来定义在 host-tauri 的 Cargo.toml 里；manager 与 embedded_plugins
+# 搬过来之后必须在这里定义，宿主只做转发（见 host-tauri/Cargo.toml）。
+embed-note = ["dep:note-plugin"]
+embed-external = ["dep:embed-plugin"]
+# 变异开关：强行让内嵌插件也走 dlopen。只给判据用 ——
+# 如果探针在这个构建下**照样全绿**，说明那套断言根本没验到「代码在 exe 里」。
+mutant-dlopen = []
+
+[dependencies]
+host-core = { path = "../host-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+http = "1"
+url = "2"
+# 资源代管层（host_call 的实现）：sqlite / 剪贴板 / HTTP 客户端 / 票的验签
+rusqlite = { version = "0.32", features = ["bundled"] }
+arboard = "3"
+ureq = { version = "2", features = ["json"] }
+kit-ticket = { path = "../../../LandcClientFrame/rust/kit-ticket" }
+# 编译期内嵌插件：只在对应 feature 开启时编。
+# 路径从 host-runtime 出发：../../ = LandcXiAnHost，../../../ = repos。
+note-plugin = { path = "../../../LandcNote/rust/note-plugin", optional = true }
+# 通用内嵌位：仍住在宿主的 embed/plugin（D119 的固定路径），生成器只改它的内容。
+embed-plugin = { path = "../../host-tauri/src-tauri/embed/plugin", optional = true }
+
+[dev-dependencies]
+# manager 的测试要自己拼一张票并「签」它（玩具验签器），base64 只在这里用。
+# 搬 manager.rs 时这条也得跟着搬 —— 否则测试编译不过，而 `cargo check` 看不出来。
+base64 = "0.22"

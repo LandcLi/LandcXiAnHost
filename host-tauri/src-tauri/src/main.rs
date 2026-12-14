@@ -11,6 +11,8 @@ mod manager;
 mod protocol;
 mod ticket_probe;
 mod ui_extension;
+// 建窗与 WindowOps 的 Tauri 实现（D123 从 manager 里摘出来）。
+mod window;
 
 use std::sync::Mutex;
 use tauri::Manager;
@@ -254,7 +256,16 @@ fn main() {
         // plugin:// 自定义协议：安全加载插件 webui 静态资源
         .register_uri_scheme_protocol("plugin", protocol::handler())
         .setup(|app| {
-            let manager = manager::PluginManager::new(app.handle().clone());
+            // 数据目录与窗口能力都由宿主给（D123）：运行时不再自己去问 tauri，
+            // 于是同一份 manager 也能被 CLI 用（那边传 NoWindows + 同一个目录）。
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("landc-xian-host"));
+            let manager = manager::PluginManager::new(
+                Box::new(window::TauriWindows::new(app.handle().clone())),
+                data_dir,
+            );
             // 身份先定，再自加载 —— 顺序反了的话，autoLoad 的插件在票生效之前
             // 就已经跑起来了，那一段的 host_call 是全权的。
             match caller_from_args(&std::env::args().collect::<Vec<_>>()) {

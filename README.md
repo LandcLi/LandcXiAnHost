@@ -22,11 +22,15 @@
 LandcXiAnHost/
 ├── rust/
 │   ├── host-core/             两端共用的宿主核心（唯一一份）
+│   ├── host-runtime/          纳管运行时：安装/卸载/授权/自动加载/加载与调用 + 资源代管
+│   │                          **不依赖 tauri**；桌面宿主与 CLI 共用（D123）
+│   ├── host-cli/              命令行：插件纳管（list/info/install/uninstall/enable/consent/invoke）
 │   ├── host-mobile-core/      把核心包成 C ABI（xianhost_* 导出），供 dart:ffi
 │   └── minimal-plugin/        3 个符号的最小插件（测试夹具，含 relay 透传）
 ├── host-tauri/                桌面端：Tauri 2 + Rust + React（见其 README）
 │   ├── src/                   TS 外壳：App.tsx / api.ts / styles.css
-│   └── src-tauri/src/         Rust 主进程：main / manager / loader / protocol / commands
+│   └── src-tauri/src/         Rust 主进程：main / commands / window / protocol
+│                              （manager 等已搬到 rust/host-runtime，这里只剩转发层）
 ├── host-mobile/               移动端：Dart/Flutter（见 host-mobile/README.md）
 │   ├── runtime/               Dart 侧：加载核心、把 host_call 落到 Dart
 │   └── app/                   Flutter 壳：open/install/load/invoke/日志
@@ -71,6 +75,37 @@ bash tooling/build-apk.sh           # 交叉编 .so → 打 APK
 ```
 
 > 注意：在 WorkBuddy 沙箱中启动 GUI 进程会被杀（exit code -805306369），需在独立 PowerShell 运行 `pnpm dev`。
+
+## 命令行：插件纳管（`rust/host-cli`）
+
+不用开 GUI 也能管插件。它和桌面宿主**共用同一份纳管代码**（`rust/host-runtime`，D123），
+差别只有两点：没有窗口（注入 `NoWindows`）、参数从 argv 来。所以 **CLI 装的东西双击宿主就能看到**，
+宿主里改的授权 CLI 也读得到 —— 因为读写的是同一个 `%APPDATA%\landc.xian.host`。
+
+```bash
+cd rust
+cargo build -p host-cli            # 产物 target/debug/landc-xian-cli（不依赖 tauri，Linux 也能编）
+
+CLI=target/debug/landc-xian-cli
+$CLI version                       # 宿主版本 + 数据目录
+$CLI list                          # id / 版本 / 加载态 / 授权 / 自动加载
+$CLI info landc.note               # manifest、依赖、被依赖、导出方法、目录大小
+$CLI install <zip>
+$CLI consent <id>                  # 看要授权什么（首装必过这道闸门）
+$CLI consent <id> --grant          # 放行；未授权时 invoke 会被拒
+$CLI invoke <id> <method> '{"k":1}'
+$CLI enable <id> / disable <id>    # 启动时是否自动加载
+$CLI uninstall <id> [--force] [--purge-data]
+```
+
+全局参数：`--data-dir <目录>`（默认就是桌面宿主那个）、`--json`（机器可读）。
+
+**两条容易误解的地方**：
+
+- `list` 里的 `加载/运行` 只反映**本次进程内**是否加载过。命令行是短命进程，
+  上一个命令加载的实例已经随进程退出 —— 显示「否」不代表插件坏了。
+- CLI 与宿主**不是常驻共享内存**：两边都能改库，但一方的内存实例另一方看不到。
+  桌面宿主在运行时，CLI 改授权后要么等宿主下次加载，要么在宿主里刷新。
 
 ## 试用一条插件
 

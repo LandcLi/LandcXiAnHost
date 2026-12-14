@@ -10,16 +10,14 @@ name = "landc-xian-host"
 path = "src/main.rs"
 
 [features]
-# 「独立桌面程序」这一种产物：宿主 + 编译期内接的 LandcNote 插件。
-# 编出来的 exe 里没有 note_plugin.dll，插件代码是链接进来的。
-embed-note = ["dep:note-plugin"]
-# 同一件事的**通用**版本：内嵌哪个插件不由宿主决定，而由 `embed/plugin`
-# （生成器 `LandcClientFrame/tooling/gen-embed.sh` 写出来的那个 crate）决定。
-# 与 embed-note 二选一 —— 优先 embed-external（见 embedded_plugins.rs 的 cfg）。
-embed-external = ["dep:embed-plugin"]
-# 变异开关：强行让内嵌插件也走 dlopen。只给判据用 ——
-# 如果探针在这个构建下**照样全绿**，说明那套断言根本没验到「代码在 exe 里」。
-mutant-dlopen = []
+# 内嵌插件的三个开关**已迁到 host-runtime**（D123：manager 与 embedded_plugins 搬过去了）。
+# 这里只做转发 —— 不转发的话 `--features embed-external` 会开在宿主的 crate 上，
+# 而读它的 `cfg!()` 在 host-runtime 里，编译结果就是「什么都没内嵌」而不报错。
+#
+# 保留这三行本身也有意义：`tooling/build-artifacts.sh` 与 CI 调用的是宿主的 feature 名。
+embed-note = ["host-runtime/embed-note"]
+embed-external = ["host-runtime/embed-external"]
+mutant-dlopen = ["host-runtime/mutant-dlopen"]
 # 「产物能脱离开发服务器独立运行」：Tauri 只有开到这个 feature 才把 `dist/` 编进
 # 二进制，否则它按开发模式去连 `localhost:5173`。症状极隐蔽 —— 进程正常启动、
 # 窗口正常弹出、退出码 0，只是**里面什么都没有**（CDP 里 title 与 url 都是空串）。
@@ -36,25 +34,16 @@ tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 # 宿主核心（manifest/依赖图/加载与缓冲区协议），与移动宿主同一份
 host-core = { path = "../../rust/host-core" }
-# 编译期内嵌插件：只在 `--features embed-note` 时编进来。
-# 它证明的是「同一份插件实现换个链接目标」（D068），不是产品默认形态 ——
-# 所以默认关闭，且不开这个 feature 时宿主连这个依赖都不编。
-note-plugin = { path = "../../../LandcNote/rust/note-plugin", optional = true }
-# 通用内嵌位：路径固定（生成器只改这里的内容，不改宿主的 Cargo.toml），
-# 因此宿主对「内嵌的是哪个插件」一无所知 —— 那句「插件不知道自己在哪种宿主里」
-# （D068）在这一侧也成立。占位 crate 不编时不参与构建。
-embed-plugin = { path = "embed/plugin", optional = true }
+# 宿主运行时（纳管：安装/卸载/授权/自动加载/加载与调用 + 资源代管），与 host-cli 同一份（D123）。
+# 它不依赖 tauri：窗口能力由本 crate 的 window::TauriWindows 注入。
+host-runtime = { path = "../../rust/host-runtime" }
+# 编译期内嵌插件的依赖已随 `embedded_plugins.rs` 搬到 host-runtime（D123）：
+# 本 crate 不再直接依赖 note-plugin / embed-plugin，只转发 feature。
 serde_json = "1"
 libloading = "0.8"
 dirs = "5"
 http = "1"
 url = "2"
-# ABI v3 资源代管层依赖
-rusqlite = { version = "0.32", features = ["bundled"] }   # SQLite（自带 sqlite3 静态链接）
-arboard = "3"                                              # 跨平台剪贴板（Windows/macOS/Linux）
-# ureq 是纯 Rust 同步 HTTP 客户端，Send+Sync（reqwest::blocking::Client 非 Send+Sync，
-# 无法满足 Tauri State 注入要求）
-ureq = { version = "2", features = ["json"] }
 # 票的解析/验签：与 host-core 用的是同一个库，宿主不自己验一遍。
 # `--ticket` / `--pubkey` 这两个参数需要它（`ed25519::Verifier`）。
 kit-ticket = { path = "../../../LandcClientFrame/rust/kit-ticket" }
