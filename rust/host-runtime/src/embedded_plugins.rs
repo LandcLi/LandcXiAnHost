@@ -44,10 +44,12 @@ pub fn all() -> Vec<EmbeddedPlugin> {
             "/../../../LandcNote/rust/note-plugin/manifest.json"
         )),
         files: &[(
-            "webui/panel.html",
+            // D124：桌面端=插件端，界面只有一份 `webui/index.html`
+            // （独立窗口与底部面板都加载它，靠容器宽度自适应）。
+            "webui/index.html",
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../../../LandcNote/rust/note-plugin/webui/panel.html"
+                "/../../../LandcNote/rust/note-plugin/webui/index.html"
             )),
         )],
         abi: host_core::StaticAbi::v3(

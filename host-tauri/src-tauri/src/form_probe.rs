@@ -22,6 +22,26 @@ use crate::manager::PluginManager;
 use serde_json::{json, Value};
 use std::path::Path;
 
+/// 面板入口是否真的落盘了 —— **按 manifest 声明判断，不写死文件名**。
+///
+/// 原来这里写的是 `webui/panel.html`。D124 把 LandcNote 的界面改成一份
+/// `webui/index.html`（桌面端=插件端），写死的检查就会报「面板不存在」，
+/// 而实际上面板好好的。探针是通用件（要验任意插件），所以改成读声明。
+fn panel_entry_exists(pdir: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(pdir.join("manifest.json")) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    v["panels"]
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|p| p["entry"].as_str())
+        .map(|e| pdir.join(e).exists())
+        .unwrap_or(false)
+}
+
 /// 代码从哪儿来。形态自身的那几条判据跟着它走。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -99,7 +119,7 @@ pub fn run(origin: Origin, data_dir: &Path, plugin_id: Option<&str>) -> bool {
                 "origin": match origin { Origin::Installed => "installed", Origin::Embedded => "embedded" },
                 "pluginsDir": pdir.to_string_lossy(),
                 "manifest": pdir.join("manifest.json").exists(),
-                "panel": pdir.join("webui").join("panel.html").exists(),
+                "panel": panel_entry_exists(&pdir),
             }
         }),
     );

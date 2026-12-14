@@ -63,7 +63,8 @@ if (MUTATE && !["no-fixture", "broken-panel"].includes(MUTATE)) {
   process.exit(2);
 }
 const INSTALL_PROBE = join(REPO, "rust/target/debug/examples", WIN ? "note_install_probe.exe" : "note_install_probe");
-const NOTE_PANEL = join(NOTE, "rust/note-plugin/webui/panel.html");
+// D124：桌面端=插件端，界面只有一份 webui/index.html
+const NOTE_PANEL = join(NOTE, "rust/note-plugin/webui/index.html");
 const NOTE_PACK = join(NOTE, "tooling/pack-plugin.sh");
 const NOTE_CLI = join(NOTE, "rust/target/debug", WIN ? "note-cli.exe" : "note-cli");
 // 包打在系统临时目录：装的是**打包脚本产出的真包**，不是这里现拼的一份。
@@ -392,14 +393,16 @@ if (MUTATE === "broken-panel") {
   // 数据还在库里，但界面什么都不该画出来 —— 「画出第一条」必须红。
   // 改成装完之后替换（而不是换打包源），是因为包现在由插件自己的脚本产出，
   // 在验证脚本里改打包输入等于又造了一份「不是真包」的包。
-  const installed = join(DIR, "plugins", "landc.note", "webui", "panel.html");
+  const installed = join(DIR, "plugins", "landc.note", "webui", "index.html");
   const original = readFileSyncText(installed);
+  // 新界面把桥封进了 call(method, params)，所以替换的是 `call('note.list')`
+  // 而不是旧的 `bridge.plugin.invoke('note.list', {})`。
   const mutated = original.replace(
-    "bridge.plugin.invoke('note.list', {})",
-    "Promise.resolve({ ok: true, data: { items: [] } })",
+    "call('note.list')",
+    "Promise.resolve({ items: [] })",
   );
   if (mutated === original) {
-    console.error("变异注入失败：已安装的 panel.html 里找不到要替换的调用（写法变了就改这里）");
+    console.error("变异注入失败：已安装的 index.html 里找不到 call('note.list')（写法变了就改这里）");
     await cleanup(2);
   }
   writeFileSync(installed, mutated, "utf8");
