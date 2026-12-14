@@ -88,6 +88,7 @@ body {
    原来是深色侧栏，与 Note 的三栏不同形。改成纸白/夜墨 + 一根 line 分隔，
    选中态统一为「3px accent 竖条 + accentSoft 底」—— 与共享库 InkListTile 同形态。 */
 .sidebar {
+  position: relative;
   width: 240px;
   background: var(--panel);
   color: var(--text);
@@ -95,6 +96,26 @@ body {
   flex-direction: column;
   flex-shrink: 0;
   border-right: 1px solid var(--line);
+}
+
+/* 侧边栏拖宽手柄（D128）：6px 命中区，压在右边框上，平时只有 1px 亮线。
+   为什么宽度不写在 CSS 里：它是用户偏好，由 App 用 inline style 给
+   （默认 240，见 .sidebar 的 width，inline 会盖掉它）。 */
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 20;
+  background: transparent;
+  transition: background 120ms;
+}
+.sidebar-resizer:hover,
+.sidebar-resizer.dragging {
+  background: var(--accent, #3f6f6a);
+  opacity: 0.5;
 }
 
 .sidebar-logo {

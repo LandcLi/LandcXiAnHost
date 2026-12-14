@@ -86,6 +86,13 @@ export interface SettingView {
   value: unknown
 }
 
+// ---- 宿主界面偏好（D128）：与插件无关，存 ui-prefs.json ----
+// 注意：这是「宿主长什么样」，不是「插件怎么跑」（后者在 plugin-prefs.json，按插件 id 索引）。
+export interface UiPrefs {
+  panelHeight?: number | null
+  sidebarWidth?: number | null
+}
+
 // 详情页：依赖项解析
 export interface DependencyInfo {
   id: string
@@ -243,6 +250,10 @@ export const api = {
     invoke('host_shell_get_plugin_settings', { id }),
   setPluginSetting: (id: string, key: string, value: unknown): Promise<unknown> =>
     invoke('host_shell_set_plugin_setting', { id, key, value }),
+  /** 宿主界面偏好：启动时读一次，拖拽结束时写一次（拖的过程每帧写盘会卡） */
+  getUiPrefs: (): Promise<UiPrefs> => invoke('host_shell_get_ui_prefs'),
+  setUiPrefs: (patch: UiPrefs): Promise<UiPrefs> =>
+    invoke('host_shell_set_ui_prefs', { patch }),
   statusItemClick: (pluginId: string, itemId: string): Promise<unknown> =>
     invoke('host_shell_status_bar_click', { pluginId, itemId }),
   getPluginPanelHtml: (pluginId: string, panelId: string): Promise<string> =>

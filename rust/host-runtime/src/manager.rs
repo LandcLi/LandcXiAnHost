@@ -216,6 +216,23 @@ pub struct PluginPrefs {
     pub auto_load: Option<bool>,
 }
 
+/// 宿主自己的界面偏好（D128）：面板高度、侧边栏宽度。
+///
+/// 为什么不塞进 `plugin-prefs.json`：那份是「**每个插件**怎么跑」（autoLoad），按插件 id 索引；
+/// 这份是「**宿主**长什么样」，与插件无关。混在一起会出现
+/// 「删掉这个插件，我的面板高度也跟着没了」。
+///
+/// 存原始值不存"夹过的值"：窗口大小会变，今天合法的 600 明天可能超出小窗口，
+/// 由前端应用时按当前窗口再夹一次才是对的。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
+}
+
 /// 独立窗口 / 嵌入打开都要求 `manifest.entry` 是**能被浏览器当页面打开**的文件。
 ///
 /// 同一个字段在不同地方被当成两样东西：`plugin://` 协议与嵌入打开把它当 HTML 入口，
@@ -1000,6 +1017,48 @@ impl PluginManager {
         }
     }
 
+    // ---------- 宿主的界面偏好（ui-prefs.json，D128） ----------
+
+    fn ui_prefs_path(&self) -> PathBuf {
+        self.data_root.join("ui-prefs.json")
+    }
+
+    /// 读界面偏好。文件不存在或坏了都当空 —— 偏好丢了不该让宿主起不来。
+    pub fn ui_prefs(&self) -> UiPrefs {
+        fs::read_to_string(self.ui_prefs_path())
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// 写（合并）。只校验给出的字段，没给的保持原值。
+    ///
+    /// 范围在这里卡死，前端拖拽时的 `Math.max/min` 只是"手感"（不让指针拖到负数），
+    /// 真正的边界属于宿主 —— 否则一个坏前端就能把这个值写成 100000。
+    pub fn set_ui_prefs(&self, patch: UiPrefs) -> Result<UiPrefs, String> {
+        if let Some(h) = patch.panel_height {
+            if !(120..=2000).contains(&h) {
+                return Err(format!("面板高度 {h} 超出 120..2000"));
+            }
+        }
+        if let Some(w) = patch.sidebar_width {
+            if !(160..=800).contains(&w) {
+                return Err(format!("侧边栏宽度 {w} 超出 160..800"));
+            }
+        }
+        let mut cur = self.ui_prefs();
+        if patch.panel_height.is_some() {
+            cur.panel_height = patch.panel_height;
+        }
+        if patch.sidebar_width.is_some() {
+            cur.sidebar_width = patch.sidebar_width;
+        }
+        let json = serde_json::to_string_pretty(&cur).unwrap_or_else(|_| "{}".to_string());
+        let _ = fs::write(self.ui_prefs_path(), json);
+        eprintln!("[manager] 界面偏好已保存：{:?}", cur);
+        Ok(cur)
+    }
+
     // ---------- 配置 ----------
 
     pub fn config_get(&self, id: &str) -> serde_json::Value {
@@ -1631,6 +1690,70 @@ mod settings_tests {
             .unwrap();
         assert_eq!(v, serde_json::json!(1200), "设置必须落盘，否则重启就丢");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod ui_prefs_tests {
+    //! D128：界面偏好（面板高度 / 侧边栏宽度）。
+    //!
+    //! 要钉三件事：默认是空（前端自己定默认值）、写了能读回（重启不丢）、
+    //! 越界要拒（真正的边界在宿主，不在前端的 Math.min）。
+
+    use super::{PluginManager, UiPrefs};
+
+    fn setup(tag: &str) -> (std::path::PathBuf, PluginManager) {
+        let dir = std::env::temp_dir().join(format!("hr-uiprefs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mgr = PluginManager::headless_plain(dir.clone());
+        (dir, mgr)
+    }
+
+    #[test]
+    fn empty_by_default() {
+        let (dir, mgr) = setup("empty");
+        let p = mgr.ui_prefs();
+        assert_eq!(p.panel_height, None, "没存过就不该替用户决定高度");
+        assert_eq!(p.sidebar_width, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roundtrip_merge_and_survive_restart() {
+        let (dir, mgr) = setup("roundtrip");
+        mgr.set_ui_prefs(UiPrefs { panel_height: Some(520), sidebar_width: None })
+            .expect("520 在 120..2000 内");
+        // 只写另一个字段：前面那个不能被抹掉（合并语义）
+        mgr.set_ui_prefs(UiPrefs { panel_height: None, sidebar_width: Some(300) })
+            .expect("300 在 160..800 内");
+
+        let p = mgr.ui_prefs();
+        assert_eq!(p.panel_height, Some(520), "只写 sidebar 不该清掉 panel");
+        assert_eq!(p.sidebar_width, Some(300));
+
+        // 重启宿主 = 新 manager 读同一个目录
+        let mgr2 = PluginManager::headless_plain(dir.clone());
+        let p2 = mgr2.ui_prefs();
+        assert_eq!(p2.panel_height, Some(520), "偏好必须落盘");
+        assert_eq!(p2.sidebar_width, Some(300));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn out_of_range_is_rejected() {
+        let (dir, mgr) = setup("range");
+        assert!(
+            mgr.set_ui_prefs(UiPrefs { panel_height: Some(50), sidebar_width: None }).is_err(),
+            "50 太矮，必须拒（前端的夹取只是手感）"
+        );
+        assert!(
+            mgr.set_ui_prefs(UiPrefs { panel_height: None, sidebar_width: Some(2000) }).is_err(),
+            "2000 太宽"
+        );
+        // 被拒的写入不该留痕
+        assert_eq!(mgr.ui_prefs().panel_height, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

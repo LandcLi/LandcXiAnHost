@@ -2,7 +2,7 @@
 // 对应 Electron 版 ipc.ts 的 ipcMain.handle
 
 use crate::loader::InvokeEnvelope;
-use crate::manager::{PluginDetail, PluginManager, PluginSummary, SettingView};
+use crate::manager::{PluginDetail, PluginManager, PluginSummary, SettingView, UiPrefs};
 use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, State};
@@ -114,6 +114,28 @@ pub fn host_shell_set_plugin_setting(
 ) -> Result<serde_json::Value, String> {
     let mgr = state.lock().map_err(|_| "宿主状态已损坏".to_string())?;
     mgr.set_setting(&id, &key, value)
+}
+
+// ---------- 宿主界面偏好（D128：面板高度 / 侧边栏宽度） ----------
+
+/// 读界面偏好。没有就是默认（前端自己定默认值，宿主不替它决定"舒服"是多少）。
+#[tauri::command]
+pub fn host_shell_get_ui_prefs(state: State<'_, Mutex<PluginManager>>) -> UiPrefs {
+    state
+        .lock()
+        .map(|m| m.ui_prefs())
+        .unwrap_or_default()
+}
+
+/// 写界面偏好（合并式）。只在拖拽结束时调 —— 拖动过程中每帧写盘会让 SMB 上的
+/// 界面卡顿，而且中途的高度本来也不值得存。
+#[tauri::command]
+pub fn host_shell_set_ui_prefs(
+    state: State<'_, Mutex<PluginManager>>,
+    patch: UiPrefs,
+) -> Result<UiPrefs, String> {
+    let mgr = state.lock().map_err(|_| "宿主状态已损坏".to_string())?;
+    mgr.set_ui_prefs(patch)
 }
 
 /// 用户点击状态栏项：路由到 plugin_invoke(plugin_id, command, {})

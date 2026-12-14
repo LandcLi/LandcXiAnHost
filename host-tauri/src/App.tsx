@@ -15,7 +15,8 @@ import {
   type Panel,
   type SidebarView,
   type ToolbarButton,
-  type SettingView
+  type SettingView,
+  type UiPrefs
 } from './api'
 import './styles.css'
 
@@ -91,6 +92,11 @@ export default function App() {
   // ② 形态（D125）：有值 = 本 exe 是「该插件的应用」，外壳白标并直接打开它。
   // 判定在后端（内嵌 + manifest 声明 app），前端不重复推导。
   const [shell, setShell] = useState<string | null>(null)
+  // 宿主界面偏好（D128）：面板高度/侧边栏宽度。存 ui-prefs.json，与插件无关。
+  const [uiPrefs, setUiPrefs] = useState<UiPrefs | null>(null)
+  const [sidebarWidth, setSidebarWidth] = useState<number>(240)
+  const [sidebarDragging, setSidebarDragging] = useState(false)
+  const sidebarWidthRef = useRef<number>(240)
 
   const refresh = useCallback(async () => {
     setPlugins(await api.getPlugins())
@@ -98,6 +104,46 @@ export default function App() {
   }, [])
 
   useEffect(() => { refresh() }, [refresh])
+
+  // 界面偏好：启动读一次（D128）。读不到就用默认值，不该因为偏好文件坏了起不来。
+  useEffect(() => {
+    let alive = true
+    api.getUiPrefs()
+      .then(p => {
+        if (!alive) return
+        setUiPrefs(p)
+        if (p.sidebarWidth) {
+          setSidebarWidth(p.sidebarWidth)
+          sidebarWidthRef.current = p.sidebarWidth
+        }
+      })
+      .catch(() => { if (alive) setUiPrefs({}) })
+    return () => { alive = false }
+  }, [])
+
+  // 侧边栏拖宽：与面板同一套做法，拖完才落盘。
+  useEffect(() => {
+    if (!sidebarDragging) return
+    const onMove = (e: MouseEvent) => {
+      // 160 太窄放不下笔记本树的第一层缩进，480 再宽就喧宾夺主
+      const next = Math.max(160, Math.min(e.clientX, 480))
+      setSidebarWidth(next)
+      sidebarWidthRef.current = next
+    }
+    const onUp = () => {
+      setSidebarDragging(false)
+      api.setUiPrefs({ sidebarWidth: sidebarWidthRef.current }).catch(() => {})
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    const prevSelect = document.body.style.userSelect
+    document.body.style.userSelect = 'none'
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      document.body.style.userSelect = prevSelect
+    }
+  }, [sidebarDragging])
 
   // ② 形态：白标 + 直接打开主插件（D125）。
   // 失败不静默：拿不到判定就按普通宿主走，用户仍能看到插件列表而不是白屏。
@@ -279,7 +325,21 @@ export default function App() {
       {/* 白标（②形态）：整个侧边栏不渲染 —— 插件管理、宿主标识、版本号对
           「一个应用」都是噪音。隐藏不卸载，是为了③形态（独立程序+模块导出）
           还可能需要宿主 UI。 */}
-      <aside className="sidebar" style={shell ? { display: 'none' } : undefined}>
+      <aside
+        className="sidebar"
+        style={{
+          ...(shell ? { display: 'none' } : {}),
+          width: sidebarWidth
+        }}
+      >
+        {/* 拖宽手柄：贴在侧边栏右缘，6px 命中区（视觉上只有 1px 亮线） */}
+        {!shell && (
+          <div
+            className={`sidebar-resizer${sidebarDragging ? ' dragging' : ''}`}
+            onMouseDown={e => { e.preventDefault(); setSidebarDragging(true) }}
+            title="拖动调整宽度"
+          />
+        )}
         <div className="sidebar-logo">
           <span className="logo-dot"></span>
           Landc XiAn
@@ -517,7 +577,13 @@ export default function App() {
         {/* 白标（②形态）下不挂底部面板：主插件已经用 entry 占满整个窗口，
             它的 panel 再渲染一遍就是同一份界面显示两次（实测截图里看得清清楚楚）。
             状态栏保留 —— 插件用它显示状态是合理的，不占主区域。 */}
-        {!shell && <PanelDock uiState={uiState} />}
+        {!shell && (
+          <PanelDock
+            uiState={uiState}
+            initialHeight={uiPrefs?.panelHeight ?? undefined}
+            onHeightCommit={h => { api.setUiPrefs({ panelHeight: h }).catch(() => {}) }}
+          />
+        )}
         <StatusBar uiState={uiState} onItemClick={handleStatusBarClick} />
       </div>
     </div>
@@ -526,13 +592,25 @@ export default function App() {
 
 // ===== 面板 dock 组件（UI 扩展点 - 阶段2） =====
 // VSCode 风格底部 dock：tab 头 + iframe 内容区
-function PanelDock({ uiState }: { uiState: UiState | null }) {
+function PanelDock({
+  uiState,
+  initialHeight,
+  onHeightCommit
+}: {
+  uiState: UiState | null
+  /** 上次存的偏好高度（D128）。没有就用面板声明的 defaultHeight。 */
+  initialHeight?: number
+  /** 拖拽结束才回调 —— 过程每帧写盘会在 SMB 上卡住界面 */
+  onHeightCommit?: (h: number) => void
+}) {
   const panels = uiState?.panels.panels ?? []
   const activeKey = uiState?.panels.active
   // 当前激活面板的 HTML（按 pluginId/panelId 缓存，切 tab 时拉取）
   const [panelHtml, setPanelHtml] = useState<Record<string, string>>({})
   const [loadingKey, setLoadingKey] = useState<string | null>(null)
-  const [dockHeight, setDockHeight] = useState<number>(280)
+  const [dockHeight, setDockHeight] = useState<number>(initialHeight ?? 280)
+  // 拖拽过程中读不到最新 state（effect 闭包会捕获旧值），用 ref 给 mouseup 用
+  const dockHeightRef = useRef<number>(initialHeight ?? 280)
   // 用户拖过之后就别再被 defaultHeight 覆盖 —— 否则一装新面板/一刷新，
   // 他刚调好的高度就跳回去了。
   const userResized = useRef(false)
@@ -548,11 +626,21 @@ function PanelDock({ uiState }: { uiState: UiState | null }) {
     ? Math.max(...panels.map(p => p.defaultHeight || 280), 200)
     : 280
 
+  // 偏好是异步到货的：PanelDock 挂载时 initialHeight 往往还是 undefined，
+  // 光靠 useState 初值会把 280 定死。到货后再应用一次。
+  useEffect(() => {
+    if (initialHeight && !userResized.current) {
+      setDockHeight(initialHeight)
+      dockHeightRef.current = initialHeight
+    }
+  }, [initialHeight])
+
   useEffect(() => {
     if (panels.length === 0) return
     if (userResized.current) return // 尊重用户拖出来的高度
+    if (initialHeight) return // 有存过的偏好就按偏好，不按插件声明的 defaultHeight
     setDockHeight(desiredHeight)
-  }, [desiredHeight, panels.length])
+  }, [desiredHeight, panels.length, initialHeight])
 
   // 拖拽调高：面板固定贴窗口底部，所以高度 = 窗口高 - 指针 Y。
   // 下限 120（再低连一行标题都放不下），上限 75% 窗口高（不能把主内容挤没）。
@@ -561,10 +649,16 @@ function PanelDock({ uiState }: { uiState: UiState | null }) {
     const onMove = (e: MouseEvent) => {
       const h = window.innerHeight - e.clientY
       const max = Math.round(window.innerHeight * 0.75)
-      setDockHeight(Math.max(120, Math.min(h, max)))
+      const next = Math.max(120, Math.min(h, max))
+      setDockHeight(next)
+      dockHeightRef.current = next
       userResized.current = true
     }
-    const onUp = () => setDragging(false)
+    const onUp = () => {
+      setDragging(false)
+      // 拖完才落盘（D128）：过程写盘太频繁，中途高度也不值得存
+      onHeightCommit?.(dockHeightRef.current)
+    }
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
     // 拖拽时禁止选中文本，否则会整页泛蓝
