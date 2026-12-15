@@ -12,7 +12,7 @@ use crate::host_api::HostApi;
 use crate::loader::{InvokeEnvelope, PluginLoader};
 use host_core::manifest::{
     current_platform, validate_manifest, ManifestError, PluginManifest, Presentation, SettingItem,
-    SettingKind,
+    SettingKind, SettingOption,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -122,6 +122,34 @@ pub struct PluginDetail {
 pub struct SettingView {
     pub item: SettingItem,
     pub value: serde_json::Value,
+}
+
+/// 把 `optionsFrom` 的返回（`{items:[{value,label}]}`）填进 `item.options`（D139）。
+///
+/// 纯函数：形状不对 / 空都**不动**（保留静态兜底）—— 动态选项失败不该让
+/// 设置页打不开，最差是退回到声明里写的静态选项。label 缺省用 value。
+fn apply_options_from(item: &mut SettingItem, data: Option<&serde_json::Value>) {
+    let Some(items) = data
+        .and_then(|d| d.get("items"))
+        .and_then(|x| x.as_array())
+    else {
+        return;
+    };
+    let opts: Vec<SettingOption> = items
+        .iter()
+        .filter_map(|it| {
+            let value = it.get("value")?.as_str()?.to_string();
+            let label = it
+                .get("label")
+                .and_then(|x| x.as_str())
+                .unwrap_or(value.as_str())
+                .to_string();
+            Some(SettingOption { value, label })
+        })
+        .collect();
+    if !opts.is_empty() {
+        item.options = opts;
+    }
 }
 
 /// 用户没改过、插件也没写 default 时，宿主该显示什么。
@@ -1098,14 +1126,23 @@ impl PluginManager {
         Ok(m.settings
             .iter()
             .map(|item| {
+                // D139：动态选项 —— `optionsFrom` 给一个插件方法名，调它取
+                // `{items:[{value,label}]}` 替换静态 options。失败（未加载/报错/空）
+                // 保留静态兜底（可能为空）—— 设置页不该因为选项拉不到就整个打不开。
+                let mut item = item.clone();
+                if let Some(from) = item.options_from.as_deref() {
+                    if !from.trim().is_empty() {
+                        let env = self.invoke(id, from, serde_json::json!({}));
+                        if env.ok {
+                            apply_options_from(&mut item, env.data.as_ref());
+                        }
+                    }
+                }
                 let value = cfg
                     .get(&item.key)
                     .cloned()
-                    .unwrap_or_else(|| effective_default(item));
-                SettingView {
-                    item: item.clone(),
-                    value,
-                }
+                    .unwrap_or_else(|| effective_default(&item));
+                SettingView { item, value }
             })
             .collect())
     }
@@ -1582,7 +1619,7 @@ mod settings_tests {
     //! 第三条尤其重要 —— 值写进 `config.json` 之后会被插件直接当真值用
     //! （`autoSaveMs` 就是保存延迟），所以「写进去但读不回」等于设置页在骗人。
 
-    use super::PluginManager;
+    use super::{apply_options_from, PluginManager, SettingItem, SettingKind, SettingOption};
 
     fn manifest() -> serde_json::Value {
         serde_json::json!({
@@ -1690,6 +1727,75 @@ mod settings_tests {
             .unwrap();
         assert_eq!(v, serde_json::json!(1200), "设置必须落盘，否则重启就丢");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// D139：动态选项的填充规则（纯函数）：正常替换、空/坏形状保留兜底、label 缺省用 value。
+    #[test]
+    fn options_from_replaces_options_only_with_valid_items() {
+        let mut item = SettingItem {
+            key: "nb".into(),
+            title: "默认笔记本".into(),
+            description: String::new(),
+            kind: SettingKind::Select,
+            default: serde_json::Value::Null,
+            min: None,
+            max: None,
+            options: vec![SettingOption { value: "a".into(), label: "A".into() }],
+            options_from: Some("note.notebook.options".into()),
+        };
+
+        let data = serde_json::json!({ "items": [
+            { "value": "nb1", "label": "工作" },
+            { "value": "nb2", "label": "生活" }
+        ]});
+        apply_options_from(&mut item, Some(&data));
+        assert_eq!(item.options.len(), 2);
+        assert_eq!(item.options[0].value, "nb1");
+        assert_eq!(item.options[0].label, "工作");
+
+        // 空 / 坏形状 / None → 都不动（保留兜底）
+        apply_options_from(&mut item, Some(&serde_json::json!({ "items": [] })));
+        assert_eq!(item.options.len(), 2, "空 items 不该清掉选项");
+        apply_options_from(&mut item, Some(&serde_json::json!({ "items": "x" })));
+        assert_eq!(item.options.len(), 2);
+        apply_options_from(&mut item, None);
+        assert_eq!(item.options.len(), 2);
+
+        // label 缺省用 value
+        let mut i2 = item.clone();
+        i2.options.clear();
+        apply_options_from(&mut i2, Some(&serde_json::json!({ "items": [{ "value": "v1" }] })));
+        assert_eq!(i2.options[0].label, "v1");
+    }
+
+    /// D139：插件没加载时 optionsFrom 调不到 → 设置页仍能打开（降级保留静态兜底）。
+    #[test]
+    fn options_from_degrades_when_plugin_not_loaded() {
+        let dir = std::env::temp_dir().join(format!("hr-optsfrom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pdir = dir.join("plugins").join("landc.demo2");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("manifest.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "id": "landc.demo2", "name": "Demo2", "version": "1.0.0",
+                "platforms": ["win32"], "entry": "webui/index.html",
+                "binary": { "win32": "demo2.dll" },
+                "settings": [
+                    { "key": "nb", "title": "默认笔记本", "type": "select",
+                      "optionsFrom": "note.notebook.options",
+                      "options": [{ "value": "fallback", "label": "兜底" }] }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mgr = PluginManager::headless_plain(dir.clone());
+        let items = mgr.settings_of("landc.demo2").expect("插件没加载也要能读设置");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].item.options.len(), 1, "保留静态兜底");
+        assert_eq!(items[0].item.options[0].value, "fallback");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
