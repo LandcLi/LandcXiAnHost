@@ -66,7 +66,7 @@ const INSTALL_PROBE = join(REPO, "rust/target/debug/examples", WIN ? "note_insta
 // D124：桌面端=插件端，界面只有一份 webui/index.html
 const NOTE_PANEL = join(NOTE, "rust/note-plugin/webui/index.html");
 const NOTE_PACK = join(NOTE, "tooling/pack-plugin.sh");
-const NOTE_CLI = join(NOTE, "rust/target/debug", WIN ? "note-cli.exe" : "note-cli");
+const NOTE_CLI = join(NOTE, "rust/target/debug/examples", WIN ? "note-ctl.exe" : "note-ctl");
 // 包打在系统临时目录：装的是**打包脚本产出的真包**，不是这里现拼的一份。
 const PLUGIN_ZIP = join(tmpdir(), "landc-note-window-verify.zip");
 
@@ -79,10 +79,10 @@ for (const [what, p] of [
   ["安装探针", INSTALL_PROBE],
   ["插件打包脚本", NOTE_PACK],
   ["note 面板 html", NOTE_PANEL],
-  ["note-cli", NOTE_CLI],
+  ["note-ctl", NOTE_CLI],
 ]) {
   if (!existsSync(p)) {
-    console.error(`找不到${what}：${p}\n先跑 tooling/check-desktop-host.sh，并构建 LandcNote 的 note-cli`);
+    console.error(`找不到${what}：${p}\n先跑 tooling/check-desktop-host.sh，并构建 LandcNote 的 note-ctl（cargo build -p core-note --example note-ctl）`);
     process.exit(2);
   }
 }

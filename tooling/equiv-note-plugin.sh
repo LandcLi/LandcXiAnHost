@@ -6,7 +6,7 @@
 # 只把两边对同一组动作的**可观察输出**归一化之后比较。
 #
 # 两个入口：
-#   A. 独立形态 —— `note-cli`（LandcNote 自己的 CLI）
+#   A. 独立形态 —— `note-ctl`（LandcNote 自己的 CLI）
 #   B. 插件形态 —— 宿主 `PluginInstance::load` 加载 `note_plugin.dll` 再 invoke
 #
 # 归一化掉的东西（都是「实现细节，不是行为」）：
@@ -41,9 +41,9 @@ trap 'rm -rf "$W" 2>/dev/null || true' EXIT
 
 echo "== 1. 编两个入口 =="
 # A：CLI（LandcNote 的 workspace，含 note-plugin 的 dll）
-( cd "$NOTE/rust" && cargo build --offline -q -p note-cli -p note-plugin ) || {
-  echo "编 note-cli / note-plugin 失败" >&2; exit 2; }
-CLI="$NOTE/rust/target/debug/note-cli"
+( cd "$NOTE/rust" && cargo build --offline -q -p core-note --example note-ctl && cargo build --offline -q -p note-plugin ) || {
+  echo "编 note-ctl / note-plugin 失败" >&2; exit 2; }
+CLI="$NOTE/rust/target/debug/examples/note-ctl"
 [ -x "$CLI" ] || CLI="$CLI.exe"
 DLL=""
 for cand in "$NOTE/rust/target/debug/note_plugin.dll" "$NOTE/rust/target/debug/libnote_plugin.so" \
@@ -51,7 +51,7 @@ for cand in "$NOTE/rust/target/debug/note_plugin.dll" "$NOTE/rust/target/debug/l
   [ -f "$cand" ] && DLL="$cand" && break
 done
 [ -n "$DLL" ] || { echo "没找到 note_plugin 的 cdylib 产物（crate-type 改过？）" >&2; exit 2; }
-ok "note-cli 与 note_plugin 都已产出"
+ok "note-ctl 与 note_plugin 都已产出"
 
 # B：宿主的探针
 ( cd "$ROOT/rust" && cargo build --offline -q --example note_plugin_probe ) || {
@@ -66,7 +66,7 @@ mkdir -p "$W/plug-data"
   echo "探针失败：" >&2; cat "$W/plug.err" >&2; exit 2; }
 ok "宿主加载并调用完成（$(wc -l < "$W/plug.jsonl" | tr -d ' ') 步）"
 
-echo "== 3. 独立入口（note-cli） =="
+echo "== 3. 独立入口（note-ctl，core-note 的 example 夹具） =="
 DB="$W/cli/n.json"
 "$CLI" --json --db "$DB" stats > "$W/cli-before.json" 2>/dev/null
 "$CLI" --json --db "$DB" add --body @- -- 第一条 <<< "甲" > /dev/null 2>&1
@@ -74,7 +74,7 @@ DB="$W/cli/n.json"
 "$CLI" --json --db "$DB" stats > "$W/cli-after.json" 2>/dev/null
 "$CLI" --json --db "$DB" search 条 > "$W/cli-list.json" 2>/dev/null
 "$CLI" --json --db "$DB" tasks > "$W/cli-tasks-before.json" 2>/dev/null
-"$CLI" --json --db "$DB" task add -- 差分待办 > /dev/null 2>&1
+"$CLI" --json --db "$DB" task-add 差分待办 > /dev/null 2>&1
 "$CLI" --json --db "$DB" tasks > "$W/cli-tasks-after.json" 2>/dev/null
 "$CLI" --json --db "$DB" nope > "$W/cli-unknown.json" 2>/dev/null
 ok "CLI 步骤执行完成"
