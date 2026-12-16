@@ -825,7 +825,7 @@ impl PluginManager {
         // 加载成功后注册跨插件调用路由（host_api.plugin_handlers 表）
         let fn_invoke_ptr = loader.fn_invoke_ptr();
         self.host_api
-            .register_plugin_handler(id, fn_invoke_ptr, manifest.requires.clone());
+            .register_plugin_handler(id, fn_invoke_ptr);
         eprintln!("[manager] 插件 {} 已注册跨插件调用路由", id);
 
         // 静态声明的 UI 元素自动注册：

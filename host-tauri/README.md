@@ -252,7 +252,7 @@ int    plugin_dispose();
 - 单元/集成测试 **16 条** ✅（2026-12-09）：2 条走 `HostApi::call` 验「票拦住 manifest
   允许的写、而且被拒的写真的没落盘」；1 条走 `mgr.invoke` 验业务方法
   （`TICKET_NOT_COVERED` / `TICKET_UNMAPPED` / 放行三个方向）；1 条用**桩函数指针**
-  验跨插件 `plugin.call` 叠加被调方 `requires`；5 条验命令行 → 身份（不带票 = system /
+  验跨插件 `plugin.call` 叠加被调方 `requires`（D147：票/requires 已删）；5 条验命令行 → 身份（不带票 = system /
   带票没公钥 / 空票 / 公钥非法 / `@文件` 读不到）；其余是卸载提示文案与入口文案。
 - `--e2e` 无头自测 **50/50** ✅（install → 授权闸门 → libloading → host_call 反向链路 →
   撤销即停实例 → kv 落盘/读回 → 升级变宽权限后旧授权不顶用 → 依赖保护 → 卸载清记录）。

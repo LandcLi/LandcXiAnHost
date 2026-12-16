@@ -43,17 +43,13 @@ pub type PluginInvokeFn = unsafe extern "C" fn(*const c_char, *const c_char, *mu
 pub struct PluginHandler {
     pub fn_invoke: PluginInvokeFn,
     pub buf: Mutex<Vec<u8>>,
-    /// **被调方**的票要求（`manifest.requires`）。注册时抄一份，因为
-    /// `plugin_op` 在插件线程里跑，不该再回头读磁盘上的 manifest。
-    pub requires: std::collections::BTreeMap<String, String>,
 }
 
 impl PluginHandler {
-    fn new(fn_invoke: PluginInvokeFn, requires: std::collections::BTreeMap<String, String>) -> Self {
+    fn new(fn_invoke: PluginInvokeFn) -> Self {
         Self {
             fn_invoke,
             buf: Mutex::new(vec![0u8; 64 * 1024]),
-            requires,
         }
     }
 
@@ -177,14 +173,9 @@ impl HostApi {
     }
 
     /// 注册跨插件调用句柄（PluginManager.ensure_loaded 成功后调）。
-    /// `requires` 是被调方的票要求 —— 传进来而不是回头读：这条路径在插件线程里跑。
-    pub fn register_plugin_handler(
-        &self,
-        plugin_id: &str,
-        fn_invoke: PluginInvokeFn,
-        requires: std::collections::BTreeMap<String, String>,
-    ) {
-        let handler = Arc::new(PluginHandler::new(fn_invoke, requires));
+    /// D147：原 `requires`（票的被调方要求）随票清掉，句柄现在只带调用指针。
+    pub fn register_plugin_handler(&self, plugin_id: &str, fn_invoke: PluginInvokeFn) {
+        let handler = Arc::new(PluginHandler::new(fn_invoke));
         self.plugin_handlers.lock().unwrap().insert(plugin_id.to_string(), handler);
     }
 

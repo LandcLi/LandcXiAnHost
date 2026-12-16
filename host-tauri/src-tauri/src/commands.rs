@@ -604,9 +604,8 @@ fn e2e_fixture_zip_with(
     // 默认只声明 fs.write：这样 `relay:fs.write` 该放行、`relay:fs.read`
     // 该被拒 —— 一条声明能同时验闸门的两个方向。
     let manifest = format!(
-        // `requires`：带票的调用方要调 `echo`，票上必须有 `demo:read`（D101）。
-        // 夹具里写上它，是为了让「票真的拦在 mgr.invoke 上」这件事能走真路径验。
-        r#"{{"id":"{id}","name":"E2E Echo","version":"{version}","platforms":["{platform}"],"entry":"{bin}","binary":{{"{platform}":"{bin}"}},"permissions":{perms_json},"requires":{{"echo":"demo:read"}}}}"#
+        // D147：`requires`（票的被调方要求）已随票删 —— 夹具不再写它。
+        r#"{{"id":"{id}","name":"E2E Echo","version":"{version}","platforms":["{platform}"],"entry":"{bin}","binary":{{"{platform}":"{bin}"}},"permissions":{perms_json}}}"#
     );
 
     let zip = std::env::temp_dir().join(format!(
