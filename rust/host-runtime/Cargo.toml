@@ -31,7 +31,6 @@ url = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 arboard = "3"
 ureq = { version = "2", features = ["json"] }
-kit-ticket = { path = "../../../LandcClientFrame/rust/kit-ticket" }
 # 编译期内嵌插件：只在对应 feature 开启时编。
 # 路径从 host-runtime 出发：../../ = LandcXiAnHost，../../../ = repos。
 note-plugin = { path = "../../../LandcNote/rust/note-plugin", optional = true }

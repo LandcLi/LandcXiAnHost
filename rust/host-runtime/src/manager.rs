@@ -1021,23 +1021,6 @@ impl PluginManager {
         if let Err(e) = self.ensure_loaded(id) {
             return InvokeEnvelope { ok: false, data: None, error: Some(crate::loader::InvokeError { code: "LOAD_ERROR".into(), message: e }) };
         }
-        // 身份闸门（D101）：插件**业务方法**不走 `host_call`，所以票在那儿判不到。
-        // 不收这一道，一张只读票照样能 `note.add` —— 而整个「带票」的意义就没了。
-        // 读 manifest 失败不该拦住调用（那是另一条链路的错误），所以只在读得到时判。
-        if let Ok(m) = self.get_manifest(id) {
-            let caller = self.host_api.caller();
-            if let Err(d) = host_core::perm::gate_plugin_invoke(&caller, &m.requires, method) {
-                eprintln!("[invoke] 被身份闸门拒：{id}.{method} → {}", d.code());
-                return InvokeEnvelope {
-                    ok: false,
-                    data: None,
-                    error: Some(crate::loader::InvokeError {
-                        code: d.code().into(),
-                        message: d.message(),
-                    }),
-                };
-            }
-        }
         let mut loaders = self.loaders.lock().unwrap();
         match loaders.get_mut(id) {
             Some(loader) => loader.invoke(method, params),

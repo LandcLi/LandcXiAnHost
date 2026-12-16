@@ -44,13 +44,6 @@ libloading = "0.8"
 dirs = "5"
 http = "1"
 url = "2"
-# 票的解析/验签：与 host-core 用的是同一个库，宿主不自己验一遍。
-# `--ticket` / `--pubkey` 这两个参数需要它（`ed25519::Verifier`）。
-kit-ticket = { path = "../../../LandcClientFrame/rust/kit-ticket" }
-
-[dev-dependencies]
-# 测试要自己拼一张票并「签」它（玩具验签器），base64 只在这里用。
-base64 = "0.22"
 
 [profile.release]
 panic = "abort"

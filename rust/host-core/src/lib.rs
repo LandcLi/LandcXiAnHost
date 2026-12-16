@@ -28,7 +28,6 @@ pub mod manifest;
 pub mod path;
 pub mod perm;
 pub mod plugin;
-pub mod revocation;
 
 pub use grant::{Consent, Grant, GrantStore};
 pub use hostcall::{CoreHost, FsHost, HostCallError, KvHost, LocalHosts};

@@ -136,31 +136,6 @@ else
   echo "跳过（未设 LANDC_ARTIFACTS=1）：这步要 LandcNote 仓在同一层目录。"
 fi
 
-echo "== 7/8 身份解析：真 ed25519 / @文件 / 撤销表（兄弟仓在就跑） =="
-# 要 `LandcNote` 的 `ticket-issue`（签发在控制平面，宿主不自己造第二把钥匙），
-# 跨仓所以默认「兄弟仓在就跑、不在就跳过」。关掉：LANDC_IDENTITY=0。
-if [ "${LANDC_IDENTITY:-1}" = "0" ]; then
-  echo "跳过（LANDC_IDENTITY=0）"
-elif [ ! -d "$REPO/../LandcNote" ]; then
-  echo "跳过（找不到 $REPO/../LandcNote）"
-else
-  bash "$REPO/tooling/check-identity-cli.sh" || exit 1
-fi
-
-echo "== 8/8 票一致性：同一张票，CLI 与插件同结论（兄弟仓在就跑） =="
-# 守 D104 的尾巴：三张表（CLI `requirements()` / 插件 `manifest.requires` /
-# 宿主 `action_of`）此前只靠人逐条对，`05-protocol-v1.md` 待复核第 4 条写着
-# 「仍没有自动比对」。这一步**不比表，比行为**：同一张票喂两条路径，结论必须一样。
-# 两种变异（把写换成别的资源 / 换成读）各自必须让它分叉，否则判据无效。
-# 关掉：LANDC_TICKET_PARITY=0。
-if [ "${LANDC_TICKET_PARITY:-1}" = "0" ]; then
-  echo "跳过（LANDC_TICKET_PARITY=0）"
-elif [ ! -d "$REPO/../LandcNote" ]; then
-  echo "跳过（找不到 $REPO/../LandcNote）"
-else
-  bash "$REPO/tooling/check-ticket-parity.sh" || exit 1
-fi
-
 echo
 echo "全部通过。注意口径：无头自测 ≠ 界面可用（窗口那一半见第 5 步）；"
 echo "三种产物的**行为**等价见第 6 步（默认跳过，要 LANDC_ARTIFACTS=1）；"

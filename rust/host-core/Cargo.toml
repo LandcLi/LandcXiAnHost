@@ -16,10 +16,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # 「tmp + rename」，没有 fsync（D030 的教训）、没有备份、没有 `.tmp` 残留清理 ——
 # 磁盘满那次的具体表现就是残留的 0 字节 `.tmp` 让库变成永久只读。
 kit-store = { path = "../../../LandcClientFrame/rust/kit-store" }
-# 票的验证（D095 的第二条闸门）。**和上面那条同样是「只有一份」**：
-# 验签、拒因、撤销语义都在 LandcClientFrame，宿主不自己写。
-# 带默认 feature（ed25519）—— 生产路径要真验签，玩具验签器只留在测试里。
-kit-ticket = { path = "../../../LandcClientFrame/rust/kit-ticket" }
 # 插件契约（C ABI 签名 / 缓冲区协议 / 信封 / 错误码 / manifest 结构）。
 # **只有一份**，在 Frame 里（D118）：插件作者与宿主依赖同一个 crate，不再各自手抄。
 # 宿主这里只做加载与调用，契约定义全部 use 自它。
