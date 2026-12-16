@@ -274,3 +274,29 @@ fn stat_has_mtime_ms_and_missing_is_zero() {
     assert_eq!(s0["mtimeMs"], 0, "不存在时 mtimeMs = 0（不报错）");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// D148：`fs.lock` / `fs.unlock`（O_EXCL `<名>.lock`）+ `write` 的 `backup: true`（轮换 `.bak`）。
+#[test]
+fn lock_unlock_and_backup_write() {
+    let d = tmp("lock-backup");
+    let h = FsHost::new(&d);
+
+    // write backup：第二次写把上一版轮换进 `.bak`
+    ok(h.dispatch("fs", "write", &json!({"path": "a.txt", "text": "v1"})));
+    ok(h.dispatch("fs", "write", &json!({"path": "a.txt", "text": "v2", "backup": true})));
+    assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "v2");
+    assert_eq!(std::fs::read_to_string(d.join("a.txt.bak")).unwrap(), "v1");
+    // 不带 backup 的写不产生 .bak
+    ok(h.dispatch("fs", "write", &json!({"path": "b.txt", "text": "x"})));
+    ok(h.dispatch("fs", "write", &json!({"path": "b.txt", "text": "y"})));
+    assert!(!d.join("b.txt.bak").exists(), "默认 fs.write 不该产生 .bak");
+
+    // lock：同一路径第二次应失败；unlock 后能再拿
+    ok(h.dispatch("fs", "lock", &json!({"path": "a.txt"})));
+    let e = err(h.dispatch("fs", "lock", &json!({"path": "a.txt"})));
+    assert_eq!(e.code, "LOCK_TIMEOUT", "{}", e.message);
+    ok(h.dispatch("fs", "unlock", &json!({"path": "a.txt"})));
+    ok(h.dispatch("fs", "lock", &json!({"path": "a.txt"})));
+    ok(h.dispatch("fs", "unlock", &json!({"path": "a.txt"})));
+    let _ = std::fs::remove_dir_all(&d);
+}

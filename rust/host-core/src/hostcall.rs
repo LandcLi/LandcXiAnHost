@@ -123,11 +123,29 @@ impl FsHost {
                     .get("text")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| HostCallError::new("BAD_PARAMS", "缺 text"))?;
-                // D144：原子写（tmp → fsync → rename → sync_dir），不再裸 std::fs::write。
-                // 实现只有一份，在 kit-store（write_text_atomic）。
-                kit_store::write_text_atomic(&abs, text)
-                    .map_err(|e| HostCallError::new("IO", format!("write: {e}")))?;
+                // D144：原子写（tmp → fsync → rename → sync_dir）。D148：`backup: true` 时
+                // 写前轮换 `<名>.bak`（同 kit 的 write_atomic 规则）—— note 的库要恢复用；
+                // 通用 fs 默认不带。实现只有一份，在 kit-store。
+                let backup = params.get("backup").and_then(|v| v.as_bool()).unwrap_or(false);
+                let r = if backup {
+                    kit_store::write_text_atomic_backup(&abs, text)
+                } else {
+                    kit_store::write_text_atomic(&abs, text)
+                };
+                r.map_err(|e| HostCallError::new("IO", format!("write: {e}")))?;
                 Ok(json!({ "written": true, "size": text.len() }))
+            }
+            // D148：跨 host_call 的文件锁（O_EXCL `<名>.lock`；不持 guard —— 插件显式 unlock）。
+            // 实现 = kit-store 的 lock_file（与本地 WriteLock 同一份：stale 10s 回收 + 2s 重试）。
+            "lock" => {
+                let abs = self.resolve(path_of("path")?)?;
+                kit_store::lock_file(&abs).map_err(|e| HostCallError::new("LOCK_TIMEOUT", format!("lock: {e}")))?;
+                Ok(json!({ "locked": true }))
+            }
+            "unlock" => {
+                let abs = self.resolve(path_of("path")?)?;
+                kit_store::unlock_file(&abs);
+                Ok(json!({ "unlocked": true }))
             }
             "list" => {
                 // 不给 path 就是数据目录根（插件列自己的文件不该还要写 "."）。
