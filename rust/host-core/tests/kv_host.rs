@@ -147,3 +147,25 @@ fn kv_save_leaves_backup() {
     assert_eq!(val(kv.dispatch("kv", "get", &json!({"key": "b"})))["value"], 2);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// D144：`kv.set` 带 `base` → 三向合并（base=上次读到的值），不是整体覆盖。
+#[test]
+fn set_with_base_three_way_merges_instead_of_clobbering() {
+    let d = tmp("kv-merge");
+    let kv = KvHost::new(&d);
+    val(kv.dispatch("kv", "set", &json!({"key": "cfg", "value": {"a": 1, "b": 2}})));
+    let base = json!({"a": 1, "b": 2});
+    // 另一端先改了 a
+    val(kv.dispatch("kv", "set", &json!({"key": "cfg", "value": {"a": 10, "b": 2}})));
+    // 我基于旧值改 b（a 没动）：不带 base 会把 a 改回 1；带 base 应合并两边的改
+    let r = val(kv.dispatch(
+        "kv",
+        "set",
+        &json!({"key": "cfg", "value": {"a": 1, "b": 20}, "base": base}),
+    ));
+    assert_eq!(r["merged"], true, "带 base 应走合并分支：{r}");
+    let got = val(kv.dispatch("kv", "get", &json!({"key": "cfg"})));
+    assert_eq!(got["value"]["a"], 10, "对方的改要保留：{got}");
+    assert_eq!(got["value"]["b"], 20, "我的改要生效：{got}");
+    let _ = std::fs::remove_dir_all(&d);
+}

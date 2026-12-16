@@ -123,11 +123,9 @@ impl FsHost {
                     .get("text")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| HostCallError::new("BAD_PARAMS", "缺 text"))?;
-                if let Some(p) = abs.parent() {
-                    std::fs::create_dir_all(p)
-                        .map_err(|e| HostCallError::new("IO", format!("建目录: {e}")))?;
-                }
-                std::fs::write(&abs, text)
+                // D144：原子写（tmp → fsync → rename → sync_dir），不再裸 std::fs::write。
+                // 实现只有一份，在 kit-store（write_text_atomic）。
+                kit_store::write_text_atomic(&abs, text)
                     .map_err(|e| HostCallError::new("IO", format!("write: {e}")))?;
                 Ok(json!({ "written": true, "size": text.len() }))
             }
@@ -263,6 +261,22 @@ impl KvHost {
                 }
                 let value = params.get("value").cloned().unwrap_or(Value::Null);
                 let mut obj = self.load();
+                // D144：给了 `base` 就做三向合并（base=上次读到的值；磁盘现值=current；mine=value）。
+                // 不给 base = 老语义：直接覆盖（对「重设一个标量」仍正确）。
+                if let Some(base) = params.get("base") {
+                    let current = obj.get(&key).cloned().unwrap_or(Value::Null);
+                    let (merged, report) = kit_store::merge_stores::<Value>(base, &value, &current)
+                        .map_err(|e| HostCallError::new("IO", format!("kv 合并: {e}")))?;
+                    obj.insert(key, merged);
+                    self.save(&obj)?;
+                    return Ok(json!({
+                        "set": true,
+                        "merged": true,
+                        "conflicts": report.conflicts.len(),
+                        "added": report.added,
+                        "removed": report.removed,
+                    }));
+                }
                 obj.insert(key, value);
                 self.save(&obj)?;
                 Ok(json!({ "set": true }))

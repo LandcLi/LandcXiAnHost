@@ -230,3 +230,29 @@ fn non_fs_methods_are_left_to_the_caller() {
     assert!(h.dispatch("fs", "list", &json!({})).is_some());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// D144：fs.write 是原子写（tmp → fsync → rename），且不产生 .bak（备份是库级语义）。
+#[test]
+fn write_is_atomic_and_leaves_no_tmp_or_bak() {
+    let d = tmp("write-atomic");
+    let h = FsHost::new(&d);
+    ok(h.dispatch("fs", "write", &json!({"path": "a.txt", "text": "one"})));
+    ok(h.dispatch("fs", "write", &json!({"path": "a.txt", "text": "two"})));
+    assert_eq!(
+        std::fs::read_to_string(d.join("a.txt")).expect("文件该在"),
+        "two"
+    );
+    let names: Vec<String> = std::fs::read_dir(&d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.ends_with(".tmp")),
+        "残留 tmp：{names:?}"
+    );
+    assert!(
+        names.iter().all(|n| !n.ends_with(".bak")),
+        "fs.write 不该留 .bak：{names:?}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
