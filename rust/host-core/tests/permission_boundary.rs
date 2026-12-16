@@ -46,3 +46,20 @@ fn system_caller_follows_manifest_permissions() {
         .expect_err("没声明 http 就该拒");
     assert_eq!(err.code(), "PERMISSION_DENIED", "{}", err.message());
 }
+
+/// D145：note-plugin 的 manifest.permissions.fs = ["own_data_dir"] ——
+/// 存储走 `host_call` 的 fs.stat / fs.read / fs.write，三个 op 都得过闸门。
+#[test]
+fn own_data_dir_allows_fs_read_write_stat() {
+    let p = perms(json!({ "fs": ["own_data_dir"], "ui": ["panel"] }));
+    for op in ["stat", "read", "write"] {
+        Caller::system()
+            .authorize(&p, &format!("fs.{op}"), &json!({}))
+            .unwrap_or_else(|d| panic!("fs.{op} 该放行：{} {}", d.code(), d.message()));
+    }
+    // 没声明的命名空间仍然拒（正对照：不是「有 fs 权限就全通」）
+    let d = Caller::system()
+        .authorize(&p, "http.get", &json!({"url": "https://example.com"}))
+        .expect_err("http 没声明就该拒");
+    assert_eq!(d.code(), "PERMISSION_DENIED");
+}

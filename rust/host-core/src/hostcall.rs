@@ -161,11 +161,21 @@ impl FsHost {
             "stat" => {
                 let abs = self.resolve(path_of("path")?)?;
                 let meta = std::fs::metadata(&abs);
+                // D145：加 mtimeMs —— 插件判断「库有没有被别的进程改过」要 (size, mtime)
+                // 两个维度（只看 size 会漏掉同长度改动，refresh 就永远不触发）。
+                let mtime_ms = meta
+                    .as_ref()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
                 Ok(json!({
                     "exists": meta.is_ok(),
                     "isFile": meta.as_ref().map(|m| m.is_file()).unwrap_or(false),
                     "isDir": meta.as_ref().map(|m| m.is_dir()).unwrap_or(false),
                     "size": meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    "mtimeMs": mtime_ms,
                 }))
             }
             _ => Err(HostCallError::new("UNKNOWN_OP", format!("未知 fs 操作: {op}"))),

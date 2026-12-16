@@ -256,3 +256,21 @@ fn write_is_atomic_and_leaves_no_tmp_or_bak() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// D145：`fs.stat` 带 `mtimeMs` —— 插件判断「库被别的进程改过没有」要 (size, mtime) 两个维度。
+#[test]
+fn stat_has_mtime_ms_and_missing_is_zero() {
+    let d = tmp("stat-mtime");
+    let h = FsHost::new(&d);
+    ok(h.dispatch("fs", "write", &json!({"path": "m.txt", "text": "a"})));
+    let s = ok(h.dispatch("fs", "stat", &json!({"path": "m.txt"})));
+    assert!(s["exists"].as_bool().unwrap());
+    assert!(
+        s["mtimeMs"].as_i64().unwrap_or(0) > 0,
+        "stat 要有 mtimeMs：{s}"
+    );
+    let s0 = ok(h.dispatch("fs", "stat", &json!({"path": "nope.txt"})));
+    assert_eq!(s0["exists"], false);
+    assert_eq!(s0["mtimeMs"], 0, "不存在时 mtimeMs = 0（不报错）");
+    let _ = std::fs::remove_dir_all(&d);
+}
