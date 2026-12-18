@@ -1,0 +1,29 @@
+[package]
+name = "landc-app"
+version = "0.1.0"
+description = "Landc 应用壳：把任意插件编译成它自己的桌面应用（D152）"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "landc-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+# 与宿主同一约定：开它才把 dist/ 编进 exe，而不是去连开发服务器。
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+url = "2"
+# 内嵌插件（主插件 + 依赖插件，D152）：embed-external 走生成的 embed/plugin::all()。
+host-runtime = { path = "../rust/host-runtime", features = ["embed-external"] }
+# manifest 契约类型（PluginManifest / hostedUi）
+host-core = { path = "../rust/host-core" }

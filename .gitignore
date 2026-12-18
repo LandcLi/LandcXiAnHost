@@ -46,3 +46,8 @@ desktop.ini
 
 # ===== 项目自测产物 =====
 *.peek-*
+
+# ===== 应用壳（D152）=====
+# tauri.conf.json 与 dist/ 由 LandcClientFrame/tooling/gen-app.sh 从插件 manifest 生成
+host-app/tauri.conf.json
+host-app/dist/

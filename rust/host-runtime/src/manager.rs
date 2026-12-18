@@ -974,6 +974,34 @@ impl PluginManager {
         (ok_count, fail_count, skip_count, failures)
     }
 
+    /// 应用壳（D152）：只加载**内嵌**的插件（主插件 + 依赖插件），
+    /// 不扫、不加载插件目录里别的已装插件 —— 应用就是「这一个插件」的产品，
+    /// 数据目录沿用了 XiAnHost 路径，那里可能还留着宿主装过的别的插件。
+    /// 返回 (成功, 失败, 失败明细)。
+    pub fn load_embedded(&self) -> (usize, usize, Vec<(String, String)>) {
+        let mut ok = 0usize;
+        let mut fail = 0usize;
+        let mut failures: Vec<(String, String)> = Vec::new();
+        for e in &self.embedded {
+            let id = match host_core::embedded::id_of(e.manifest_json) {
+                Ok(id) => id,
+                Err(err) => {
+                    fail += 1;
+                    failures.push(("<内嵌>".to_string(), err));
+                    continue;
+                }
+            };
+            match self.ensure_loaded(&id) {
+                Ok(()) => ok += 1,
+                Err(err) => {
+                    fail += 1;
+                    failures.push((id, err));
+                }
+            }
+        }
+        (ok, fail, failures)
+    }
+
     /// 卸载插件代码（dispose）。覆盖安装 / 卸载 / 撤销授权 时用。
     ///
     /// **依赖保护不在这里**：那条判据在 `host_core::install::uninstall`
@@ -1311,50 +1339,20 @@ impl PluginManager {
 ///
 /// 关于 origin：plugin:// 在 Windows WebView2 上重写为 http://plugin.localhost/，
 /// 这是 Tauri webview origin，__TAURI_INTERNALS__ 一定可用。
+/// 供应用壳等载体取同一份 `window.host` 桥脚本（D152）。
+pub fn bridge_script_for(plugin_id: &str) -> String {
+    build_plugin_bridge_script(plugin_id)
+}
+
+/// `window.host` 桥脚本的**单一来源**在 `plugin_bridge.js`（D152）：
+/// 运行时内嵌到插件窗口，以及应用壳构建时注入 dist —— 两处用同一份，不会分叉。
+const PLUGIN_BRIDGE_JS: &str = include_str!("plugin_bridge.js");
+
 fn build_plugin_bridge_script(plugin_id: &str) -> String {
     let pid_json = serde_json::to_string(plugin_id).unwrap_or_else(|_| "\"\"".into());
-    format!(
-        r#"(function() {{
-  console.log('[window] bridge script 启动 pluginId={pid});
-  var I = window.__TAURI_INTERNALS__;
-  if (!I || typeof I.invoke !== 'function') {{
-    console.error('[window] __TAURI_INTERNALS__ 不可用，window.host 桥无法建立');
-    return;
-  }}
-  var pluginId = {pid};
-  window.host = {{
-    plugin: {{
-      invoke: function(method, params) {{
-        return I.invoke('plugin_invoke', {{ pluginId: pluginId, method: method, params: params }});
-      }}
-    }},
-    config: {{
-      get: function() {{
-        return I.invoke('plugin_config_get', {{ pluginId: pluginId }});
-      }},
-      set: function(patch) {{
-        return I.invoke('plugin_config_set', {{ pluginId: pluginId, patch: patch }});
-      }},
-      getDataPath: function() {{
-        return I.invoke('plugin_config_get_data_path', {{ pluginId: pluginId }});
-      }}
-    }},
-    app: {{
-      getHostInfo: function() {{
-        return I.invoke('host_get_host_info');
-      }}
-    }},
-    notification: {{
-      show: function(title, body) {{
-        return I.invoke('notification_show', {{ title: title, body: body }});
-      }}
-    }}
-  }};
-  console.log('[window] window.host 桥已就绪 pluginId=' + pluginId);
-}})();
-"#,
-        pid = pid_json
-    )
+    PLUGIN_BRIDGE_JS
+        .replace("__PLUGIN_ID_JSON__", &pid_json)
+        .replace("__PLUGIN_ID__", plugin_id)
 }
 
 // ---------- 工具函数 ----------

@@ -25,15 +25,7 @@ use host_core::EmbeddedPlugin;
 // 两个 feature 同时开时只有一份 `all()` 能存在（否则重复定义），这里让通用路径说话。
 #[cfg(feature = "embed-external")]
 pub fn all() -> Vec<EmbeddedPlugin> {
-    vec![EmbeddedPlugin {
-        manifest_json: embed_plugin::MANIFEST_JSON,
-        files: embed_plugin::FILES,
-        abi: host_core::StaticAbi::v3(
-            embed_plugin::plugin_init_v3,
-            embed_plugin::plugin_invoke,
-            embed_plugin::plugin_dispose,
-        ),
-    }]
+    embed_plugin::all()
 }
 
 #[cfg(all(feature = "embed-note", not(feature = "embed-external")))]
