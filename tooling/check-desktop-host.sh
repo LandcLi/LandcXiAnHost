@@ -122,7 +122,7 @@ else
   echo "跳过（未设 LANDC_WINDOW_VERIFY=1）：这一步需要能渲染的桌面。"
 fi
 
-echo "== 6/8 三种产物：一条命令出三份 + 同一组判据比四种入口（可选） =="
+echo "== 6/8 两种产物：插件包 + 插件应用（可选；D152 去掉第三种形态） =="
 # 这步要 LandcNote 仓在同一层目录（跨仓），所以默认不跑。
 # 本机验证时：LANDC_ARTIFACTS=1 bash tooling/check-desktop-host.sh
 if [ "${LANDC_ARTIFACTS:-0}" = "1" ]; then
@@ -138,5 +138,5 @@ fi
 
 echo
 echo "全部通过。注意口径：无头自测 ≠ 界面可用（窗口那一半见第 5 步）；"
-echo "三种产物的**行为**等价见第 6 步（默认跳过，要 LANDC_ARTIFACTS=1）；"
+echo "两种产物的**行为**等价见第 6 步（默认跳过，要 LANDC_ARTIFACTS=1）；"
 echo "身份解析见第 7 步（兄弟仓在就跑）；票在两条路径上的口径见第 8 步。"

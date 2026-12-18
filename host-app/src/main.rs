@@ -237,6 +237,31 @@ fn run_self_test(argv: &[String]) -> bool {
     ok
 }
 
+/// 把主窗口收敛到当前显示器**工作区**内（D152）：manifest 的 `window` 是 CSS 逻辑尺寸，
+/// 在高 DPI 屏上（如 4K@200% 逻辑宽仅 1280）1280×820 会高过工作区 —— 窗口底部落到任务栏
+/// 下面，应用自己的 UI（比如托管 UI 的浮钮）看不到。居中 + 按工作区留边距缩小。
+fn clamp_window_to_work_area(win: &tauri::WebviewWindow) {
+    let Ok(Some(mon)) = win.current_monitor() else { return };
+    let scale = mon.scale_factor();
+    let wa = mon.work_area().size;
+    let avail_w = wa.width as f64 / scale;
+    let avail_h = wa.height as f64 / scale;
+    let desired = main_manifest()
+        .window
+        .map(|w| (w.width, w.height))
+        .unwrap_or((1024.0, 720.0));
+    // 留边距（标题栏/边框由逻辑尺寸外的装饰另算；这里保守收 24 逻辑像素）
+    let max_w = (avail_w - 24.0).max(320.0);
+    let max_h = (avail_h - 24.0).max(200.0);
+    let w = desired.0.min(max_w);
+    let h = desired.1.min(max_h);
+    if (w - desired.0).abs() > 0.5 || (h - desired.1).abs() > 0.5 {
+        eprintln!("[app] 窗口收敛到工作区：{}×{} → {}×{}（工作区 {:.0}×{:.0}@{scale}x）", desired.0, desired.1, w, h, avail_w, avail_h);
+        let _ = win.set_size(tauri::LogicalSize::new(w, h));
+        let _ = win.center();
+    }
+}
+
 fn main() {
     eprintln!("[app] boot is_dev={}", tauri::is_dev());
     let argv: Vec<String> = std::env::args().collect();
@@ -262,6 +287,9 @@ fn main() {
                 eprintln!("[app] 加载失败明细：{failures:?}");
             }
             app.manage(manager);
+            if let Some(win) = app.get_webview_window("main") {
+                clamp_window_to_work_area(&win);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

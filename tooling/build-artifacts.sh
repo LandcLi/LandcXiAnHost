@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一条命令出三种产物 —— **不是第二份实现**，只是把「本仓 + LandcNote 这个插件」
+# 一条命令出两种产物（插件包 + 插件自己的应用）—— **不是第二份实现**，只是把「本仓 + LandcNote 这个插件」
 # 交给契约仓的通用构建器（D119）。
 #
 #   bash tooling/build-artifacts.sh [输出目录] [--release]
@@ -22,7 +22,7 @@
 #
 # ## 它仍然守着的那个口径
 #
-# 这条命令只负责把三份产物**做出来**并各自真跑一次；三种产物之间**行为等价**的判据
+# 这条命令只负责把两份产物**做出来**并各自真跑一次（D152：没有第三种形态）；
 # 只有一处，在 `tooling/equiv-note-plugin.sh`。混进来会让「构建」和「等价」互相掩护。
 
 set -uo pipefail
@@ -34,7 +34,7 @@ NOTE="${LANDCNOTE_REPO:-$HOST/../LandcNote}"
 
 if [ ! -f "$FRAME/tooling/build-artifacts.sh" ]; then
   echo "找不到契约仓的通用构建器：$FRAME/tooling/build-artifacts.sh" >&2
-  echo "  三形态构建规则在 LandcClientFrame（D119「每类规则只允许一个实现」）。" >&2
+  echo "  构建规则在 LandcClientFrame（D119「每类规则只允许一个实现」）。" >&2
   echo "  用 LANDCFRAME 指定它的位置。" >&2
   exit 2
 fi
