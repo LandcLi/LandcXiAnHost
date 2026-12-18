@@ -51,3 +51,5 @@ desktop.ini
 # tauri.conf.json 与 dist/ 由 LandcClientFrame/tooling/gen-app.sh 从插件 manifest 生成
 host-app/tauri.conf.json
 host-app/dist/
+
+host-app/gen/
