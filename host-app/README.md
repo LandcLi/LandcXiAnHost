@@ -57,6 +57,9 @@ manifest 声明，插件代码**不写任何形态判断**：
 `manifest.exports` 逐条调用，断言全部路由到（`NO_METHOD` 算失败）+ 入口已铺到
 `plugins/<id>/<entry>`，输出一行 JSON（`ok` / `exports` / `routed` / `entry`）。
 
+窗口模式也接受 `--data-dir <目录>`（D154）：不传仍沿用 XiAnHost 路径，传了只给
+端到端实测 / 隔离运行用 —— 同一份 exe、同一套逻辑，不碰真实笔记库。
+
 ## 已知边界
 
 - 窗口由 `tauri.conf.json`（生成）声明；启动后 `clamp_window_to_work_area` 会按当前显示器

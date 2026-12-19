@@ -144,7 +144,14 @@
               list.forEach(function (x) { localStorage.setItem(posKey(x), pos); });
             } catch (e) {}
           } else if (!cancelled) {
-            openDialog(shadow, entries);
+            // D154：打开前重取一次托管状态。启动时那一份里动态选项（optionsFrom，
+            // 如「默认笔记本」）是旧快照 —— 运行期新建的笔记本不会出现在下拉里，
+            // 得重启才看得到。取不到就退回旧快照，不要把设置入口弄没。
+            I.invoke('hosted_ui_state').then(function (fresh) {
+              openDialog(shadow, (fresh && fresh.entries) || entries);
+            }).catch(function () {
+              openDialog(shadow, entries);
+            });
           }
         }
         btn.addEventListener('pointerup', function (ev) { finish(ev, false); });

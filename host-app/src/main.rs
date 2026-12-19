@@ -270,7 +270,11 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
-    let data_dir = default_data_dir();
+    // 默认沿用 XiAnHost 的数据目录；`--data-dir` 只给端到端实测/隔离运行用
+    // （同一份 exe、同一套逻辑，不碰用户真实笔记库）。
+    let data_dir = arg_value(&argv, "--data-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(default_data_dir);
     let _ = std::fs::create_dir_all(&data_dir);
 
     tauri::Builder::default()
