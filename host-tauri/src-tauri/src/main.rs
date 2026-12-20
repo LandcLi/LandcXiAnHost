@@ -109,6 +109,14 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
+    // D154：窗口模式同样接受 `--data-dir <目录>`（不传仍是 `%APPDATA%\landc.xian.host`）——
+    // 与 host-cli、host-app 一致；端到端实测可用隔离目录，不碰用户那套数据 + 授权。
+    let cli_data_dir: Option<String> = argv
+        .iter()
+        .position(|a| a == "--data-dir")
+        .and_then(|i| argv.get(i + 1))
+        .cloned();
+
     // context 先拿出来改配置：窗口参数（含 additionalBrowserArgs）在窗口建出来之前
     // 就已经定了，Builder 内部再改来不及。
     let mut context = tauri::generate_context!();
@@ -120,13 +128,17 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         // plugin:// 自定义协议：安全加载插件 webui 静态资源
         .register_uri_scheme_protocol("plugin", protocol::handler())
-        .setup(|app| {
+        .setup(move |app| {
             // 数据目录与窗口能力都由宿主给（D123）：运行时不再自己去问 tauri，
             // 于是同一份 manager 也能被 CLI 用（那边传 NoWindows + 同一个目录）。
-            let data_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("landc-xian-host"));
+            let data_dir = cli_data_dir
+                .as_ref()
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    app.path()
+                        .app_data_dir()
+                        .unwrap_or_else(|_| dirs::data_dir().unwrap_or_default().join("landc-xian-host"))
+                });
             let manager = manager::PluginManager::new(
                 Box::new(window::TauriWindows::new(app.handle().clone())),
                 data_dir,

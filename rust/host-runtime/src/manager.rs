@@ -1530,22 +1530,18 @@ fn inject_postmessage_bridge(html: &mut String, plugin_id: &str) {
     var p = pending[e.data.id];
     if (!p) return;
     delete pending[e.data.id];
-    // **两层 ok 不能混用**：`e.data.ok` 是 postMessage 这一层的（传没传到），
-    // 恒为 true；`plugin_invoke` 的业务信封还包了一层 {{ok,data,error}}，
-    // 它在 `e.data.data` 里。不分开判，插件 UI 拿到的永远是整个信封，
-    // 于是 `resp.serving` 这类字段全是 undefined —— 表现为「界面能画、点了没反应」。
+    // **两层 ok 不能混用**：`e.data.ok` 是 postMessage 这一层的（传没传到）；
+    // 业务结果原样放在 `e.data.data` 里 —— `plugin_invoke` 就是 {{ok,data,error}}
+    // 信封，`plugin_config_get` 就是配置对象。
+    //
+    // D155：这里**不解包、也不 reject**。之前把 plugin_invoke 解成 data 并转成
+    // reject，于是 iframe 里的 `window.host.plugin.invoke` 与独立窗口
+    // （plugin_bridge.js）和移动端（Dart 桥）的返回形状不一致：note / hello-plugin
+    // 这类按契约读 `resp.ok` / `resp.data` 的界面在宿主面板里直接报
+    // 「调用 note.list 失败」。三处桥统一为：resolve 原始返回值（信封），
+    // 由 UI 自己按 `env.ok` 判成功/失败。
     if (!e.data.ok) {{ p.reject(new Error(e.data.error || 'invoke failed')); return; }}
-    var payload = e.data.data;
-    if (p.api === 'plugin_invoke' && payload && typeof payload === 'object' && 'ok' in payload) {{
-      if (payload.ok === false) {{
-        var err = payload.error || {{}};
-        p.reject(new Error((err.code ? err.code + ': ' : '') + (err.message || 'invoke failed')));
-        return;
-      }}
-      p.resolve('data' in payload ? payload.data : null);
-      return;
-    }}
-    p.resolve(payload);
+    p.resolve(e.data.data);
   }});
   function call(api, args) {{
     return new Promise(function(resolve, reject) {{
