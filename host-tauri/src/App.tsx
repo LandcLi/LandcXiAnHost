@@ -576,8 +576,11 @@ export default function App() {
 
         {/* 白标（②形态）下不挂底部面板：主插件已经用 entry 占满整个窗口，
             它的 panel 再渲染一遍就是同一份界面显示两次（实测截图里看得清清楚楚）。
-            状态栏保留 —— 插件用它显示状态是合理的，不占主区域。 */}
-        {!shell && (
+            状态栏保留 —— 插件用它显示状态是合理的，不占主区域。
+            D156：非白标（①形态）下「嵌入打开」时也不挂底部面板 —— 否则同一份插件界面
+            在嵌入区和底部 dock 各画一遍，且 dock 吃掉高度（1024×720 实测嵌入 iframe
+            只有 381px，note 的 media query 退化成单栏）。返回列表后面板 dock 照常回来。 */}
+        {!shell && view.mode !== 'embed' && (
           <PanelDock
             uiState={uiState}
             initialHeight={uiPrefs?.panelHeight ?? undefined}

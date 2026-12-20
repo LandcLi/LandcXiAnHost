@@ -376,9 +376,13 @@ body {
 }
 
 .embed-content {
+  /* D156：.content 的 flex:1 已决定高度（main 余下全部区域）；原来写死
+     calc(100vh - 57px) 与实际顶栏高度（66px）不一致，嵌入打开时多出滚动/被 dock 挤半屏。
+     这里只保留铺满 + 不滚动。 */
   padding: 0;
   display: flex;
-  height: calc(100vh - 57px);
+  height: auto;
+  overflow: hidden;
 }
 .embed-iframe {
   flex: 1;
