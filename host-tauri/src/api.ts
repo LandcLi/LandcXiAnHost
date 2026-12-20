@@ -103,6 +103,8 @@ export interface CloudConfigView {
   hasSecret: boolean
   prefix: string
   pathStyle: boolean
+  autoUpload: boolean
+  autoUploadIntervalMinutes: number
 }
 
 export interface CloudConfigPatch {
@@ -114,6 +116,8 @@ export interface CloudConfigPatch {
   secretAccessKey?: string
   prefix?: string
   pathStyle?: boolean
+  autoUpload?: boolean
+  autoUploadIntervalMinutes?: number
 }
 
 export interface CloudTestResult {
@@ -135,8 +139,36 @@ export interface CloudUploadReport {
   failed: number
   bytes: number
   manifestKey: string
+  snapshotKey: string
+  /** manual / auto */
+  trigger: string
   error?: string | null
   failures: CloudFailure[]
+}
+
+export interface CloudSnapshot {
+  key: string
+  uploadedAtMs: number
+}
+
+export interface CloudRestoreFailure {
+  path: string
+  error: string
+}
+
+export interface CloudRestoreReport {
+  ok: boolean
+  atMs: number
+  durationMs: number
+  manifestKey: string
+  filesTotal: number
+  restored: number
+  unchanged: number
+  failed: number
+  bytes: number
+  backupDir?: string | null
+  error?: string | null
+  failures: CloudRestoreFailure[]
 }
 
 // 详情页：依赖项解析
@@ -335,5 +367,10 @@ export const api = {
     invoke('host_cloud_save_config', { patch }),
   getCloudState: (): Promise<CloudUploadReport | null> => invoke('host_cloud_get_state'),
   testCloud: (): Promise<CloudTestResult> => invoke('host_cloud_test'),
-  uploadCloud: (): Promise<CloudUploadReport> => invoke('host_cloud_upload')
+  uploadCloud: (): Promise<CloudUploadReport> => invoke('host_cloud_upload'),
+  getCloudRestoreState: (): Promise<CloudRestoreReport | null> => invoke('host_cloud_get_restore_state'),
+  listCloudSnapshots: (): Promise<CloudSnapshot[]> => invoke('host_cloud_list_snapshots'),
+  /** manifestKey 为空表示恢复最新清单 */
+  restoreCloud: (manifestKey?: string | null): Promise<CloudRestoreReport> =>
+    invoke('host_cloud_restore', { manifestKey: manifestKey ?? null })
 }

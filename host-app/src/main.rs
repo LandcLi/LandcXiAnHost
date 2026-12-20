@@ -285,6 +285,7 @@ fn main() {
             // 标题/尺寸/url 全来自 manifest；dist 副本里的 index.html 已注入
             // window.host 桥 + 托管 UI 脚本 —— 插件形态时没有这些，作者零分支代码）。
             let manager = PluginManager::new(Box::new(host_runtime::manager::NoWindows), data_dir.clone());
+            let _ = host_runtime::cloud::spawn_auto_uploader(data_dir.clone());
             let (ok, fail, failures) = grant_and_load_embedded(&manager);
             eprintln!("[app] 启动加载内嵌插件：成功 {ok}，失败 {fail}");
             if !failures.is_empty() {

@@ -141,8 +141,10 @@ fn main() {
                 });
             let manager = manager::PluginManager::new(
                 Box::new(window::TauriWindows::new(app.handle().clone())),
-                data_dir,
+                data_dir.clone(),
             );
+            // D159：自动上传后台线程（配置开启且到期时才真正发请求；失败也记状态）。
+            let _ = host_runtime::cloud::spawn_auto_uploader(data_dir.clone());
             // ② 形态判定（D125）：内嵌的主插件声明了 presentation=app → 外壳白标。
             // 打一行日志，否则「白标有没有生效」只能靠肉眼看侧边栏还在不在。
             match manager.app_shell() {
@@ -201,6 +203,9 @@ fn main() {
             commands::host_cloud_get_state,
             commands::host_cloud_test,
             commands::host_cloud_upload,
+            commands::host_cloud_get_restore_state,
+            commands::host_cloud_list_snapshots,
+            commands::host_cloud_restore,
         ])
         .run(context)
         .expect("error while running tauri application");

@@ -107,44 +107,69 @@ $CLI uninstall <id> [--force] [--purge-data]
 - CLI 与宿主**不是常驻共享内存**：两边都能改库，但一方的内存实例另一方看不到。
   桌面宿主在运行时，CLI 改授权后要么等宿主下次加载，要么在宿主里刷新。
 
-## 上云：对象存储备份（D158）
+## 上云：对象存储备份（D158/D159）
 
 宿主自带「上云」页（侧边栏 → 上云）与 CLI 命令，把本机 `plugin-data/` 下的插件用户数据
 （笔记、任务、插件偏好）快照上传到 **S3 兼容对象存储**（AWS S3 / Cloudflare R2 / MinIO /
-腾讯云 COS / 阿里云 OSS 的 S3 端点）。只上传 PUT 用到的协议面，不绑定任何厂商 SDK。
+腾讯云 COS / 阿里云 OSS 的 S3 端点）。协议面只做 PUT / GET / ListObjectsV2 与 SigV4，
+不绑定任何厂商 SDK。功能：上传快照、测试连接、自动定时上传、历史快照列表、校验后恢复。
 
 **上传范围与键布局**
 
 - 只上传 `<data_dir>/plugin-data/**`；插件二进制、manifest、宿主自己的 `cloud.json`（含凭证）不上传。
-- 跳过 `.lock` / `.tmp` 临时文件；`backup-manifest.json` 只有在全部文件成功后才会写出
-  （含 `schema` / `uploadedAtMs` / 文件列表与 sha256），避免出现「看起来完整、其实缺文件」的备份说明。
-- 对象键：`<prefix>/plugin-data/<插件id>/<相对路径>`，清单键：`<prefix>/backup-manifest.json`。
+- 跳过 `.lock` / `.tmp` 临时文件。
+- **内容寻址对象**：`<prefix>/objects/<sha256 前 2 位>/<sha256>`。同内容跨快照共享一份，
+  不同内容永不互相覆盖 —— 历史快照清单里的 `key` 始终指向当时的字节。
+- 每次全部文件成功后，先写 **历史快照清单** `<prefix>/manifests/<UTC 时间>.json`，再写
+  **最新清单** `<prefix>/backup-manifest.json`（两者内容相同：`schema=landc.xian.host.backup.v1`、
+  `files[{key,path,size,sha256}]`）。有失败不写任何清单，避免「看起来完整、实则缺文件」。
+- 不删除云端旧快照（要清理请用对象存储的生命周期规则，按需要配置）。
 
 **配置与记录**
 
-- `<data_dir>/cloud.json`：Endpoint / Region / Bucket / Access Key / Secret Key / Prefix / PathStyle。
-  凭证明文保存在本机，界面会提示；对外视图不返回 Secret（只回 `hasSecret`），留空保存不会清掉已存密钥。
-- `<data_dir>/cloud-state.json`：上次上传报告（成功与否、文件数、字节数、耗时、失败对象及原因、清单键）。
+- `<data_dir>/cloud.json`：Endpoint / Region / Bucket / Access Key / Secret Key / Prefix / PathStyle /
+  AutoUpload / AutoUploadIntervalMinutes（1–10080 分钟，默认 30）。凭证明文保存在本机，界面有提示；
+  对外视图不返回 Secret（只回 `hasSecret`），留空保存不会清掉已存密钥。
+- `<data_dir>/cloud-state.json`：上次上传报告（成功与否、手动/自动、文件数、字节数、耗时、失败对象及原因、
+  快照键与最新清单键）。
+- `<data_dir>/cloud-restore-state.json`：上次恢复报告（清单键、写回/未变/失败数、留底目录）。
+
+**自动上传**：桌面宿主与应用壳启动时各起一个后台线程（`cloud::spawn_auto_uploader`）；开启后
+每 5 秒检查一次，距上次尝试（无论成败，记在 `cloud-state.json`）达到间隔才执行下一次，
+不会每 5 秒打爆端点。同进程内的上传/恢复由互斥锁串行。
+
+**恢复（下载）**：
+
+- 从所选历史快照或最新清单恢复；先全部下载到暂存区，逐个校验 `size` 与 `sha256`，
+  **任何一个不符就中止且本机数据一字不动**。
+- 全部通过后，先把将被覆盖且内容确有变化的现有文件复制到
+  `<data_dir>/cloud-pre-restore-<时间>/plugin-data/...` 留底，再逐个原子写回（tmp + fsync + rename）。
+- 只覆盖/补充清单里的文件，**不删除**本机多出来的文件；恢复后请重启宿主，避免运行中的插件用内存旧数据覆盖回来。
+- 列举历史快照需要 ListBucket 权限；「恢复最新」与上传/测试不要求 ListBucket。
 
 **界面**（`host-tauri` 侧边栏「上云」）：填配置 → 保存 → 测试连接 → 上传到对象存储；
-测试连接是**真的往桶里 PUT 一个探测对象**（`.landc-probe.json`），只验上传用到的能力，
-不要求 ListBucket 权限。上传在后台线程执行，不冻结窗口；失败逐条显示。
+测试连接是真的往桶里 PUT 一个探测对象（`.landc-probe.json`），只验上传用到的能力。
+页面还提供自动上传开关/间隔、刷新快照列表、选择快照、确认条与「从所选备份恢复」、
+上次上传/恢复报告（自动上传后台完成时 5 秒轮询刷新）。上传与恢复都在后台线程执行，不冻结窗口。
 
 **CLI**（与桌面共用 `host-runtime::cloud`）：
 
 ```bash
 CLI=target/debug/landc-xian-cli
 $CLI cloud set --endpoint https://cos.ap-shanghai.myqcloud.com --region ap-shanghai \
-  --bucket my-bucket --access-key AKID... --secret-key ... --prefix landc-xian-host
-$CLI cloud show            # 配置（密钥打码）+ 上次上传结果
+  --bucket my-bucket --access-key AKID... --secret-key ... --prefix landc-xian-host \
+  [--auto-upload --auto-interval 30] [--path-style|--no-path-style]
+$CLI cloud show            # 配置（密钥打码）+ 上次上传/恢复结果
 $CLI cloud test            # PUT 探测对象
-$CLI cloud upload          # 上传 plugin-data/ 快照
+$CLI cloud upload          # 上传 plugin-data/ 快照（快照清单 + 最新清单）
+$CLI cloud list            # 列出云端历史快照（新→旧）
+$CLI cloud restore         # 恢复最新清单（校验 sha256 后写回，先留底）
+$CLI cloud restore --snapshot <prefix>/manifests/<时间>.json   # 恢复指定历史快照
 ```
 
-`--path-style` / `--no-path-style` 切换寻址方式（默认 path-style）。
-
-**边界**：当前只做上传（快照备份），还没有下载/恢复与自动定时上传；需要 S3 兼容端点与凭证。
-「恢复」若要做，应按 `backup-manifest.json` 校验 sha256 后再落盘，不能直接覆盖在用数据。
+**边界**：需要 S3 兼容端点与凭证；历史快照无限保留（列举上限 1000 个），清理交给桶的生命周期规则；
+凭证在本机明文（Unix 上文件权限 0600，Windows 仍靠用户目录权限）；不做跨进程并发锁
+（宿主运行时另开 CLI 同时写同一目录属于未支持用法）；恢复只做覆盖/补充，不是整目录镜像还原。
 
 ## 试用一条插件
 

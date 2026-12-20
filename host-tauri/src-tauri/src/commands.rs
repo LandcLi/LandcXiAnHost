@@ -4,7 +4,8 @@
 use crate::loader::InvokeEnvelope;
 use crate::manager::{PluginDetail, PluginManager, PluginSummary, SettingView, UiPrefs};
 use host_runtime::cloud::{
-    self, CloudConfigPatch, CloudConfigView, CloudTestResult, CloudUploadReport,
+    self, CloudConfigPatch, CloudConfigView, CloudRestoreReport, CloudSnapshot, CloudTestResult,
+    CloudUploadReport,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -610,6 +611,43 @@ pub async fn host_cloud_upload(
     tauri::async_runtime::spawn_blocking(move || cloud::upload(&dir, &cfg))
         .await
         .map_err(|e| format!("上传任务异常：{e}"))
+}
+
+/// 上一次恢复结果（持久化在 cloud-restore-state.json）。
+#[tauri::command]
+pub fn host_cloud_get_restore_state(
+    state: State<'_, Mutex<PluginManager>>,
+) -> Option<CloudRestoreReport> {
+    let dir = state.lock().ok()?.host_data_dir();
+    cloud::load_restore_state(&dir)
+}
+
+/// 列出云端历史快照（`<prefix>/manifests/*.json`）。
+#[tauri::command]
+pub async fn host_cloud_list_snapshots(
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<Vec<CloudSnapshot>, String> {
+    let dir = host_data_dir_of(&state)?;
+    let cfg = cloud::load_config(&dir)?;
+    tauri::async_runtime::spawn_blocking(move || cloud::list_snapshots(&cfg))
+        .await
+        .map_err(|e| format!("列举快照任务异常：{e}"))?
+}
+
+/// 从对象存储恢复：`manifest_key` 为空表示恢复最新清单。
+/// 下载 → 全部校验 sha256 → 本机留底 → 原子写回，任何校验失败不改本机数据。
+#[tauri::command]
+pub async fn host_cloud_restore(
+    manifest_key: Option<String>,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<CloudRestoreReport, String> {
+    let dir = host_data_dir_of(&state)?;
+    let cfg = cloud::load_config(&dir)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        cloud::restore(&dir, &cfg, manifest_key.as_deref())
+    })
+    .await
+    .map_err(|e| format!("恢复任务异常：{e}"))
 }
 
 // ---------- 工具 ----------

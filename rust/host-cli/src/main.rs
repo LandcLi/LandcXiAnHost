@@ -40,18 +40,21 @@ fn usage() {
   consent <id>                      查看授权状态
   consent <id> --grant | --deny     记录授权决定（首装必须过一次闸门）
   invoke <id> <method> [json参数]   调插件方法，打印信封 JSON
-  cloud show                        查看上云配置（密钥打码）与上次上传结果
+  cloud show                        查看上云配置（密钥打码）、上次上传与恢复结果
   cloud set [选项]                  写 S3 兼容对象存储配置（可只改其中几项）
       --endpoint <url> --region <r> --bucket <b>
       --access-key <id> --secret-key <secret>
       --prefix <p> [--path-style|--no-path-style]
+      [--auto-upload|--no-auto-upload] [--auto-interval <分钟>]
   cloud test                        往桶里 PUT 一个探测对象，验证凭证与连通性
-  cloud upload                      把 plugin-data/ 快照上传到对象存储
+  cloud upload                      把 plugin-data/ 快照上传到对象存储（写快照 + 最新清单）
+  cloud list                        列出云端历史快照
+  cloud restore [--snapshot <key>]  从云端恢复（不指定 = 最新）；先全量校验 sha256 再写回
   version                           打印宿主版本与数据目录
 
 全局参数：
   --data-dir <目录>   默认 {data_dir}
-  --json              机器可读输出（list / info / consent / invoke）",
+  --json              机器可读输出（list / info / consent / invoke / cloud）",
         data_dir = default_data_dir().display()
     );
 }
@@ -77,6 +80,9 @@ fn main() {
     let mut cloud_secret_key: Option<String> = None;
     let mut cloud_prefix: Option<String> = None;
     let mut cloud_path_style: Option<bool> = None;
+    let mut cloud_auto_upload: Option<bool> = None;
+    let mut cloud_auto_interval: Option<u64> = None;
+    let mut cloud_snapshot: Option<String> = None;
 
     let mut i = 0;
     while i < raw.len() {
@@ -116,6 +122,28 @@ fn main() {
             }
             "--path-style" => cloud_path_style = Some(true),
             "--no-path-style" => cloud_path_style = Some(false),
+            "--auto-upload" => cloud_auto_upload = Some(true),
+            "--no-auto-upload" => cloud_auto_upload = Some(false),
+            "--auto-interval" => {
+                i += 1;
+                match raw.get(i).and_then(|v| v.parse::<u64>().ok()) {
+                    Some(v) => cloud_auto_interval = Some(v),
+                    None => {
+                        eprintln!("--auto-interval 后面要跟一个正整数（分钟）");
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--snapshot" | "--manifest" => {
+                i += 1;
+                match raw.get(i).cloned() {
+                    Some(v) => cloud_snapshot = Some(v),
+                    None => {
+                        eprintln!("{} 后面要跟清单对象键", raw[i - 1]);
+                        std::process::exit(2);
+                    }
+                }
+            }
             "-h" | "--help" | "help" => {
                 usage();
                 std::process::exit(0);
@@ -208,12 +236,16 @@ fn main() {
                     secret_access_key: cloud_secret_key,
                     prefix: cloud_prefix,
                     path_style: cloud_path_style,
+                    auto_upload: cloud_auto_upload,
+                    auto_upload_interval_minutes: cloud_auto_interval,
                 },
             ),
             Some("test") => cmd_cloud_test(&dir, json),
             Some("upload") => cmd_cloud_upload(&dir, json),
+            Some("list") => cmd_cloud_list(&dir, json),
+            Some("restore") => cmd_cloud_restore(&dir, json, cloud_snapshot.as_deref()),
             Some(other) => {
-                eprintln!("未知 cloud 子命令：{other}（可用 show / set / test / upload）");
+                eprintln!("未知 cloud 子命令：{other}（可用 show / set / test / upload / list / restore）");
                 2
             }
         },
@@ -591,8 +623,11 @@ fn cmd_cloud_show(dir: &std::path::Path, json: bool) -> i32 {
     };
     let v = cloud::view(&cfg);
     let state = cloud::load_state(dir);
+    let restore_state = cloud::load_restore_state(dir);
     if json {
-        print_json(&serde_json::json!({ "config": v, "lastUpload": state }));
+        print_json(&serde_json::json!({
+            "config": v, "lastUpload": state, "lastRestore": restore_state
+        }));
         return 0;
     }
     let dash = |s: &str| if s.is_empty() { "（未设置）".to_string() } else { s.to_string() };
@@ -603,11 +638,17 @@ fn cmd_cloud_show(dir: &std::path::Path, json: bool) -> i32 {
     println!("Secret    ：{}", if v.has_secret { "已保存（不显示）" } else { "未设置" });
     println!("Prefix    ：{}", dash(&v.prefix));
     println!("PathStyle ：{}", if v.path_style { "是" } else { "否（virtual-hosted）" });
+    println!(
+        "自动上传  ：{}（每 {} 分钟）",
+        if v.auto_upload { "开启" } else { "关闭" },
+        v.auto_upload_interval_minutes
+    );
     match state {
         Some(r) => {
             println!(
-                "上次上传  ：{}  已上传 {} 个 / {} 字节，失败 {} 个，耗时 {} ms（atMs={}）",
+                "上次上传  ：{}[{}]  已上传 {} 个 / {} 字节，失败 {} 个，耗时 {} ms（atMs={}）",
                 if r.ok { "成功" } else { "失败" },
+                if r.trigger.is_empty() { "manual" } else { &r.trigger },
                 r.uploaded,
                 r.bytes,
                 r.failed,
@@ -620,6 +661,26 @@ fn cmd_cloud_show(dir: &std::path::Path, json: bool) -> i32 {
         }
         None => println!("上次上传  ：还没有上传记录"),
     }
+    match restore_state {
+        Some(r) => {
+            println!(
+                "上次恢复  ：{}  清单 {}，写回 {} 个 / 未变 {} 个 / 失败 {} 个，耗时 {} ms",
+                if r.ok { "成功" } else { "失败" },
+                r.manifest_key,
+                r.restored,
+                r.unchanged,
+                r.failed,
+                r.duration_ms
+            );
+            if let Some(e) = &r.error {
+                println!("  错误    ：{e}");
+            }
+            if let Some(b) = &r.backup_dir {
+                println!("  覆盖前备份：{b}");
+            }
+        }
+        None => println!("上次恢复  ：还没有恢复记录"),
+    }
     0
 }
 
@@ -630,9 +691,11 @@ fn cmd_cloud_set(dir: &std::path::Path, json: bool, patch: CloudConfigPatch) -> 
         || patch.access_key_id.is_some()
         || patch.secret_access_key.is_some()
         || patch.prefix.is_some()
-        || patch.path_style.is_some();
+        || patch.path_style.is_some()
+        || patch.auto_upload.is_some()
+        || patch.auto_upload_interval_minutes.is_some();
     if !any {
-        eprintln!("cloud set 至少要给一个参数（--endpoint / --region / --bucket / --access-key / --secret-key / --prefix / --path-style）");
+        eprintln!("cloud set 至少要给一个参数（--endpoint / --region / --bucket / --access-key / --secret-key / --prefix / --path-style / --auto-upload / --auto-interval）");
         return 2;
     }
     let cur = match cloud::load_config(dir) {
@@ -707,6 +770,75 @@ fn cmd_cloud_upload(dir: &std::path::Path, json: bool) -> i32 {
         }
         for f in &r.failures {
             eprintln!("  {}：{}", f.key, f.error);
+        }
+    }
+    if r.ok { 0 } else { 1 }
+}
+
+fn cmd_cloud_list(dir: &std::path::Path, json: bool) -> i32 {
+    let cfg = match cloud::load_config(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    match cloud::list_snapshots(&cfg) {
+        Ok(list) => {
+            if json {
+                print_json(&serde_json::json!({ "snapshots": list }));
+            } else if list.is_empty() {
+                println!("云端还没有历史快照（先 upload 一次）。");
+            } else {
+                println!("云端快照（{} 个，新→旧）：", list.len());
+                for s in &list {
+                    let when = if s.uploaded_at_ms > 0 {
+                        format!("atMs={}", s.uploaded_at_ms)
+                    } else {
+                        "时间未知".into()
+                    };
+                    println!("  {}  {}", s.key, when);
+                }
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+fn cmd_cloud_restore(dir: &std::path::Path, json: bool, snapshot: Option<&str>) -> i32 {
+    let cfg = match cloud::load_config(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let r = cloud::restore(dir, &cfg, snapshot);
+    if json {
+        print_json(&serde_json::to_value(&r).unwrap_or_default());
+    } else {
+        println!(
+            "{}：清单 {}，写回 {} 个 / 未变 {} 个 / 失败 {} 个，共 {} 字节，耗时 {} ms",
+            if r.ok { "恢复成功" } else { "恢复失败" },
+            r.manifest_key,
+            r.restored,
+            r.unchanged,
+            r.failed,
+            r.bytes,
+            r.duration_ms
+        );
+        if let Some(e) = &r.error {
+            eprintln!("错误：{e}");
+        }
+        if let Some(b) = &r.backup_dir {
+            println!("覆盖前备份：{b}");
+        }
+        for f in &r.failures {
+            eprintln!("  {}：{}", f.path, f.error);
         }
     }
     if r.ok { 0 } else { 1 }

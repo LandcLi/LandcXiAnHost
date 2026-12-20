@@ -14,17 +14,25 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
-#[cfg(test)]
+use std::sync::Mutex;
+
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// 同进程内串行化上传/恢复（自动线程 + 界面命令 + CLI 不会在宿主内并发互相覆盖）。
+/// 跨进程（宿主运行中在终端跑 CLI）仍靠用户自己不同时操作；这里不假装有跨进程锁。
+static OPS_GATE: Mutex<()> = Mutex::new(());
 const CONFIG_FILE: &str = "cloud.json";
 const STATE_FILE: &str = "cloud-state.json";
+const RESTORE_STATE_FILE: &str = "cloud-restore-state.json";
 const MANIFEST_FILE: &str = "backup-manifest.json";
 const PROBE_FILE: &str = ".landc-probe.json";
+const MANIFESTS_DIR: &str = "manifests";
+const BACKUP_SCHEMA: &str = "landc.xian.host.backup.v1";
 
 fn default_region() -> String {
     "us-east-1".to_string()
@@ -34,6 +42,9 @@ fn default_prefix() -> String {
 }
 fn default_path_style() -> bool {
     true
+}
+fn default_auto_interval() -> u64 {
+    30
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -53,6 +64,11 @@ pub struct CloudConfig {
     pub prefix: String,
     #[serde(default = "default_path_style")]
     pub path_style: bool,
+    /// D159：自动上传定时（默认关）。按 `atMs` 与间隔判定是否到期。
+    #[serde(default)]
+    pub auto_upload: bool,
+    #[serde(default = "default_auto_interval")]
+    pub auto_upload_interval_minutes: u64,
 }
 
 impl Default for CloudConfig {
@@ -65,6 +81,8 @@ impl Default for CloudConfig {
             secret_access_key: String::new(),
             prefix: default_prefix(),
             path_style: true,
+            auto_upload: false,
+            auto_upload_interval_minutes: default_auto_interval(),
         }
     }
 }
@@ -79,6 +97,13 @@ impl CloudConfig {
         self.bucket = self.bucket.trim().to_string();
         self.access_key_id = self.access_key_id.trim().to_string();
         self.prefix = self.prefix.trim().trim_matches('/').to_string();
+        // 0 或超出上限的间隔按默认/上限收拢，避免配置写坏后自动上传停摆或每 5 秒狂刷。
+        if self.auto_upload_interval_minutes == 0 {
+            self.auto_upload_interval_minutes = default_auto_interval();
+        }
+        if self.auto_upload_interval_minutes > 10_080 {
+            self.auto_upload_interval_minutes = 10_080;
+        }
     }
 }
 
@@ -93,6 +118,8 @@ pub struct CloudConfigPatch {
     pub secret_access_key: Option<String>,
     pub prefix: Option<String>,
     pub path_style: Option<bool>,
+    pub auto_upload: Option<bool>,
+    pub auto_upload_interval_minutes: Option<u64>,
 }
 
 /// 对外的配置视图：**不返回明文 secret**，只告诉界面「已保存过」。
@@ -106,6 +133,8 @@ pub struct CloudConfigView {
     pub has_secret: bool,
     pub prefix: String,
     pub path_style: bool,
+    pub auto_upload: bool,
+    pub auto_upload_interval_minutes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,10 +163,52 @@ pub struct CloudUploadReport {
     pub failed: usize,
     pub bytes: u64,
     pub manifest_key: String,
+    /// D159：本次快照清单（`<prefix>/manifests/<时间>.json`），用于恢复指定版本
+    #[serde(default)]
+    pub snapshot_key: String,
+    /// `manual` / `auto`
+    #[serde(default)]
+    pub trigger: String,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
     pub failures: Vec<CloudFailure>,
+}
+
+/// 云端历史快照（清单对象）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSnapshot {
+    pub key: String,
+    pub uploaded_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRestoreFailure {
+    pub path: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRestoreReport {
+    pub ok: bool,
+    pub at_ms: i64,
+    pub duration_ms: i64,
+    pub manifest_key: String,
+    pub files_total: usize,
+    pub restored: usize,
+    pub unchanged: usize,
+    pub failed: usize,
+    pub bytes: u64,
+    /// 覆盖前本机文件的备份目录（有覆盖时才创建）
+    #[serde(default)]
+    pub backup_dir: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub failures: Vec<CloudRestoreFailure>,
 }
 
 pub fn config_path(data_dir: &Path) -> PathBuf {
@@ -146,6 +217,10 @@ pub fn config_path(data_dir: &Path) -> PathBuf {
 
 pub fn state_path(data_dir: &Path) -> PathBuf {
     data_dir.join(STATE_FILE)
+}
+
+pub fn restore_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(RESTORE_STATE_FILE)
 }
 
 pub fn load_config(data_dir: &Path) -> Result<CloudConfig, String> {
@@ -164,11 +239,7 @@ pub fn load_config(data_dir: &Path) -> Result<CloudConfig, String> {
 pub fn save_config(data_dir: &Path, cfg: &CloudConfig) -> Result<CloudConfig, String> {
     let mut cfg = cfg.clone();
     cfg.normalize();
-    let text = serde_json::to_string_pretty(&cfg)
-        .map_err(|e| format!("序列化 cloud.json 失败：{e}"))?;
-    fs::create_dir_all(data_dir).map_err(|e| format!("建数据目录失败：{e}"))?;
-    kit_store::write_text_atomic(&config_path(data_dir), &text)
-        .map_err(|e| format!("写入 cloud.json 失败：{e}"))?;
+    write_json_atomic(&config_path(data_dir), &cfg, "cloud.json")?;
     Ok(cfg)
 }
 
@@ -197,6 +268,12 @@ pub fn apply_patch(mut cfg: CloudConfig, patch: CloudConfigPatch) -> CloudConfig
     if let Some(v) = patch.path_style {
         cfg.path_style = v;
     }
+    if let Some(v) = patch.auto_upload {
+        cfg.auto_upload = v;
+    }
+    if let Some(v) = patch.auto_upload_interval_minutes {
+        cfg.auto_upload_interval_minutes = v;
+    }
     cfg.normalize();
     cfg
 }
@@ -210,6 +287,8 @@ pub fn view(cfg: &CloudConfig) -> CloudConfigView {
         has_secret: !cfg.secret_access_key.is_empty(),
         prefix: cfg.prefix.clone(),
         path_style: cfg.path_style,
+        auto_upload: cfg.auto_upload,
+        auto_upload_interval_minutes: cfg.auto_upload_interval_minutes,
     }
 }
 
@@ -218,12 +297,33 @@ pub fn load_state(data_dir: &Path) -> Option<CloudUploadReport> {
     serde_json::from_str(&raw).ok()
 }
 
+pub fn load_restore_state(data_dir: &Path) -> Option<CloudRestoreReport> {
+    let raw = fs::read_to_string(restore_state_path(data_dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_json_atomic(path: &Path, value: &impl Serialize, label: &str) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("序列化{label}失败：{e}"))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("建数据目录失败：{e}"))?;
+    }
+    kit_store::write_text_atomic(path, &text).map_err(|e| format!("写入{label}失败：{e}"))?;
+    // 含凭证 / 备份记录的文件在 Unix 上只给属主读写（Windows 无对应简易语义，仍靠用户目录权限）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 fn save_state(data_dir: &Path, report: &CloudUploadReport) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(report)
-        .map_err(|e| format!("序列化上传结果失败：{e}"))?;
-    fs::create_dir_all(data_dir).map_err(|e| format!("建数据目录失败：{e}"))?;
-    kit_store::write_text_atomic(&state_path(data_dir), &text)
-        .map_err(|e| format!("写入 cloud-state.json 失败：{e}"))
+    write_json_atomic(&state_path(data_dir), report, "上传结果")
+}
+
+fn save_restore_state(data_dir: &Path, report: &CloudRestoreReport) -> Result<(), String> {
+    write_json_atomic(&restore_state_path(data_dir), report, "恢复结果")
 }
 
 // ---------- 配置校验 ----------
@@ -380,6 +480,151 @@ fn describe_ureq_error(e: ureq::Error) -> (u16, String) {
     }
 }
 
+/// 签一个 GET（可带对象键与查询串）。返回 `(status, body)`。
+fn signed_get(
+    target: &S3Target,
+    key: Option<&str>,
+    query: &str,
+) -> Result<(u16, Vec<u8>), (u16, String)> {
+    let url = target.url_for(key, if query.is_empty() { None } else { Some(query) });
+    let canonical_uri = target.canonical_uri(key);
+    let (amz_date, _) = amz_dates(now_secs());
+    let auth = sign_v4(
+        "GET",
+        &canonical_uri,
+        query,
+        &target.host,
+        EMPTY_SHA256,
+        &amz_date,
+        &target.region,
+        &target.access_key,
+        &target.secret_key,
+    );
+    let resp = http_agent()
+        .get(&url)
+        .set("x-amz-date", &amz_date)
+        .set("x-amz-content-sha256", EMPTY_SHA256)
+        .set("authorization", &auth)
+        .call();
+    match resp {
+        Ok(r) => {
+            let status = r.status();
+            let mut buf = Vec::new();
+            r.into_reader()
+                .read_to_end(&mut buf)
+                .map_err(|e| (0, format!("读取响应失败：{e}")))?;
+            Ok((status, buf))
+        }
+        Err(e) => Err(describe_ureq_error(e)),
+    }
+}
+
+fn get_object(target: &S3Target, key: &str) -> Result<Vec<u8>, (u16, String)> {
+    let (status, body) = signed_get(target, Some(key), "")?;
+    if (200..300).contains(&status) {
+        Ok(body)
+    } else {
+        Err((status, format!("HTTP {status}")))
+    }
+}
+
+fn snapshot_key(prefix: &str, at_ms: i64) -> String {
+    let (amz, _) = amz_dates((at_ms.max(0) as u64) / 1000);
+    join_key(prefix, &format!("{MANIFESTS_DIR}/{amz}.json"))
+}
+
+fn manifest_prefix(prefix: &str) -> String {
+    if prefix.trim_matches('/').is_empty() {
+        format!("{MANIFESTS_DIR}/")
+    } else {
+        format!("{}/{MANIFESTS_DIR}/", prefix.trim_matches('/'))
+    }
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) as u64 + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// 从 `.../manifests/YYYYMMDDTHHMMSSZ.json` 的文件名解析毫秒时间；不是这个形状返回 0。
+fn snapshot_time_ms(key: &str) -> i64 {
+    let name = key.rsplit('/').next().unwrap_or(key);
+    let stem = match name.strip_suffix(".json") {
+        Some(s) => s,
+        None => return 0,
+    };
+    if stem.len() != 16 || stem.as_bytes()[8] != b'T' || stem.as_bytes()[15] != b'Z' {
+        return 0;
+    }
+    let num = |range: std::ops::Range<usize>| stem.get(range).and_then(|s| s.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d), Some(h), Some(mi), Some(s)) = (
+        num(0..4),
+        num(4..6),
+        num(6..8),
+        num(9..11),
+        num(11..13),
+        num(13..15),
+    ) else {
+        return 0;
+    };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 59 {
+        return 0;
+    }
+    let days = days_from_civil(y, m as u32, d as u32);
+    (days * 86_400 + h * 3600 + mi * 60 + s) * 1000
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn extract_xml_keys(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<Key>") {
+        rest = &rest[i + 5..];
+        match rest.find("</Key>") {
+            Some(j) => {
+                out.push(xml_unescape(&rest[..j]));
+                rest = &rest[j + 6..];
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+/// 列举 `<prefix>/manifests/` 下的历史快照清单（最多 1000 个，按新→旧）。
+/// 需要 ListBucket 权限；只有上传权限的凭证仍可做「恢复最新」，不受影响。
+pub fn list_snapshots(cfg: &CloudConfig) -> Result<Vec<CloudSnapshot>, String> {
+    let target = S3Target::from_config(cfg)?;
+    let p = manifest_prefix(&cfg.prefix);
+    let query = format!("list-type=2&max-keys=1000&prefix={}", uri_encode_segment(&p));
+    let (status, body) = signed_get(&target, None, &query).map_err(|(_, m)| m)?;
+    if !(200..300).contains(&status) {
+        return Err(format!("列举云端快照失败：HTTP {status}"));
+    }
+    let xml = String::from_utf8_lossy(&body);
+    let mut snaps: Vec<CloudSnapshot> = extract_xml_keys(&xml)
+        .into_iter()
+        .filter(|k| k.starts_with(&p) && k.ends_with(".json"))
+        .map(|key| {
+            let uploaded_at_ms = snapshot_time_ms(&key);
+            CloudSnapshot { key, uploaded_at_ms }
+        })
+        .collect();
+    snaps.sort_by(|a, b| b.key.cmp(&a.key));
+    Ok(snaps)
+}
+
 fn probe_key(prefix: &str) -> String {
     join_key(prefix, PROBE_FILE)
 }
@@ -397,8 +642,17 @@ fn join_key(prefix: &str, child: &str) -> String {
     }
 }
 
-fn object_key(prefix: &str, rel: &str) -> String {
-    join_key(prefix, &format!("plugin-data/{rel}"))
+/// 内容寻址对象键（D159）：`<prefix>/objects/<sha 前 2 位>/<sha256>`。
+///
+/// 同一份内容在多次快照间共用一个对象，不同内容永远不会互相覆盖 —— 历史快照清单
+/// 里的 `key` 因此始终指向它当时的字节，指定快照恢复不会拿到被后续上传覆盖的新版本。
+fn object_key(prefix: &str, sha256_hex: &str) -> String {
+    let shard = if sha256_hex.len() >= 2 {
+        &sha256_hex[..2]
+    } else {
+        "00"
+    };
+    join_key(prefix, &format!("objects/{shard}/{sha256_hex}"))
 }
 
 /// 探测：真的往桶里 PUT 一个小文件。只验 PUT（上传唯一用到的操作），
@@ -492,12 +746,18 @@ fn walk_dir(root: &Path, dir: &Path, out: &mut Vec<LocalFile>) -> Result<(), Str
     Ok(())
 }
 
-/// 上传 `plugin-data/` 下所有文件 + 一份 `backup-manifest.json`（全部成功才写）。
+/// 上传 `plugin-data/` 下所有文件 + 快照清单 + 最新清单（全部成功才写清单）。
 pub fn upload(data_dir: &Path, cfg: &CloudConfig) -> CloudUploadReport {
+    upload_with_trigger(data_dir, cfg, "manual")
+}
+
+pub fn upload_with_trigger(data_dir: &Path, cfg: &CloudConfig, trigger: &str) -> CloudUploadReport {
+    let _gate = OPS_GATE.lock().unwrap_or_else(|e| e.into_inner());
     let at_ms = now_ms();
     let started = Instant::now();
     let mut report = CloudUploadReport {
         at_ms,
+        trigger: trigger.to_string(),
         ..Default::default()
     };
 
@@ -523,10 +783,11 @@ pub fn upload(data_dir: &Path, cfg: &CloudConfig) -> CloudUploadReport {
 
     let mut entries: Vec<Value> = Vec::new();
     for f in &files {
-        let key = object_key(&cfg.prefix, &f.rel);
         let bytes = match fs::read(&f.abs) {
             Ok(b) => b,
             Err(e) => {
+                // 读本地失败时还拿不到内容哈希，用相对路径拼一个可读的失败键
+                let key = join_key(&cfg.prefix, &format!("plugin-data/{}", f.rel));
                 report.failures.push(CloudFailure {
                     key,
                     error: format!("读取本地文件失败：{e}"),
@@ -534,6 +795,8 @@ pub fn upload(data_dir: &Path, cfg: &CloudConfig) -> CloudUploadReport {
                 continue;
             }
         };
+        let sha = hex(&sha256(&bytes));
+        let key = object_key(&cfg.prefix, &sha);
         match put_object(&target, &key, &bytes) {
             Ok(status) if (200..300).contains(&status) => {
                 report.uploaded += 1;
@@ -542,7 +805,7 @@ pub fn upload(data_dir: &Path, cfg: &CloudConfig) -> CloudUploadReport {
                     "key": key,
                     "path": f.rel,
                     "size": bytes.len(),
-                    "sha256": hex(&sha256(&bytes)),
+                    "sha256": sha,
                 }));
             }
             Ok(status) => report.failures.push(CloudFailure {
@@ -561,17 +824,39 @@ pub fn upload(data_dir: &Path, cfg: &CloudConfig) -> CloudUploadReport {
         return report;
     }
 
+    let skey = snapshot_key(&cfg.prefix, at_ms);
     let manifest = json!({
-        "schema": "landc.xian.host.backup.v1",
+        "schema": BACKUP_SCHEMA,
         "uploadedAtMs": at_ms,
         "hostVersion": env!("CARGO_PKG_VERSION"),
         "bucket": cfg.bucket,
         "prefix": cfg.prefix,
+        "snapshot": skey,
         "fileCount": entries.len(),
         "totalBytes": report.bytes,
         "files": entries,
     });
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap_or_default();
+
+    // 先写历史快照清单，再写「最新」指针清单：恢复列表看到快照时它一定是完整的。
+    match put_object(&target, &skey, &manifest_bytes) {
+        Ok(status) if (200..300).contains(&status) => {
+            report.snapshot_key = skey.clone();
+        }
+        Ok(status) => {
+            report.error = Some(format!("快照清单 {skey} 写入失败：HTTP {status}"));
+            report.duration_ms = started.elapsed().as_millis() as i64;
+            let _ = save_state(data_dir, &report);
+            return report;
+        }
+        Err((_, msg)) => {
+            report.error = Some(format!("快照清单 {skey} 写入失败：{msg}"));
+            report.duration_ms = started.elapsed().as_millis() as i64;
+            let _ = save_state(data_dir, &report);
+            return report;
+        }
+    }
+
     let mkey = manifest_key(&cfg.prefix);
     match put_object(&target, &mkey, &manifest_bytes) {
         Ok(status) if (200..300).contains(&status) => {
@@ -579,15 +864,344 @@ pub fn upload(data_dir: &Path, cfg: &CloudConfig) -> CloudUploadReport {
             report.ok = true;
         }
         Ok(status) => {
-            report.error = Some(format!("备份清单写入失败：HTTP {status}"));
+            report.error = Some(format!("最新清单写入失败：HTTP {status}"));
         }
         Err((_, msg)) => {
-            report.error = Some(format!("备份清单写入失败：{msg}"));
+            report.error = Some(format!("最新清单写入失败：{msg}"));
         }
     }
     report.duration_ms = started.elapsed().as_millis() as i64;
     let _ = save_state(data_dir, &report);
     report
+}
+
+// ---------- 恢复（D159） ----------
+
+struct ManifestEntry {
+    path: String,
+    key: String,
+    sha256: String,
+    size: u64,
+}
+
+fn parse_manifest(bytes: &[u8]) -> Result<Vec<ManifestEntry>, String> {
+    let v: Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("备份清单不是合法 JSON：{e}"))?;
+    let schema = v.get("schema").and_then(|x| x.as_str()).unwrap_or("");
+    if schema != BACKUP_SCHEMA {
+        return Err(format!("不支持的备份清单格式：{schema}（期望 {BACKUP_SCHEMA}）"));
+    }
+    let arr = v
+        .get("files")
+        .and_then(|x| x.as_array())
+        .ok_or_else(|| "备份清单缺少 files 数组".to_string())?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let path = item
+            .get("path")
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| format!("备份清单第 {} 项缺少 path", i + 1))?;
+        let key = item
+            .get("key")
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| format!("备份清单第 {} 项缺少 key", i + 1))?;
+        let sha256 = item
+            .get("sha256")
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| format!("备份清单第 {} 项缺少 sha256", i + 1))?;
+        let size = item
+            .get("size")
+            .and_then(|x| x.as_u64())
+            .ok_or_else(|| format!("备份清单第 {} 项缺少 size", i + 1))?;
+        out.push(ManifestEntry {
+            path: path.to_string(),
+            key: key.to_string(),
+            sha256: sha256.to_lowercase(),
+            size,
+        });
+    }
+    Ok(out)
+}
+
+/// 清单里的相对路径只允许普通路径段：拒绝绝对路径、`..`、盘符、反斜杠。
+fn validate_rel_path(rel: &str) -> Result<PathBuf, String> {
+    if rel.is_empty() {
+        return Err("路径为空".into());
+    }
+    if rel.starts_with('/')
+        || rel.contains('\\')
+        || rel.contains(':')
+        || rel.contains("//")
+        || rel.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!("不安全路径：{rel}"));
+    }
+    let mut out = PathBuf::new();
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(p) => out.push(p),
+            _ => return Err(format!("不安全路径：{rel}")),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err("路径为空".into());
+    }
+    Ok(out)
+}
+
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("建目录失败：{e}"))?;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
+    let tmp = path.with_file_name(format!(
+        ".{name}.cloudtmp-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let written = (|| -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写临时文件失败：{e}"));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("替换文件失败：{e}"));
+    }
+    Ok(())
+}
+
+/// 从对象存储恢复一个快照（`manifest_key_override = None` 表示最新 `backup-manifest.json`）。
+///
+/// 两步走保证不拿坏数据覆盖在用文件：
+/// 1. 先全部下载到暂存目录并逐个校验清单里的 `size` 与 `sha256`；**任何一个失败就中止，本机数据一字不动**。
+/// 2. 全部通过后，先把要被覆盖的现有文件复制到 `cloud-pre-restore-<ts>/plugin-data/...` 留底，
+///    再逐个原子替换（内容相同的跳过）；不会删除本机多出来的文件。
+pub fn restore(
+    data_dir: &Path,
+    cfg: &CloudConfig,
+    manifest_key_override: Option<&str>,
+) -> CloudRestoreReport {
+    let _gate = OPS_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let at_ms = now_ms();
+    let started = Instant::now();
+    let mut report = CloudRestoreReport {
+        at_ms,
+        manifest_key: manifest_key_override.unwrap_or("").to_string(),
+        ..Default::default()
+    };
+    if let Err(e) = restore_inner(data_dir, cfg, manifest_key_override, &mut report, at_ms) {
+        report.error = Some(e);
+    }
+    report.failed = report.failures.len();
+    if report.failed > 0 && report.error.is_none() {
+        report.error = Some(format!("{} 个文件恢复失败", report.failed));
+    }
+    report.ok = report.error.is_none() && report.failed == 0;
+    report.duration_ms = started.elapsed().as_millis() as i64;
+    let _ = save_restore_state(data_dir, &report);
+    report
+}
+
+fn restore_inner(
+    data_dir: &Path,
+    cfg: &CloudConfig,
+    manifest_key_override: Option<&str>,
+    report: &mut CloudRestoreReport,
+    at_ms: i64,
+) -> Result<(), String> {
+    let target = S3Target::from_config(cfg)?;
+    let key = manifest_key_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| manifest_key(&cfg.prefix));
+    report.manifest_key = key.clone();
+
+    let mbytes = get_object(&target, &key).map_err(|(_, m)| format!("下载备份清单失败：{m}"))?;
+    let entries = parse_manifest(&mbytes)?;
+    report.files_total = entries.len();
+
+    let plugin_root = data_dir.join("plugin-data");
+    let staging = data_dir.join(format!(".cloud-restore-staging-{at_ms}"));
+    fs::create_dir_all(&staging).map_err(|e| format!("建暂存目录失败：{e}"))?;
+
+    let mut staged: Vec<(String, PathBuf)> = Vec::new();
+    for e in &entries {
+        let rel = match validate_rel_path(&e.path) {
+            Ok(p) => p,
+            Err(msg) => {
+                report.failures.push(CloudRestoreFailure {
+                    path: e.path.clone(),
+                    error: msg,
+                });
+                continue;
+            }
+        };
+        let bytes = match get_object(&target, &e.key) {
+            Ok(b) => b,
+            Err((_, msg)) => {
+                report.failures.push(CloudRestoreFailure {
+                    path: e.path.clone(),
+                    error: format!("下载失败：{msg}"),
+                });
+                continue;
+            }
+        };
+        if bytes.len() as u64 != e.size {
+            report.failures.push(CloudRestoreFailure {
+                path: e.path.clone(),
+                error: format!("大小不符：清单 {}，实际 {}", e.size, bytes.len()),
+            });
+            continue;
+        }
+        let got = hex(&sha256(&bytes));
+        if got != e.sha256 {
+            report.failures.push(CloudRestoreFailure {
+                path: e.path.clone(),
+                error: format!("sha256 不符：清单 {}，实际 {got}", e.sha256),
+            });
+            continue;
+        }
+        let sp = staging.join(&rel);
+        if let Some(parent) = sp.parent() {
+            if let Err(err) = fs::create_dir_all(parent) {
+                report.failures.push(CloudRestoreFailure {
+                    path: e.path.clone(),
+                    error: format!("建暂存子目录失败：{err}"),
+                });
+                continue;
+            }
+        }
+        if let Err(err) = fs::write(&sp, &bytes) {
+            report.failures.push(CloudRestoreFailure {
+                path: e.path.clone(),
+                error: format!("写暂存文件失败：{err}"),
+            });
+            continue;
+        }
+        staged.push((e.path.clone(), rel));
+    }
+
+    if !report.failures.is_empty() {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!(
+            "{} 个文件下载或校验失败，未改动本机数据",
+            report.failures.len()
+        ));
+    }
+
+    // 覆盖前把会被改动的现有文件留底（在动任何在用文件之前完成；失败即中止）。
+    let backup_root = data_dir.join(format!("cloud-pre-restore-{at_ms}"));
+    let mut backup_used = false;
+    for (_, rel) in &staged {
+        let live = plugin_root.join(rel);
+        if live.is_file() {
+            // 内容相同的文件不会被改动，也就不必留底（否则幂等恢复也会堆一份备份目录）。
+            let staged_path = staging.join(rel);
+            if let (Ok(old), Ok(new)) = (fs::read(&live), fs::read(&staged_path)) {
+                if old == new {
+                    continue;
+                }
+            }
+            let dst = backup_root.join("plugin-data").join(rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    let _ = fs::remove_dir_all(&staging);
+                    format!("建预恢复备份目录失败：{e}")
+                })?;
+            }
+            fs::copy(&live, &dst).map_err(|e| {
+                let _ = fs::remove_dir_all(&staging);
+                format!("预恢复备份 {} 失败：{e}", live.display())
+            })?;
+            backup_used = true;
+        }
+    }
+    if backup_used {
+        report.backup_dir = Some(backup_root.display().to_string());
+    }
+
+    for (path_label, rel) in &staged {
+        let sp = staging.join(rel);
+        let live = plugin_root.join(rel);
+        let new_bytes = match fs::read(&sp) {
+            Ok(b) => b,
+            Err(e) => {
+                report.failures.push(CloudRestoreFailure {
+                    path: path_label.clone(),
+                    error: format!("读取暂存文件失败：{e}"),
+                });
+                continue;
+            }
+        };
+        let same = fs::read(&live).map(|old| old == new_bytes).unwrap_or(false);
+        if same {
+            report.unchanged += 1;
+            continue;
+        }
+        match write_bytes_atomic(&live, &new_bytes) {
+            Ok(()) => {
+                report.restored += 1;
+                report.bytes += new_bytes.len() as u64;
+            }
+            Err(e) => report.failures.push(CloudRestoreFailure {
+                path: path_label.clone(),
+                error: e,
+            }),
+        }
+    }
+    let _ = fs::remove_dir_all(&staging);
+    if report.failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} 个文件写回失败", report.failures.len()))
+    }
+}
+
+// ---------- 自动上传（D159） ----------
+
+/// 到点判定（纯函数，便于单测）：没有上传记录 → 立刻到期；
+/// 否则距上次尝试（无论成败）超过间隔才再次到期。
+pub fn auto_upload_due(state: Option<&CloudUploadReport>, now_ms: i64, interval_minutes: u64) -> bool {
+    let interval_ms = interval_minutes.max(1) as i64 * 60_000;
+    match state {
+        None => true,
+        Some(r) => now_ms.saturating_sub(r.at_ms) >= interval_ms,
+    }
+}
+
+/// 后台自动上传线程（桌面宿主 / 应用壳启动时调用一次）。
+/// 每 5 秒看一眼配置与上次上传时间；只在 `autoUpload` 开启且到期时执行。
+/// 失败的尝试也写 `cloud-state.json`（含 atMs），所以不会每 5 秒重试打爆端点。
+pub fn spawn_auto_uploader(data_dir: PathBuf) -> std::thread::JoinHandle<()> {
+    std::thread::Builder::new()
+        .name("landc-cloud-auto".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            loop {
+                let cfg = load_config(&data_dir).unwrap_or_default();
+                if cfg.auto_upload {
+                    let state = load_state(&data_dir);
+                    if auto_upload_due(
+                        state.as_ref(),
+                        now_ms(),
+                        cfg.auto_upload_interval_minutes,
+                    ) {
+                        let _ = upload_with_trigger(&data_dir, &cfg, "auto");
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        })
+        .expect("启动自动上传线程失败")
 }
 
 // ---------- 时间 ----------
@@ -884,15 +1498,13 @@ mod tests {
             secret_access_key: "sk-old".into(),
             prefix: "/p/".into(),
             path_style: true,
+            auto_upload: false,
+            auto_upload_interval_minutes: 30,
         };
         let p = CloudConfigPatch {
-            endpoint: None,
-            region: None,
-            bucket: None,
-            access_key_id: None,
             secret_access_key: Some(String::new()),
-            prefix: None,
             path_style: Some(false),
+            ..Default::default()
         };
         let out = apply_patch(base.clone(), p);
         assert_eq!(out.secret_access_key, "sk-old");
@@ -926,5 +1538,91 @@ mod tests {
         assert!(should_skip("a.tmp.123"));
         assert!(!should_skip("notes.json"));
         assert!(!should_skip("notes.json.bak"));
+    }
+
+    #[test]
+    fn snapshot_key_roundtrips_time() {
+        let ms = 1_797_767_662_000; // 2026-12-20T11:54:22Z
+        let key = snapshot_key("p", ms);
+        assert!(key.starts_with("p/manifests/") && key.ends_with(".json"));
+        let secs = ms / 1000 * 1000;
+        assert_eq!(snapshot_time_ms(&key), secs);
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2026, 12, 20), 20_807);
+        assert_eq!(snapshot_time_ms("p/manifests/not-a-time.json"), 0);
+    }
+
+    #[test]
+    fn manifest_parsing_and_path_safety() {
+        let good = json!({
+            "schema": BACKUP_SCHEMA,
+            "files": [
+                {"path": "landc.note/a.json", "key": "p/plugin-data/landc.note/a.json", "size": 1, "sha256": "AA"},
+            ]
+        });
+        let es = parse_manifest(&serde_json::to_vec(&good).unwrap()).unwrap();
+        assert_eq!(es.len(), 1);
+        assert_eq!(es[0].sha256, "aa");
+        assert!(parse_manifest(b"{}").is_err());
+        let bad_schema = json!({"schema": "other", "files": []});
+        assert!(parse_manifest(&serde_json::to_vec(&bad_schema).unwrap()).is_err());
+
+        assert!(validate_rel_path("landc.note/notes/a.json").is_ok());
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", "a\\..\\x", "C:/x", "a//b/./c"] {
+            // 普通路径 `a/b` 允许；含 `.` 段 / `..` / 根 / 盘符 / 反斜杠一律拒
+            let ok = validate_rel_path(bad).is_ok();
+            assert!(!ok, "应拒绝不安全路径：{bad:?}");
+        }
+    }
+
+    #[test]
+    fn xml_keys_unescape_and_filter() {
+        let xml = "<ListBucketResult><Contents><Key>p/manifests/20261220T120000Z.json</Key></Contents>\
+                   <Contents><Key>p/manifests/a&amp;b.json</Key></Contents></ListBucketResult>";
+        let keys = extract_xml_keys(xml);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[1], "p/manifests/a&b.json");
+    }
+
+    #[test]
+    fn auto_upload_due_logic() {
+        assert!(auto_upload_due(None, 1_000, 30));
+        let r = CloudUploadReport {
+            at_ms: 1_000,
+            ok: true,
+            ..Default::default()
+        };
+        assert!(!auto_upload_due(Some(&r), 1_000 + 29 * 60_000, 30));
+        assert!(auto_upload_due(Some(&r), 1_000 + 30 * 60_000, 30));
+        // 间隔 0 会被 normalize 成默认 30；纯函数也夹到至少 1 分钟
+        assert!(!auto_upload_due(Some(&r), 1_000 + 59_999, 0));
+        assert!(auto_upload_due(Some(&r), 1_000 + 60_000, 0));
+    }
+
+    #[test]
+    fn auto_interval_normalized() {
+        let mut c = CloudConfig {
+            auto_upload: true,
+            auto_upload_interval_minutes: 0,
+            ..Default::default()
+        };
+        c.normalize();
+        assert_eq!(c.auto_upload_interval_minutes, 30);
+        let mut c2 = CloudConfig {
+            auto_upload_interval_minutes: 99_999,
+            ..Default::default()
+        };
+        c2.normalize();
+        assert_eq!(c2.auto_upload_interval_minutes, 10_080);
+    }
+
+    #[test]
+    fn object_key_is_content_addressed() {
+        assert_eq!(
+            object_key("p", "abcdef0123"),
+            "p/objects/ab/abcdef0123"
+        );
+        assert_eq!(object_key("", "abcdef0123"), "objects/ab/abcdef0123");
+        assert_eq!(object_key("p/", "x"), "p/objects/00/x");
     }
 }

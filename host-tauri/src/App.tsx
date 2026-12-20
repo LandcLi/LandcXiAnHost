@@ -19,7 +19,9 @@ import {
   type UiPrefs,
   type CloudConfigView,
   type CloudConfigPatch,
-  type CloudUploadReport
+  type CloudUploadReport,
+  type CloudSnapshot,
+  type CloudRestoreReport
 } from './api'
 import './styles.css'
 
@@ -1130,9 +1132,9 @@ function PluginSettings({
   )
 }
 
-// ===== 上云（D158）=====
-// 配置表单 + 测试连接 + 上传当前 plugin-data 快照。
-// 失败不吞：保存/测试/上传的错误都原样显示；上传明细（失败对象、耗时）来自后端报告。
+// ===== 上云（D158 / D159）=====
+// 配置 + 测试连接 + 上传快照 + 自动上传 + 云端历史快照 + 校验后恢复。
+// 失败不吞：保存/测试/上传/恢复的错误都原样显示；明细来自后端报告。
 function CloudPage({ onBack }: { onBack: () => void }) {
   const [endpoint, setEndpoint] = useState('')
   const [region, setRegion] = useState('')
@@ -1142,10 +1144,16 @@ function CloudPage({ onBack }: { onBack: () => void }) {
   const [hasSecret, setHasSecret] = useState(false)
   const [prefix, setPrefix] = useState('')
   const [pathStyle, setPathStyle] = useState(true)
+  const [autoUpload, setAutoUpload] = useState(false)
+  const [autoInterval, setAutoInterval] = useState('30')
   const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState<'save' | 'test' | 'upload' | null>(null)
+  const [busy, setBusy] = useState<'save' | 'test' | 'upload' | 'list' | 'restore' | null>(null)
   const [msg, setMsg] = useState<{ kind: 'info' | 'error' | 'success'; text: string } | null>(null)
   const [report, setReport] = useState<CloudUploadReport | null>(null)
+  const [restoreReport, setRestoreReport] = useState<CloudRestoreReport | null>(null)
+  const [snapshots, setSnapshots] = useState<CloudSnapshot[] | null>(null)
+  const [snapshotKey, setSnapshotKey] = useState('')
+  const [confirmRestore, setConfirmRestore] = useState(false)
 
   const applyView = (v: CloudConfigView) => {
     setEndpoint(v.endpoint)
@@ -1155,31 +1163,57 @@ function CloudPage({ onBack }: { onBack: () => void }) {
     setHasSecret(v.hasSecret)
     setPrefix(v.prefix)
     setPathStyle(v.pathStyle)
+    setAutoUpload(v.autoUpload)
+    setAutoInterval(String(v.autoUploadIntervalMinutes))
     setSecret('')
   }
 
   useEffect(() => {
     let alive = true
-    Promise.all([api.getCloudConfig(), api.getCloudState().catch(() => null)])
-      .then(([v, s]) => {
+    Promise.all([
+      api.getCloudConfig(),
+      api.getCloudState().catch(() => null),
+      api.getCloudRestoreState().catch(() => null)
+    ])
+      .then(([v, s, rs]) => {
         if (!alive) return
         applyView(v)
         setReport(s)
+        setRestoreReport(rs)
       })
       .catch(e => { if (alive) setMsg({ kind: 'error', text: String(e) }) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
   }, [])
 
+  // 自动上传线程在后台写 cloud-state.json：页面开着时每 5 秒取一次，atMs 变了才重绘。
+  useEffect(() => {
+    let alive = true
+    const timer = window.setInterval(() => {
+      api.getCloudState()
+        .then(s => {
+          if (!alive || !s) return
+          setReport(prev => (!prev || prev.atMs !== s.atMs) ? s : prev)
+        })
+        .catch(() => {})
+    }, 5000)
+    return () => { alive = false; window.clearInterval(timer) }
+  }, [])
+
   const persist = async (): Promise<boolean> => {
     try {
+      const minutes = Math.max(1, Math.min(10080, Math.floor(Number(autoInterval) || 30)))
+      setAutoInterval(String(minutes))
       const patch: CloudConfigPatch = {
-        endpoint, region, bucket, accessKeyId, prefix, pathStyle
+        endpoint, region, bucket, accessKeyId, prefix, pathStyle,
+        autoUpload, autoUploadIntervalMinutes: minutes
       }
       if (secret) patch.secretAccessKey = secret
       const v = await api.saveCloudConfig(patch)
       setHasSecret(v.hasSecret)
       setSecret('')
+      setAutoUpload(v.autoUpload)
+      setAutoInterval(String(v.autoUploadIntervalMinutes))
       return true
     } catch (e) {
       setMsg({ kind: 'error', text: String(e) })
@@ -1224,6 +1258,58 @@ function CloudPage({ onBack }: { onBack: () => void }) {
           ? `上传完成：${r.uploaded} 个文件，${formatSize(r.bytes)}`
           : (r.error || '上传失败')
       })
+      if (r.ok && snapshots !== null) {
+        api.listCloudSnapshots().then(setSnapshots).catch(() => {})
+      }
+    } catch (e) {
+      setMsg({ kind: 'error', text: String(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const onListSnapshots = async () => {
+    setBusy('list')
+    setMsg(null)
+    try {
+      if (!(await persist())) return
+      const list = await api.listCloudSnapshots()
+      setSnapshots(list)
+      if (snapshotKey && !list.some(s => s.key === snapshotKey)) setSnapshotKey('')
+      setMsg({
+        kind: 'info',
+        text: list.length ? `找到 ${list.length} 个云端快照` : '云端还没有历史快照（先上传一次）'
+      })
+    } catch (e) {
+      setMsg({ kind: 'error', text: String(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const onAskRestore = async () => {
+    setBusy('save')
+    setMsg(null)
+    try {
+      if (await persist()) setConfirmRestore(true)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const onConfirmRestore = async () => {
+    setConfirmRestore(false)
+    setBusy('restore')
+    setMsg(null)
+    try {
+      const r = await api.restoreCloud(snapshotKey || null)
+      setRestoreReport(r)
+      setMsg({
+        kind: r.ok ? 'success' : 'error',
+        text: r.ok
+          ? `恢复完成：写回 ${r.restored} 个文件（未变 ${r.unchanged} 个）—— 请重启宿主`
+          : (r.error || '恢复失败')
+      })
     } catch (e) {
       setMsg({ kind: 'error', text: String(e) })
     } finally {
@@ -1260,6 +1346,18 @@ function CloudPage({ onBack }: { onBack: () => void }) {
     </div>
   )
 
+  const cardStyle: CSSProperties = {
+    marginTop: 18,
+    padding: '12px 14px',
+    border: '1px solid var(--line)',
+    borderRadius: 'var(--radius-card)',
+    background: 'var(--panel)',
+    fontSize: 13
+  }
+
+  const snapLabel = (s: CloudSnapshot) =>
+    (s.uploadedAtMs > 0 ? new Date(s.uploadedAtMs).toLocaleString() : '时间未知') + ' · ' + s.key
+
   return (
     <>
       <div className="topbar">
@@ -1281,13 +1379,15 @@ function CloudPage({ onBack }: { onBack: () => void }) {
       </div>
 
       <div className="content">
-        <div style={{ maxWidth: 760 }}>
+        <div style={{ maxWidth: 800 }}>
           {msg && <div className={`alert alert-${msg.kind}`}>{msg.text}</div>}
 
           <p style={{ fontSize: 13, opacity: 0.75, lineHeight: 1.7, marginBottom: 14 }}>
             把本机 <code>plugin-data/</code>（插件保存的用户数据：笔记、任务、插件偏好）快照上传到
-            S3 兼容对象存储。插件二进制与其 manifest 不在上传范围内；<code>.lock</code> /
-            <code>.tmp</code> 临时文件会被跳过。
+            S3 兼容对象存储。文件按内容寻址写入 <code>&lt;prefix&gt;/objects/&lt;sha前2位&gt;/&lt;sha256&gt;</code>，
+            每次成功上传另写历史快照 <code>&lt;prefix&gt;/manifests/&lt;时间&gt;.json</code> 与最新清单
+            <code>backup-manifest.json</code>；不会覆盖云端旧快照，也不会删除旧快照。
+            插件二进制、manifest、<code>cloud.json</code> 不上传；<code>.lock</code> / <code>.tmp</code> 跳过。
           </p>
 
           {loading ? (
@@ -1373,34 +1473,59 @@ function CloudPage({ onBack }: { onBack: () => void }) {
                   Path-style（bucket 放在路径里；MinIO / R2 / COS 通常勾选）
                 </label>
               )}
+              {row(
+                '自动上传',
+                '宿主启动期间后台线程按间隔执行',
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <input
+                      type="checkbox"
+                      checked={autoUpload}
+                      onChange={e => setAutoUpload(e.target.checked)}
+                    />
+                    开启自动上传
+                  </label>
+                  <span style={{ opacity: 0.7 }}>每</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10080}
+                    value={autoInterval}
+                    disabled={!autoUpload}
+                    onChange={e => setAutoInterval(e.target.value)}
+                    style={{ ...inputStyle, width: 90 }}
+                  />
+                  <span style={{ opacity: 0.7 }}>分钟</span>
+                </div>
+              )}
 
               <p style={{ fontSize: 12, opacity: 0.6, lineHeight: 1.7, marginTop: 14 }}>
                 凭证保存在本机数据目录的 <code>cloud.json</code>（明文，仅本机），不会上传到对象存储。
-                上传对象键形如 <code>{prefix || '<prefix>'}/plugin-data/&lt;插件id&gt;/&lt;相对路径&gt;</code>，
-                全部文件成功后写入 <code>backup-manifest.json</code>。
+                自动上传按上次尝试记录（无论成败）到点才再跑，失败不会每 5 秒重试打爆端点。
               </p>
 
               {report && (
-                <div
-                  style={{
-                    marginTop: 18,
-                    padding: '12px 14px',
-                    border: '1px solid var(--line)',
-                    borderRadius: 'var(--radius-card)',
-                    background: 'var(--panel)',
-                    fontSize: 13
-                  }}
-                >
+                <div style={cardStyle}>
                   <div style={{ fontWeight: 600, marginBottom: 6 }}>
                     上次上传：{report.ok ? '成功' : '失败'}
+                    {report.trigger && (
+                      <span style={{ fontWeight: 400, opacity: 0.65, marginLeft: 8 }}>
+                        （{report.trigger === 'auto' ? '自动' : '手动'}）
+                      </span>
+                    )}
                   </div>
                   <div style={{ opacity: 0.8, lineHeight: 1.8 }}>
                     时间：{new Date(report.atMs).toLocaleString()}<br />
                     文件：{report.uploaded} 个成功 / {report.failed} 个失败，
                     共 {formatSize(report.bytes)}，耗时 {report.durationMs} ms
+                    {report.snapshotKey && (
+                      <>
+                        <br />快照：<code>{report.snapshotKey}</code>
+                      </>
+                    )}
                     {report.manifestKey && (
                       <>
-                        <br />清单：<code>{report.manifestKey}</code>
+                        <br />最新清单：<code>{report.manifestKey}</code>
                       </>
                     )}
                   </div>
@@ -1419,6 +1544,96 @@ function CloudPage({ onBack }: { onBack: () => void }) {
                   )}
                 </div>
               )}
+
+              <div style={{ ...cardStyle, marginTop: 20 }}>
+                <div style={{ fontWeight: 600, marginBottom: 6 }}>从云端恢复</div>
+                <p style={{ fontSize: 12, opacity: 0.72, lineHeight: 1.75, marginBottom: 10 }}>
+                  先把清单里的文件全部下载到暂存区，逐个校验大小与 sha256；<b>任何一个不符就中止，本机数据一字不动</b>。
+                  全部通过后，先把将被覆盖的现有文件复制到
+                  <code> cloud-pre-restore-&lt;时间&gt;/</code> 留底，再原子写回。
+                  不会删除备份里没有的本机文件；恢复后请重启宿主，避免运行中的插件用内存旧数据再覆盖回来。
+                </p>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select
+                    value={snapshotKey}
+                    onChange={e => setSnapshotKey(e.target.value)}
+                    style={{ ...inputStyle, width: 'auto', flex: 1, minWidth: 260 }}
+                  >
+                    <option value="">最新（backup-manifest.json）</option>
+                    {(snapshots ?? []).map(s => (
+                      <option key={s.key} value={s.key}>{snapLabel(s)}</option>
+                    ))}
+                  </select>
+                  <button className="btn" onClick={onListSnapshots} disabled={busy !== null}>
+                    {busy === 'list' ? '获取中…' : '刷新快照列表'}
+                  </button>
+                  <button className="btn btn-danger" onClick={onAskRestore} disabled={busy !== null}>
+                    {busy === 'restore' ? '恢复中…' : '从所选备份恢复…'}
+                  </button>
+                </div>
+                {snapshots === null && (
+                  <div style={{ fontSize: 12, opacity: 0.55, marginTop: 6 }}>
+                    还没列过云端历史快照（列举需要 ListBucket 权限；直接「恢复最新」不需要先列）
+                  </div>
+                )}
+
+                {confirmRestore && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      padding: '10px 12px',
+                      border: '1px solid color-mix(in srgb, var(--danger) 40%, var(--line))',
+                      borderRadius: 'var(--radius-control)',
+                      background: 'color-mix(in srgb, var(--danger) 8%, var(--panel))'
+                    }}
+                  >
+                    <div style={{ lineHeight: 1.7 }}>
+                      将用 <code>{snapshotKey || '最新备份（backup-manifest.json）'}</code> 覆盖本机
+                      <code> plugin-data/</code> 中同路径文件；覆盖前现有文件会先留底。确认恢复？
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                      <button className="btn btn-danger" onClick={onConfirmRestore} disabled={busy !== null}>
+                        确认恢复
+                      </button>
+                      <button className="btn" onClick={() => setConfirmRestore(false)} disabled={busy !== null}>
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {restoreReport && (
+                  <div style={{ ...cardStyle, marginTop: 12 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 6 }}>
+                      上次恢复：{restoreReport.ok ? '成功' : '失败'}
+                    </div>
+                    <div style={{ opacity: 0.8, lineHeight: 1.8 }}>
+                      时间：{new Date(restoreReport.atMs).toLocaleString()}<br />
+                      清单：<code>{restoreReport.manifestKey}</code><br />
+                      写回 {restoreReport.restored} 个 / 未变 {restoreReport.unchanged} 个 / 失败 {restoreReport.failed} 个，
+                      共 {formatSize(restoreReport.bytes)}，耗时 {restoreReport.durationMs} ms
+                      {restoreReport.backupDir && (
+                        <>
+                          <br />覆盖前留底：<code>{restoreReport.backupDir}</code>
+                        </>
+                      )}
+                    </div>
+                    {restoreReport.error && (
+                      <div style={{ color: 'var(--danger-text)', marginTop: 6 }}>{restoreReport.error}</div>
+                    )}
+                    {restoreReport.failures.length > 0 && (
+                      <ul style={{ margin: '8px 0 0 18px', fontSize: 12, color: 'var(--danger-text)' }}>
+                        {restoreReport.failures.slice(0, 10).map((f, i) => (
+                          <li key={i}><code>{f.path}</code>：{f.error}</li>
+                        ))}
+                        {restoreReport.failures.length > 10 && (
+                          <li>……另有 {restoreReport.failures.length - 10} 条失败未显示</li>
+                        )}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
             </>
           )}
         </div>

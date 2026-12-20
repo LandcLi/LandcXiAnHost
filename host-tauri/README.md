@@ -183,17 +183,22 @@ cd src-tauri && cargo build --features embed-note
 依赖者打不开（详情页会标缺失依赖）」大。也**没有**从报错文本里解析「是不是依赖者」
 来判断 —— 那太脆。
 
-### 上云（对象存储备份，D158）
+### 上云（对象存储备份，D158 / D159）
 侧边栏「上云」页管理 S3 兼容对象存储配置（Endpoint / Region / Bucket / Access Key / Secret /
-Prefix / PathStyle），并执行「测试连接」与「上传到对象存储」。实现全部在
-`rust/host-runtime/src/cloud.rs`（SigV4 纯 Rust 实现、上传 `plugin-data/` 快照 + 清单、
-结果写 `cloud-state.json`）；这里只是命令与表单转发：
+Prefix / PathStyle / AutoUpload / AutoUploadIntervalMinutes），并执行「测试连接」「上传到对象存储」、
+「刷新快照列表」「从所选备份恢复」。实现全部在 `rust/host-runtime/src/cloud.rs`（SigV4 纯 Rust、
+内容寻址对象、快照清单、校验后恢复、自动上传线程）；这里只是命令与表单转发：
 
 - `host_cloud_get_config` / `host_cloud_save_config`（Secret 不回显明文，留空不覆盖）
-- `host_cloud_get_state`（上次上传报告）
+- `host_cloud_get_state`（上次上传报告；页面每 5 秒轮询，自动上传有变化时刷新）
 - `host_cloud_test`（真 PUT 探测对象）/ `host_cloud_upload`（`spawn_blocking`，不冻结窗口）
+- `host_cloud_list_snapshots`（ListObjectsV2 列 `manifests/`）
+- `host_cloud_restore`（`manifestKey` 为空恢复最新；下载校验 sha256 → 留底 → 原子写回）
+- `host_cloud_get_restore_state`（上次恢复报告）
+- 启动时在 `setup` 里调用 `cloud::spawn_auto_uploader(data_dir)` 起自动上传后台线程
 
-CLI 有同一套 `cloud show|set|test|upload`，用于无窗口验证。上传范围、键布局与边界见根 README。
+CLI 有同一套 `cloud show|set|test|upload|list|restore`，用于无窗口验证。上传范围、键布局、
+恢复语义与边界见根 README。
 
 ### 前端独立构建
 ```bash
