@@ -10,6 +10,7 @@
 //! 退出码：0 成功；1 操作失败；2 用法错误；3 找不到目标（插件/文件）。
 
 use host_core::grant::Consent;
+use host_runtime::cloud::{self, CloudConfigPatch};
 use host_runtime::{PluginManager, PluginSummary};
 use std::path::PathBuf;
 
@@ -39,6 +40,13 @@ fn usage() {
   consent <id>                      查看授权状态
   consent <id> --grant | --deny     记录授权决定（首装必须过一次闸门）
   invoke <id> <method> [json参数]   调插件方法，打印信封 JSON
+  cloud show                        查看上云配置（密钥打码）与上次上传结果
+  cloud set [选项]                  写 S3 兼容对象存储配置（可只改其中几项）
+      --endpoint <url> --region <r> --bucket <b>
+      --access-key <id> --secret-key <secret>
+      --prefix <p> [--path-style|--no-path-style]
+  cloud test                        往桶里 PUT 一个探测对象，验证凭证与连通性
+  cloud upload                      把 plugin-data/ 快照上传到对象存储
   version                           打印宿主版本与数据目录
 
 全局参数：
@@ -62,6 +70,13 @@ fn main() {
     let mut force = false;
     let mut purge_data = false;
     let mut grant: Option<bool> = None;
+    let mut cloud_endpoint: Option<String> = None;
+    let mut cloud_region: Option<String> = None;
+    let mut cloud_bucket: Option<String> = None;
+    let mut cloud_access_key: Option<String> = None;
+    let mut cloud_secret_key: Option<String> = None;
+    let mut cloud_prefix: Option<String> = None;
+    let mut cloud_path_style: Option<bool> = None;
 
     let mut i = 0;
     while i < raw.len() {
@@ -81,6 +96,26 @@ fn main() {
             "--purge-data" => purge_data = true,
             "--grant" => grant = Some(true),
             "--deny" => grant = Some(false),
+            // cloud set 的参数（值紧跟其后）
+            "--endpoint" | "--region" | "--bucket" | "--access-key" | "--secret-key"
+            | "--prefix" => {
+                let flag = raw[i].clone();
+                i += 1;
+                let Some(v) = raw.get(i).cloned() else {
+                    eprintln!("{flag} 后面要跟一个值");
+                    std::process::exit(2);
+                };
+                match flag.as_str() {
+                    "--endpoint" => cloud_endpoint = Some(v),
+                    "--region" => cloud_region = Some(v),
+                    "--bucket" => cloud_bucket = Some(v),
+                    "--access-key" => cloud_access_key = Some(v),
+                    "--secret-key" => cloud_secret_key = Some(v),
+                    _ => cloud_prefix = Some(v),
+                }
+            }
+            "--path-style" => cloud_path_style = Some(true),
+            "--no-path-style" => cloud_path_style = Some(false),
             "-h" | "--help" | "help" => {
                 usage();
                 std::process::exit(0);
@@ -157,6 +192,28 @@ fn main() {
             }
             _ => {
                 eprintln!("invoke 需要 <id> <method> [json参数]");
+                2
+            }
+        },
+        "cloud" => match pos.get(1).map(|s| s.as_str()) {
+            None | Some("show") => cmd_cloud_show(&dir, json),
+            Some("set") => cmd_cloud_set(
+                &dir,
+                json,
+                CloudConfigPatch {
+                    endpoint: cloud_endpoint,
+                    region: cloud_region,
+                    bucket: cloud_bucket,
+                    access_key_id: cloud_access_key,
+                    secret_access_key: cloud_secret_key,
+                    prefix: cloud_prefix,
+                    path_style: cloud_path_style,
+                },
+            ),
+            Some("test") => cmd_cloud_test(&dir, json),
+            Some("upload") => cmd_cloud_upload(&dir, json),
+            Some(other) => {
+                eprintln!("未知 cloud 子命令：{other}（可用 show / set / test / upload）");
                 2
             }
         },
@@ -520,4 +577,137 @@ fn cmd_invoke(mgr: &PluginManager, id: &str, method: &str, params: &str, json: b
     } else {
         1
     }
+}
+
+// ---------- 上云（D158） ----------
+
+fn cmd_cloud_show(dir: &std::path::Path, json: bool) -> i32 {
+    let cfg = match cloud::load_config(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let v = cloud::view(&cfg);
+    let state = cloud::load_state(dir);
+    if json {
+        print_json(&serde_json::json!({ "config": v, "lastUpload": state }));
+        return 0;
+    }
+    let dash = |s: &str| if s.is_empty() { "（未设置）".to_string() } else { s.to_string() };
+    println!("Endpoint  ：{}", dash(&v.endpoint));
+    println!("Region    ：{}", dash(&v.region));
+    println!("Bucket    ：{}", dash(&v.bucket));
+    println!("AccessKey ：{}", dash(&v.access_key_id));
+    println!("Secret    ：{}", if v.has_secret { "已保存（不显示）" } else { "未设置" });
+    println!("Prefix    ：{}", dash(&v.prefix));
+    println!("PathStyle ：{}", if v.path_style { "是" } else { "否（virtual-hosted）" });
+    match state {
+        Some(r) => {
+            println!(
+                "上次上传  ：{}  已上传 {} 个 / {} 字节，失败 {} 个，耗时 {} ms（atMs={}）",
+                if r.ok { "成功" } else { "失败" },
+                r.uploaded,
+                r.bytes,
+                r.failed,
+                r.duration_ms,
+                r.at_ms
+            );
+            if let Some(e) = &r.error {
+                println!("  错误    ：{e}");
+            }
+        }
+        None => println!("上次上传  ：还没有上传记录"),
+    }
+    0
+}
+
+fn cmd_cloud_set(dir: &std::path::Path, json: bool, patch: CloudConfigPatch) -> i32 {
+    let any = patch.endpoint.is_some()
+        || patch.region.is_some()
+        || patch.bucket.is_some()
+        || patch.access_key_id.is_some()
+        || patch.secret_access_key.is_some()
+        || patch.prefix.is_some()
+        || patch.path_style.is_some();
+    if !any {
+        eprintln!("cloud set 至少要给一个参数（--endpoint / --region / --bucket / --access-key / --secret-key / --prefix / --path-style）");
+        return 2;
+    }
+    let cur = match cloud::load_config(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let next = cloud::apply_patch(cur, patch);
+    let saved = match cloud::save_config(dir, &next) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    if json {
+        print_json(&serde_json::to_value(cloud::view(&saved)).unwrap_or_default());
+    } else {
+        println!("已保存 {}", cloud::config_path(dir).display());
+    }
+    0
+}
+
+fn cmd_cloud_test(dir: &std::path::Path, json: bool) -> i32 {
+    let cfg = match cloud::load_config(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let r = cloud::test_connection(&cfg);
+    if json {
+        print_json(&serde_json::to_value(&r).unwrap_or_default());
+    } else if r.ok {
+        println!("{}", r.message);
+    } else {
+        eprintln!("{}", r.message);
+    }
+    if r.ok { 0 } else { 1 }
+}
+
+fn cmd_cloud_upload(dir: &std::path::Path, json: bool) -> i32 {
+    let cfg = match cloud::load_config(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let r = cloud::upload(dir, &cfg);
+    if json {
+        print_json(&serde_json::to_value(&r).unwrap_or_default());
+    } else {
+        println!(
+            "{}：上传 {} 个文件 / {} 字节，失败 {} 个，耗时 {} ms{}",
+            if r.ok { "上传成功" } else { "上传失败" },
+            r.uploaded,
+            r.bytes,
+            r.failed,
+            r.duration_ms,
+            if r.manifest_key.is_empty() {
+                String::new()
+            } else {
+                format!("，清单 {}", r.manifest_key)
+            }
+        );
+        if let Some(e) = &r.error {
+            eprintln!("错误：{e}");
+        }
+        for f in &r.failures {
+            eprintln!("  {}：{}", f.key, f.error);
+        }
+    }
+    if r.ok { 0 } else { 1 }
 }

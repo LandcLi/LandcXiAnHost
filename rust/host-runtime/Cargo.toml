@@ -31,6 +31,8 @@ url = "2"
 rusqlite = { version = "0.32", features = ["bundled"] }
 arboard = "3"
 ureq = { version = "2", features = ["json"] }
+# 原子写（D158 上云配置与状态落盘）。同一份实现只在 kit-store，不再手写 tmp+rename。
+kit-store = { path = "../../../LandcClientFrame/rust/kit-store" }
 # 编译期内嵌插件：只在对应 feature 开启时编。
 # 路径从 host-runtime 出发：../../ = LandcXiAnHost，../../../ = repos。
 note-plugin = { path = "../../../LandcNote/rust/note-plugin", optional = true }

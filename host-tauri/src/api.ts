@@ -93,6 +93,52 @@ export interface UiPrefs {
   sidebarWidth?: number | null
 }
 
+// ---- 上云（D158：插件数据快照 → S3 兼容对象存储） ----
+export interface CloudConfigView {
+  endpoint: string
+  region: string
+  bucket: string
+  accessKeyId: string
+  /** 密钥不回传明文，只告诉界面是否已经保存过 */
+  hasSecret: boolean
+  prefix: string
+  pathStyle: boolean
+}
+
+export interface CloudConfigPatch {
+  endpoint?: string
+  region?: string
+  bucket?: string
+  accessKeyId?: string
+  /** 留空表示不修改已保存的密钥 */
+  secretAccessKey?: string
+  prefix?: string
+  pathStyle?: boolean
+}
+
+export interface CloudTestResult {
+  ok: boolean
+  status: number
+  message: string
+}
+
+export interface CloudFailure {
+  key: string
+  error: string
+}
+
+export interface CloudUploadReport {
+  ok: boolean
+  atMs: number
+  durationMs: number
+  uploaded: number
+  failed: number
+  bytes: number
+  manifestKey: string
+  error?: string | null
+  failures: CloudFailure[]
+}
+
 // 详情页：依赖项解析
 export interface DependencyInfo {
   id: string
@@ -282,5 +328,12 @@ export const api = {
     invoke('host_shell_set_plugin_consent', { id, allow }),
   /// 切换「启动时自动加载」开关：null 表示清除覆盖回到 manifest 默认值
   setPluginAutoload: (id: string, autoLoad: boolean | null): Promise<boolean> =>
-    invoke('host_shell_set_plugin_autoload', { id, autoLoad })
+    invoke('host_shell_set_plugin_autoload', { id, autoLoad }),
+  // ---- 上云 ----
+  getCloudConfig: (): Promise<CloudConfigView> => invoke('host_cloud_get_config'),
+  saveCloudConfig: (patch: CloudConfigPatch): Promise<CloudConfigView> =>
+    invoke('host_cloud_save_config', { patch }),
+  getCloudState: (): Promise<CloudUploadReport | null> => invoke('host_cloud_get_state'),
+  testCloud: (): Promise<CloudTestResult> => invoke('host_cloud_test'),
+  uploadCloud: (): Promise<CloudUploadReport> => invoke('host_cloud_upload')
 }

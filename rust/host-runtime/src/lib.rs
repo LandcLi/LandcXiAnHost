@@ -11,6 +11,7 @@
 //! 边界：这里**不做窗口、不做 IPC、不认识 Tauri 命令**。建窗是宿主的事，
 //! 运行时只产出 `PreparedWindow` 这类纯数据。
 
+pub mod cloud;
 pub mod embedded_plugins;
 pub mod host_api;
 pub mod loader;

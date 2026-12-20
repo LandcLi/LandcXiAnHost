@@ -24,7 +24,7 @@ LandcXiAnHost/
 │   ├── host-core/             两端共用的宿主核心（唯一一份）
 │   ├── host-runtime/          纳管运行时：安装/卸载/授权/自动加载/加载与调用 + 资源代管
 │   │                          **不依赖 tauri**；桌面宿主与 CLI 共用（D123）
-│   ├── host-cli/              命令行：插件纳管（list/info/install/uninstall/enable/consent/invoke）
+│   ├── host-cli/              命令行：插件纳管（list/info/install/uninstall/enable/consent/invoke/cloud）
 │   ├── host-mobile-core/      把核心包成 C ABI（xianhost_* 导出），供 dart:ffi
 │   └── minimal-plugin/        3 个符号的最小插件（测试夹具，含 relay 透传）
 ├── host-tauri/                桌面端：Tauri 2 + Rust + React（见其 README）
@@ -106,6 +106,45 @@ $CLI uninstall <id> [--force] [--purge-data]
   上一个命令加载的实例已经随进程退出 —— 显示「否」不代表插件坏了。
 - CLI 与宿主**不是常驻共享内存**：两边都能改库，但一方的内存实例另一方看不到。
   桌面宿主在运行时，CLI 改授权后要么等宿主下次加载，要么在宿主里刷新。
+
+## 上云：对象存储备份（D158）
+
+宿主自带「上云」页（侧边栏 → 上云）与 CLI 命令，把本机 `plugin-data/` 下的插件用户数据
+（笔记、任务、插件偏好）快照上传到 **S3 兼容对象存储**（AWS S3 / Cloudflare R2 / MinIO /
+腾讯云 COS / 阿里云 OSS 的 S3 端点）。只上传 PUT 用到的协议面，不绑定任何厂商 SDK。
+
+**上传范围与键布局**
+
+- 只上传 `<data_dir>/plugin-data/**`；插件二进制、manifest、宿主自己的 `cloud.json`（含凭证）不上传。
+- 跳过 `.lock` / `.tmp` 临时文件；`backup-manifest.json` 只有在全部文件成功后才会写出
+  （含 `schema` / `uploadedAtMs` / 文件列表与 sha256），避免出现「看起来完整、其实缺文件」的备份说明。
+- 对象键：`<prefix>/plugin-data/<插件id>/<相对路径>`，清单键：`<prefix>/backup-manifest.json`。
+
+**配置与记录**
+
+- `<data_dir>/cloud.json`：Endpoint / Region / Bucket / Access Key / Secret Key / Prefix / PathStyle。
+  凭证明文保存在本机，界面会提示；对外视图不返回 Secret（只回 `hasSecret`），留空保存不会清掉已存密钥。
+- `<data_dir>/cloud-state.json`：上次上传报告（成功与否、文件数、字节数、耗时、失败对象及原因、清单键）。
+
+**界面**（`host-tauri` 侧边栏「上云」）：填配置 → 保存 → 测试连接 → 上传到对象存储；
+测试连接是**真的往桶里 PUT 一个探测对象**（`.landc-probe.json`），只验上传用到的能力，
+不要求 ListBucket 权限。上传在后台线程执行，不冻结窗口；失败逐条显示。
+
+**CLI**（与桌面共用 `host-runtime::cloud`）：
+
+```bash
+CLI=target/debug/landc-xian-cli
+$CLI cloud set --endpoint https://cos.ap-shanghai.myqcloud.com --region ap-shanghai \
+  --bucket my-bucket --access-key AKID... --secret-key ... --prefix landc-xian-host
+$CLI cloud show            # 配置（密钥打码）+ 上次上传结果
+$CLI cloud test            # PUT 探测对象
+$CLI cloud upload          # 上传 plugin-data/ 快照
+```
+
+`--path-style` / `--no-path-style` 切换寻址方式（默认 path-style）。
+
+**边界**：当前只做上传（快照备份），还没有下载/恢复与自动定时上传；需要 S3 兼容端点与凭证。
+「恢复」若要做，应按 `backup-manifest.json` 校验 sha256 后再落盘，不能直接覆盖在用数据。
 
 ## 试用一条插件
 

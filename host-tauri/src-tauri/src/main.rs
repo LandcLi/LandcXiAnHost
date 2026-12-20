@@ -196,6 +196,11 @@ fn main() {
             commands::plugin_config_set,
             commands::plugin_config_get_data_path,
             commands::notification_show,
+            commands::host_cloud_get_config,
+            commands::host_cloud_save_config,
+            commands::host_cloud_get_state,
+            commands::host_cloud_test,
+            commands::host_cloud_upload,
         ])
         .run(context)
         .expect("error while running tauri application");

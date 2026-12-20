@@ -3,7 +3,11 @@
 
 use crate::loader::InvokeEnvelope;
 use crate::manager::{PluginDetail, PluginManager, PluginSummary, SettingView, UiPrefs};
+use host_runtime::cloud::{
+    self, CloudConfigPatch, CloudConfigView, CloudTestResult, CloudUploadReport,
+};
 use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
@@ -548,6 +552,64 @@ pub fn notification_show(app: AppHandle, title: String, body: String) -> bool {
     use tauri_plugin_notification::NotificationExt;
     let _ = app.notification().builder().title(&title).body(&body).show();
     true
+}
+
+// ---------- 上云（D158：插件数据快照上传到 S3 兼容对象存储） ----------
+
+fn host_data_dir_of(state: &State<'_, Mutex<PluginManager>>) -> Result<PathBuf, String> {
+    let mgr = state.lock().map_err(|_| "宿主状态已损坏".to_string())?;
+    Ok(mgr.host_data_dir())
+}
+
+#[tauri::command]
+pub fn host_cloud_get_config(
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<CloudConfigView, String> {
+    let dir = host_data_dir_of(&state)?;
+    Ok(cloud::view(&cloud::load_config(&dir)?))
+}
+
+#[tauri::command]
+pub fn host_cloud_save_config(
+    patch: CloudConfigPatch,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<CloudConfigView, String> {
+    let dir = host_data_dir_of(&state)?;
+    let current = cloud::load_config(&dir)?;
+    let next = cloud::save_config(&dir, &cloud::apply_patch(current, patch))?;
+    Ok(cloud::view(&next))
+}
+
+#[tauri::command]
+pub fn host_cloud_get_state(
+    state: State<'_, Mutex<PluginManager>>,
+) -> Option<CloudUploadReport> {
+    let dir = state.lock().ok()?.host_data_dir();
+    cloud::load_state(&dir)
+}
+
+/// 探测连接：真往桶里 PUT 一个探测对象（只验上传用到的能力）。
+#[tauri::command]
+pub async fn host_cloud_test(
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<CloudTestResult, String> {
+    let dir = host_data_dir_of(&state)?;
+    let cfg = cloud::load_config(&dir)?;
+    tauri::async_runtime::spawn_blocking(move || cloud::test_connection(&cfg))
+        .await
+        .map_err(|e| format!("测试任务异常：{e}"))
+}
+
+/// 上传当前插件数据快照；返回完整报告（失败也带明细），由界面原样展示。
+#[tauri::command]
+pub async fn host_cloud_upload(
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<CloudUploadReport, String> {
+    let dir = host_data_dir_of(&state)?;
+    let cfg = cloud::load_config(&dir)?;
+    tauri::async_runtime::spawn_blocking(move || cloud::upload(&dir, &cfg))
+        .await
+        .map_err(|e| format!("上传任务异常：{e}"))
 }
 
 // ---------- 工具 ----------

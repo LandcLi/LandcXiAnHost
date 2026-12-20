@@ -183,6 +183,18 @@ cd src-tauri && cargo build --features embed-note
 依赖者打不开（详情页会标缺失依赖）」大。也**没有**从报错文本里解析「是不是依赖者」
 来判断 —— 那太脆。
 
+### 上云（对象存储备份，D158）
+侧边栏「上云」页管理 S3 兼容对象存储配置（Endpoint / Region / Bucket / Access Key / Secret /
+Prefix / PathStyle），并执行「测试连接」与「上传到对象存储」。实现全部在
+`rust/host-runtime/src/cloud.rs`（SigV4 纯 Rust 实现、上传 `plugin-data/` 快照 + 清单、
+结果写 `cloud-state.json`）；这里只是命令与表单转发：
+
+- `host_cloud_get_config` / `host_cloud_save_config`（Secret 不回显明文，留空不覆盖）
+- `host_cloud_get_state`（上次上传报告）
+- `host_cloud_test`（真 PUT 探测对象）/ `host_cloud_upload`（`spawn_blocking`，不冻结窗口）
+
+CLI 有同一套 `cloud show|set|test|upload`，用于无窗口验证。上传范围、键布局与边界见根 README。
+
 ### 前端独立构建
 ```bash
 npm install     # 首次：仓库里没有 node_modules，也没有 package-lock

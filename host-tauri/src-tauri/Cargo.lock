@@ -1637,6 +1637,7 @@ dependencies = [
  "embed-plugin",
  "host-core",
  "http",
+ "kit-store",
  "note-plugin",
  "rusqlite",
  "serde",

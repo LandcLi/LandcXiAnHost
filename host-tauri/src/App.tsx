@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef, type CSSProperties, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import {
   api,
@@ -16,7 +16,10 @@ import {
   type SidebarView,
   type ToolbarButton,
   type SettingView,
-  type UiPrefs
+  type UiPrefs,
+  type CloudConfigView,
+  type CloudConfigPatch,
+  type CloudUploadReport
 } from './api'
 import './styles.css'
 
@@ -25,6 +28,7 @@ type View =
   | { mode: 'embed'; pluginId: string; pluginName: string; html: string }
   | { mode: 'detail'; pluginId: string }
   | { mode: 'settings'; pluginId: string; pluginName: string }
+  | { mode: 'cloud' }
 
 // 权限命名空间标签
 const NS_LABELS: Record<string, string> = {
@@ -359,6 +363,12 @@ export default function App() {
           >
             插件管理
           </div>
+          <div
+            className={`nav-item ${view.mode === 'cloud' ? 'active' : ''}`}
+            onClick={() => setView({ mode: 'cloud' })}
+          >
+            上云
+          </div>
           {view.mode === 'embed' && (
             <div className="nav-item active">▸ {view.pluginName}</div>
           )}
@@ -510,6 +520,10 @@ export default function App() {
               pluginName={view.pluginName}
               onBack={() => setView({ mode: 'list' })}
             />
+          )}
+
+          {view.mode === 'cloud' && (
+            <CloudPage onBack={() => setView({ mode: 'list' })} />
           )}
 
           {view.mode === 'detail' && (
@@ -1112,6 +1126,303 @@ function PluginSettings({
           </p>
         </div>
       )}
+    </>
+  )
+}
+
+// ===== 上云（D158）=====
+// 配置表单 + 测试连接 + 上传当前 plugin-data 快照。
+// 失败不吞：保存/测试/上传的错误都原样显示；上传明细（失败对象、耗时）来自后端报告。
+function CloudPage({ onBack }: { onBack: () => void }) {
+  const [endpoint, setEndpoint] = useState('')
+  const [region, setRegion] = useState('')
+  const [bucket, setBucket] = useState('')
+  const [accessKeyId, setAccessKeyId] = useState('')
+  const [secret, setSecret] = useState('')
+  const [hasSecret, setHasSecret] = useState(false)
+  const [prefix, setPrefix] = useState('')
+  const [pathStyle, setPathStyle] = useState(true)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState<'save' | 'test' | 'upload' | null>(null)
+  const [msg, setMsg] = useState<{ kind: 'info' | 'error' | 'success'; text: string } | null>(null)
+  const [report, setReport] = useState<CloudUploadReport | null>(null)
+
+  const applyView = (v: CloudConfigView) => {
+    setEndpoint(v.endpoint)
+    setRegion(v.region)
+    setBucket(v.bucket)
+    setAccessKeyId(v.accessKeyId)
+    setHasSecret(v.hasSecret)
+    setPrefix(v.prefix)
+    setPathStyle(v.pathStyle)
+    setSecret('')
+  }
+
+  useEffect(() => {
+    let alive = true
+    Promise.all([api.getCloudConfig(), api.getCloudState().catch(() => null)])
+      .then(([v, s]) => {
+        if (!alive) return
+        applyView(v)
+        setReport(s)
+      })
+      .catch(e => { if (alive) setMsg({ kind: 'error', text: String(e) }) })
+      .finally(() => { if (alive) setLoading(false) })
+    return () => { alive = false }
+  }, [])
+
+  const persist = async (): Promise<boolean> => {
+    try {
+      const patch: CloudConfigPatch = {
+        endpoint, region, bucket, accessKeyId, prefix, pathStyle
+      }
+      if (secret) patch.secretAccessKey = secret
+      const v = await api.saveCloudConfig(patch)
+      setHasSecret(v.hasSecret)
+      setSecret('')
+      return true
+    } catch (e) {
+      setMsg({ kind: 'error', text: String(e) })
+      return false
+    }
+  }
+
+  const onSave = async () => {
+    setBusy('save')
+    setMsg(null)
+    try {
+      if (await persist()) setMsg({ kind: 'success', text: '配置已保存到 cloud.json' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const onTest = async () => {
+    setBusy('test')
+    setMsg(null)
+    try {
+      if (!(await persist())) return
+      const r = await api.testCloud()
+      setMsg({ kind: r.ok ? 'success' : 'error', text: r.message })
+    } catch (e) {
+      setMsg({ kind: 'error', text: String(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const onUpload = async () => {
+    setBusy('upload')
+    setMsg(null)
+    try {
+      if (!(await persist())) return
+      const r = await api.uploadCloud()
+      setReport(r)
+      setMsg({
+        kind: r.ok ? 'success' : 'error',
+        text: r.ok
+          ? `上传完成：${r.uploaded} 个文件，${formatSize(r.bytes)}`
+          : (r.error || '上传失败')
+      })
+    } catch (e) {
+      setMsg({ kind: 'error', text: String(e) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const inputStyle: CSSProperties = {
+    width: '100%',
+    padding: '7px 10px',
+    border: '1px solid var(--line)',
+    borderRadius: 'var(--radius-control)',
+    background: 'var(--panel)',
+    color: 'var(--text)',
+    fontFamily: 'inherit',
+    fontSize: 13
+  }
+
+  const row = (label: string, hint: string, control: ReactNode) => (
+    <div
+      style={{
+        display: 'flex',
+        gap: 16,
+        alignItems: 'flex-start',
+        padding: '12px 0',
+        borderBottom: '1px solid var(--line)'
+      }}
+    >
+      <div style={{ width: 148, flexShrink: 0 }}>
+        <div style={{ fontWeight: 600 }}>{label}</div>
+        {hint && <div style={{ fontSize: 12, opacity: 0.65, marginTop: 2 }}>{hint}</div>}
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>{control}</div>
+    </div>
+  )
+
+  return (
+    <>
+      <div className="topbar">
+        <div className="topbar-title-row">
+          <button className="btn topbar-back" onClick={onBack}>← 返回</button>
+          <h2>上云 · 对象存储备份</h2>
+        </div>
+        <div className="topbar-actions">
+          <button className="btn" onClick={onSave} disabled={busy !== null || loading}>
+            {busy === 'save' ? '保存中…' : '保存配置'}
+          </button>
+          <button className="btn" onClick={onTest} disabled={busy !== null || loading}>
+            {busy === 'test' ? '测试中…' : '测试连接'}
+          </button>
+          <button className="btn btn-primary" onClick={onUpload} disabled={busy !== null || loading}>
+            {busy === 'upload' ? '上传中…' : '上传到对象存储'}
+          </button>
+        </div>
+      </div>
+
+      <div className="content">
+        <div style={{ maxWidth: 760 }}>
+          {msg && <div className={`alert alert-${msg.kind}`}>{msg.text}</div>}
+
+          <p style={{ fontSize: 13, opacity: 0.75, lineHeight: 1.7, marginBottom: 14 }}>
+            把本机 <code>plugin-data/</code>（插件保存的用户数据：笔记、任务、插件偏好）快照上传到
+            S3 兼容对象存储。插件二进制与其 manifest 不在上传范围内；<code>.lock</code> /
+            <code>.tmp</code> 临时文件会被跳过。
+          </p>
+
+          {loading ? (
+            <div className="empty" style={{ padding: '20px 0', opacity: 0.7 }}>加载配置中…</div>
+          ) : (
+            <>
+              {row(
+                'Endpoint',
+                '访问域名（不带路径）',
+                <input
+                  type="text"
+                  value={endpoint}
+                  onChange={e => setEndpoint(e.target.value)}
+                  placeholder="https://cos.ap-shanghai.myqcloud.com / http://127.0.0.1:9000"
+                  style={inputStyle}
+                />
+              )}
+              {row(
+                'Region',
+                'AWS 如 us-east-1；R2 填 auto',
+                <input
+                  type="text"
+                  value={region}
+                  onChange={e => setRegion(e.target.value)}
+                  placeholder="us-east-1"
+                  style={inputStyle}
+                />
+              )}
+              {row(
+                'Bucket',
+                '桶名',
+                <input
+                  type="text"
+                  value={bucket}
+                  onChange={e => setBucket(e.target.value)}
+                  placeholder="my-bucket"
+                  style={inputStyle}
+                />
+              )}
+              {row(
+                'Access Key ID',
+                '',
+                <input
+                  type="text"
+                  value={accessKeyId}
+                  onChange={e => setAccessKeyId(e.target.value)}
+                  autoComplete="off"
+                  style={inputStyle}
+                />
+              )}
+              {row(
+                'Secret Access Key',
+                hasSecret ? '已保存；留空不修改' : '尚未保存',
+                <input
+                  type="password"
+                  value={secret}
+                  onChange={e => setSecret(e.target.value)}
+                  placeholder={hasSecret ? '已保存，留空表示不修改' : '请输入 Secret Access Key'}
+                  autoComplete="new-password"
+                  style={inputStyle}
+                />
+              )}
+              {row(
+                'Prefix',
+                '对象键前缀（可留空）',
+                <input
+                  type="text"
+                  value={prefix}
+                  onChange={e => setPrefix(e.target.value)}
+                  placeholder="landc-xian-host"
+                  style={inputStyle}
+                />
+              )}
+              {row(
+                '寻址方式',
+                '',
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                  <input
+                    type="checkbox"
+                    checked={pathStyle}
+                    onChange={e => setPathStyle(e.target.checked)}
+                  />
+                  Path-style（bucket 放在路径里；MinIO / R2 / COS 通常勾选）
+                </label>
+              )}
+
+              <p style={{ fontSize: 12, opacity: 0.6, lineHeight: 1.7, marginTop: 14 }}>
+                凭证保存在本机数据目录的 <code>cloud.json</code>（明文，仅本机），不会上传到对象存储。
+                上传对象键形如 <code>{prefix || '<prefix>'}/plugin-data/&lt;插件id&gt;/&lt;相对路径&gt;</code>，
+                全部文件成功后写入 <code>backup-manifest.json</code>。
+              </p>
+
+              {report && (
+                <div
+                  style={{
+                    marginTop: 18,
+                    padding: '12px 14px',
+                    border: '1px solid var(--line)',
+                    borderRadius: 'var(--radius-card)',
+                    background: 'var(--panel)',
+                    fontSize: 13
+                  }}
+                >
+                  <div style={{ fontWeight: 600, marginBottom: 6 }}>
+                    上次上传：{report.ok ? '成功' : '失败'}
+                  </div>
+                  <div style={{ opacity: 0.8, lineHeight: 1.8 }}>
+                    时间：{new Date(report.atMs).toLocaleString()}<br />
+                    文件：{report.uploaded} 个成功 / {report.failed} 个失败，
+                    共 {formatSize(report.bytes)}，耗时 {report.durationMs} ms
+                    {report.manifestKey && (
+                      <>
+                        <br />清单：<code>{report.manifestKey}</code>
+                      </>
+                    )}
+                  </div>
+                  {report.error && (
+                    <div style={{ color: 'var(--danger-text)', marginTop: 6 }}>{report.error}</div>
+                  )}
+                  {report.failures.length > 0 && (
+                    <ul style={{ margin: '8px 0 0 18px', fontSize: 12, color: 'var(--danger-text)' }}>
+                      {report.failures.slice(0, 10).map((f, i) => (
+                        <li key={i}><code>{f.key}</code>：{f.error}</li>
+                      ))}
+                      {report.failures.length > 10 && (
+                        <li>……另有 {report.failures.length - 10} 条失败未显示</li>
+                      )}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
     </>
   )
 }

@@ -377,6 +377,14 @@ impl PluginManager {
     pub fn plugin_dir(&self, id: &str) -> PathBuf {
         self.plugins_root.join(id)
     }
+    /// 宿主自己的数据目录（D158 上云配置/状态所在处）。
+    /// `data_root` 是 `<data_dir>/plugin-data`，所以向上一级就是 `data_dir`。
+    pub fn host_data_dir(&self) -> PathBuf {
+        self.data_root
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.data_root.clone())
+    }
     pub fn data_dir_of(&self, id: &str) -> PathBuf {
         self.data_root.join(id)
     }
