@@ -11,10 +11,9 @@ description = "宿主运行时：插件纳管（安装/卸载/授权/自动加�
 # 它**不依赖 tauri**：建窗是宿主的事（`WindowOps` trait 注入），运行时只产 PreparedWindow。
 
 [features]
-# 内嵌插件的两条路（D068 / D119）。默认都不开：产品构建不内嵌任何插件。
-# 这些 feature 原来定义在 host-tauri 的 Cargo.toml 里；manager 与 embedded_plugins
-# 搬过来之后必须在这里定义，宿主只做转发（见 host-tauri/Cargo.toml）。
-embed-note = ["dep:note-plugin"]
+# 编译期内嵌插件（D152 / D153）：桌面应用壳 `host-app` 把主插件与其依赖静态链进 exe，
+# 走固定生成位 `<host>/host-tauri/src-tauri/embed/plugin`（由 gen-embed.sh 覆写）。
+# 默认不开：宿主（① 形态）只加载用户安装的插件包，内嵌只属于应用壳（② 形态）。
 embed-external = ["dep:embed-plugin"]
 # 变异开关：强行让内嵌插件也走 dlopen。只给判据用 ——
 # 如果探针在这个构建下**照样全绿**，说明那套断言根本没验到「代码在 exe 里」。
@@ -33,9 +32,8 @@ arboard = "3"
 ureq = { version = "2", features = ["json"] }
 # 原子写（D158 上云配置与状态落盘）。同一份实现只在 kit-store，不再手写 tmp+rename。
 kit-store = { path = "../../../LandcClientFrame/rust/kit-store" }
-# 编译期内嵌插件：只在对应 feature 开启时编。
+# 编译期内嵌插件：只在 embed-external 开启时编。
 # 路径从 host-runtime 出发：../../ = LandcXiAnHost，../../../ = repos。
-note-plugin = { path = "../../../LandcNote/rust/note-plugin", optional = true }
 # 通用内嵌位：仍住在宿主的 embed/plugin（D119 的固定路径），生成器只改它的内容。
 embed-plugin = { path = "../../host-tauri/src-tauri/embed/plugin", optional = true }
 

@@ -101,56 +101,36 @@ node ../tooling/window-verify.mjs
 传了就和 `host-cli` / 应用壳一致，端到端实测可在隔离目录里安装/授权/写数据，
 不碰用户的真实插件与授权。
 
-### 三种产物：一条命令
+### 两种产物：一条命令
 
 ```bash
 bash ../tooling/build-artifacts.sh /tmp/out            # debug（构建快）
 bash ../tooling/build-artifacts.sh /tmp/out --release  # 能发出去的那一份
-# → landc.note.zip / landc-xian-host(.exe) + WebView2Loader.dll / standalone(.exe)
-#   + ARTIFACTS.md
+# → landc.note-0.1.0.zip（① 插件包）
+#   landc-note.exe + WebView2Loader.dll + landc.note-0.1.0.zip（② 插件自己的应用）
 ```
 
-三份分别是：插件包（宿主 dlopen）、**独立桌面程序**（插件代码链接在 exe 里）、
-独立程序 + 模块导出（`rlib` 编进普通 exe，可走 C ABI 也可
-`use note_plugin::api::NoteApi` —— 那个 API **不依赖进程全局**，不必先
-`plugin_init_v3`）。脚本**只构建、不断言**；三份行为等价的判据只有一处：
-`../tooling/equiv-note-plugin.sh`（38 项，四种入口喂同一个判据文件）。
+两种产物（D152/D153，没有第三种形态）：
 
-两个已踩过的坑，脚本里都留了代码：
+- **① 插件包**（本宿主 dlopen）：用户把 zip 装进 `landc-xian-host` 使用。日常构建
+  `bash ../tooling/build-artifacts.sh /tmp/out [--release]`，规则在契约仓
+  `LandcClientFrame/tooling/build-artifacts.sh`。
+- **② 插件自己的应用**（应用壳 `host-app`）：主插件 + `manifest.dependencies` 静态链进
+  独立 exe，app 名称/图标/窗口/身份来自 manifest。生成与编译见 `../host-app/README.md`；
+  `build-artifacts.sh` 会一步出两形态并各自自检（① 装进来的 dlopen 路径、② 应用壳 `--self-test`）。
+
+**本 crate（`host-tauri`）只做 ① 的宿主**：不再内嵌插件。旧的 `embed-note` /
+`embed-external` feature 转发、`--e2e-embedded*` / `--e2e-installed` 形态探针与
+「三种产物等价」脚本（`equiv-note-plugin.sh` / `check-form-parity.py`）已在 D160 清掉；
+内嵌只剩应用壳那一条路。
+
+两个已踩过的坑（构建脚本里都留了代码）：
 
 - **`WebView2Loader.dll` 必须与 exe 同目录**：Tauri 的 Windows 构建动态链接它，
   只拷 exe 出去会得到 `error while loading shared libraries` + 退出码 127 ——
   而 127 不是我们的程序说的，任何断言都不会因此变红。
 - **`[ -x foo ] || FOO=foo.exe` 在 MSYS 上永远走第二条分支**（`test` 透明匹配
   `.exe`），于是清单里会写一个盘上不存在的文件名。改用「先试 `.exe`」的 `pick`。
-
-脚本最后一步会**自己跑一遍** `--e2e-embedded`：刚编出来的那份跑不起来就直接失败。
-
-### 编译期内嵌插件（`--features embed-note`）
-
-同一条插件工程要能出三种产物：**插件 zip**、**独立桌面程序**、**独立程序 + 模块导出**
-（D068「换个链接目标」）。第一种是默认形态；第二种的宿主侧在这里：
-
-```bash
-cd src-tauri && cargo build --features embed-note
-./target/debug/landc-xian-host --e2e-embedded --data-dir /tmp/embedded
-```
-
-编出来的 exe 里**没有** `note_plugin.dll`：插件代码是链接进来的，函数指针从
-`host_core::PluginInstance::from_static` 进来，之后与 dlopen 那条路完全同一条：
-授权闸门、面板注册、跨插件路由、`invoke` 信封一份代码。`dlopen` 与内嵌**唯一**
-允许分叉的地方是「`Library` 要不要保活」。
-
-- 默认不编这个 feature：产品形态是「用户装插件」，内嵌只是一种发行方式。
-- 内嵌插件的 **manifest 用 `include_str!` 取 LandcNote 仓里那一份**，与
-  `pack-plugin.sh` 打进 zip 的是同一个文件 —— 两份一分叉，「同一个插件工程」就没了。
-- **二进制故意不落盘**：落一份出来，下次就可能被 `dlopen` 抢走，
-  「代码真的在 exe 里」就再没人证得清。资源（manifest / 面板页）由
-  `host_core::embedded::materialize` 每次启动覆盖铺进插件目录。
-- 内嵌插件**不能**在应用内卸载（代码在 exe 里）：`uninstall` 直接拒绝并说明
-  「要移掉得换个不带 `embed-note` 的构建」，而不是删掉目录等它下次启动复活。
-- 变异开关 `mutant-dlopen` 强行让内嵌插件走 `dlopen`：判据是「同一个探针必须变红，
-  且红的理由是 `dlopen` 失败」。探针在变异下照样绿，只说明它没验到「代码在 exe 里」。
 
 ### 界面上的授权（插件详情页）
 装完不等于能跑：`ensure_loaded` 前面有授权闸门（D079）。所以详情页必须给出入口，
@@ -233,7 +213,7 @@ SmartScreen 拦）、**WebView2 运行时**（`WebView2Loader.dll` 只是加载�
 sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libsoup-3.0-dev \
                  librsvg2-dev libayatana-appindicator3-dev
 npm install && npm run build      # 先出 dist，否则 exe 里没有界面
-cargo build --release --features embed-external,custom-protocol
+cargo build --release --features custom-protocol
 ```
 **不能从 Windows 交叉编**（要 webkit2gtk 的原生库）；服务器没有图形会话时只能构建、
 不能运行 —— 验界面必须在有桌面的机器上做。`.exe` 与 `WebView2Loader.dll` 在 Linux 上
@@ -285,13 +265,9 @@ int    plugin_dispose();
   明确说「没有嵌入页，去底部「笔记」标签」而不是给个白页面。变异 `no-fixture` /
   `broken-panel` 各让 3 条断言变红；手工变异「去掉 `ensure_web_entry`」让 2 条**文案**
   断言变红（「有没有报错」那条仍是绿的 —— 读 dll 失败也会报错，所以文案必须单独断言）。
-- 三种产物等价 **38 项** ✅（2026-12-09，`../tooling/equiv-note-plugin.sh`）：同一条命令
-  出 zip / 独立桌面程序 / 独立程序三份，业务判据是**一个文件**
-  （`../tooling/check-form-parity.py`，5 条），喂给**四个入口**：装进来的 zip（dlopen）/
-  桌面内嵌 / 独立程序 / 其中的模块 API —— 不是三套脚本各写一遍。
-  另有形态自身判据（内嵌「dll 不许落盘」、装进来的「dll 必须在盘上」—— 两条互斥，
-  混进共同判据就会互相冒充）+ 模块导出的 2 条（不必先 init / 两个出口同一个库）
-  + 1 条变异（`mutant-dlopen` 下探针必须红且理由是 `dlopen`）。
+- 两产物（① 插件包 / ② 插件应用）由 `../tooling/build-artifacts.sh` 产出并各自自检：
+  ① 装进宿主的 zip 走 dlopen；② 应用壳 `--self-test` 按 `manifest.exports` 逐条路由
+  （D152/D153；旧「三种产物等价 38 项」及其 `equiv-note-plugin.sh` 已在 D160 清掉）。
 
 ## 踩坑记录
 

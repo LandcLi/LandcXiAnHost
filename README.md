@@ -66,7 +66,7 @@ pnpm dev                        # 开发模式（HMR，弹 GUI 窗口）
 pnpm build:web                  # 只出前端 dist（webview 里那份界面）
 pnpm e2e                        # 无头自测：不开 GUI，跑完整链路
 
-# 桌面产物（插件包 / 独立桌面程序 / 独立程序+模块导出）—— 构建规则在契约仓
+# 桌面两种产物（插件包 / 插件自己的应用）—— 构建规则在契约仓
 bash ../LandcClientFrame/tooling/build-artifacts.sh ../LandcNote/rust/note-plugin --release
 
 # 移动端（Dart 那一半）
@@ -187,4 +187,4 @@ $CLI cloud restore --snapshot <prefix>/manifests/<时间>.json   # 恢复指定�
 
 1. **共享的只能是 Rust 核心**，不是 UI、不是布局、不是组件。
 2. **插件 UI 分两类**：桌面 `webui/`（HTML/CSS），移动 Flutter 页。谁要求「一份 UI 两端跑」，先问它怎么处理 `host_call` 的实现差异。
-3. **README/文档里不写「一套代码出五端」**。本仓能出的产物是：桌面三形态（插件包 / 独立桌面程序 / 独立程序+模块导出）+ 移动 APK，一共两套构建链。
+3. **README/文档里不写「一套代码出五端」**。本仓能出的产物是：桌面两种产物（插件包 / 插件自己的应用）+ 移动 APK，一共两套构建链；没有「第三种形态」（D152/D153，旧独立程序/模块导出已删）。

@@ -1,10 +1,21 @@
-# 由 LandcClientFrame/tooling/gen-embed.sh 生成 —— 不要手改，重跑生成器即可。
-# 内嵌的是：landc.note（crate note-plugin）
+# 内嵌插件的**占位**工程 —— 由生成器覆写，不要手改。
+#
+# 应用壳（② 形态，host-app）把「主插件 + manifest.dependencies」编进它自己的 exe；
+# 宿主（① 形态，本 crate host-tauri）不内嵌任何插件，只加载用户装的 zip。
+# 宿主侧保留这个**固定路径**，由 LandcClientFrame 的生成器把要内嵌的插件生成到此处：
+#
+#   bash LandcClientFrame/tooling/gen-embed.sh <插件目录> [宿主目录]
+#   （日常直接用 gen-app.sh / build-artifacts.sh，它们会先调用这一步）
+#
+# 生成器会重写本目录的 Cargo.toml 与 src/lib.rs。没生成就编（`--features embed-external`）
+# 会得到 src/lib.rs 里那句明确的 compile_error! —— 而不是一个看不懂的符号缺失。
+#
+# 注意：生成态含**本机路径**（插件在盘上的位置与 include_str! 的绝对路径），
+# 所以仓库里该留的永远是这一份占位版（D143 曾把生成态误提交进来，D160 还原）。
+# 生成后工作区会脏两条，属正常；想还原：
+#   git -C LandcXiAnHost checkout -- host-tauri/src-tauri/embed/plugin
 [package]
 name = "embed-plugin"
 version = "0.0.0"
 edition = "2021"
 publish = false
-
-[dependencies]
-plugin = { package = "note-plugin", path = "../../../../../LandcNote/rust/note-plugin" }

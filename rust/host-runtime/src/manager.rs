@@ -225,7 +225,7 @@ pub struct PluginManager {
     /// 内存缓存：prefs 解析后的 Map（首次访问懒加载）
     prefs_cache: Mutex<Option<HashMap<String, PluginPrefs>>>,
     loaders: Mutex<HashMap<String, PluginLoader>>,
-    /// 编译期内嵌的插件（默认空，`--features embed-note` 才有）。
+    /// 编译期内嵌的插件（默认空；只有应用壳 `host-app` 开 `embed-external` 才有）。
     ///
     /// 它们与装进来的插件**共用** manifest 校验、授权闸门、面板注册与 invoke 路径，
     /// 唯一的差别在 `ensure_loaded`：`dlopen` 换成取函数指针。
@@ -639,7 +639,7 @@ impl PluginManager {
         // 比直接拒绝坏得多。
         if host_core::embedded::find(&self.embedded, id).is_some() {
             return Err(format!(
-                "插件 {id} 是编译进宿主的内嵌插件，不能在应用内卸载。要移掉它，得换一个不带 embed-note 的构建。"
+                "插件 {id} 是编译进应用壳的内嵌插件，不能在应用内卸载。要移掉它，得换一个不内嵌它的构建。"
             ));
         }
         // 先在磁盘上判（core 的同一个函数），再动加载器：

@@ -1,13 +1,12 @@
-//! 用宿主的加载器驱动 `note_plugin`，把结果打成 JSON。
+//! 用宿主的加载器（dlopen）驱动 `note_plugin`，把结果打成 JSON。
 //!
-//! 它是「同一组步骤跑两遍」里的**宿主那一遍**：脚本
-//! `tooling/equiv-note-plugin.sh` 会用同样的步骤再跑一遍 `note-ctl`，然后比较
-//! 归一化之后的输出。为什么不是「读两份断言」：等价要证的是**同一份数据被两个
-//! 入口操作出同样的结果**，而不是「两边各自的自测都绿」。
+//! 手工诊断夹具：按同一组步骤可对照 `note-ctl`（core-note 的 example）的输出，
+//! 用来排查「装进来的插件走 dlopen 这条路」的行为差异。旧的自动等价脚本
+//! （`equiv-note-plugin.sh`）随第三种形态在 D160 删除；日常回归由宿主 E2E 负责。
 //!
 //! 用法：`cargo run --example note_plugin_probe -- <dll> <data_dir>`
 //!
-//! 输出：一行一个步骤的 JSON（`{"step":..,"ok":..,"data":..}`），由脚本归一化。
+//! 输出：一行一个步骤的 JSON（`{"step":..,"ok":..,"data":..}`）。
 //!
 //! 这个 example 刻意**不放进测试**：它需要另一个仓库的产物（`note_plugin.dll`），
 //! 而 CI 上那个产物要单独编 —— 放进 `cargo test` 会让「没编就红」变成常态，

@@ -10,14 +10,9 @@ name = "landc-xian-host"
 path = "src/main.rs"
 
 [features]
-# 内嵌插件的三个开关**已迁到 host-runtime**（D123：manager 与 embedded_plugins 搬过去了）。
-# 这里只做转发 —— 不转发的话 `--features embed-external` 会开在宿主的 crate 上，
-# 而读它的 `cfg!()` 在 host-runtime 里，编译结果就是「什么都没内嵌」而不报错。
-#
-# 保留这三行本身也有意义：`tooling/build-artifacts.sh` 与 CI 调用的是宿主的 feature 名。
-embed-note = ["host-runtime/embed-note"]
-embed-external = ["host-runtime/embed-external"]
-mutant-dlopen = ["host-runtime/mutant-dlopen"]
+# D153 / D160：本 crate 是 ① 形态的宿主（加载用户安装的插件包），不再内嵌任何插件。
+# 旧 `embed-note` / `embed-external` / `mutant-dlopen` 转发已删：
+# 应用壳 `host-app` 在它自己的 Cargo.toml 里对 host-runtime 打开 `embed-external`。
 # 「产物能脱离开发服务器独立运行」：Tauri 只有开到这个 feature 才把 `dist/` 编进
 # 二进制，否则它按开发模式去连 `localhost:5173`。症状极隐蔽 —— 进程正常启动、
 # 窗口正常弹出、退出码 0，只是**里面什么都没有**（CDP 里 title 与 url 都是空串）。
@@ -34,11 +29,9 @@ tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 # 宿主核心（manifest/依赖图/加载与缓冲区协议），与移动宿主同一份
 host-core = { path = "../../rust/host-core" }
-# 宿主运行时（纳管：安装/卸载/授权/自动加载/加载与调用 + 资源代管），与 host-cli 同一份（D123）。
+# 宿主运行时（纳管：安装/卸载/授权/自动加载/加载与调用 + 资源代管），与 host-cli / 应用壳同一份（D123）。
 # 它不依赖 tauri：窗口能力由本 crate 的 window::TauriWindows 注入。
 host-runtime = { path = "../../rust/host-runtime" }
-# 编译期内嵌插件的依赖已随 `embedded_plugins.rs` 搬到 host-runtime（D123）：
-# 本 crate 不再直接依赖 note-plugin / embed-plugin，只转发 feature。
 serde_json = "1"
 libloading = "0.8"
 dirs = "5"

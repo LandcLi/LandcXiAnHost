@@ -25,7 +25,7 @@ if [ -n "${LANDC_TOOLCHAIN_ENV:-}" ] && [ -f "$LANDC_TOOLCHAIN_ENV" ]; then
   set -u
 fi
 
-echo "== 1/8 判定入口唯一性 + Rust 核心全量测试（含 path 沙箱边界） =="
+echo "== 1/6 判定入口唯一性 + Rust 核心全量测试（含 path 沙箱边界） =="
 # 宿主里直接调 `perm::check` = 那一处绕过了票，而且**静默**（没报错、没日志，
 # 只有带票的调用方拿到全权）。D095 就是这么过来的：交界写在测试文件里，
 # 生产只调 check，三条判据全绿。检查器自己也有 `--selftest`（注回旧写法必须红）。
@@ -45,7 +45,7 @@ python "$REPO/tooling/check-single-gate.py"
 # 跑的是上一次留下的二进制，输出照样 26/26 全绿 —— 与 D058「变异后仍在测
 # 变异体」是同一个错误：验证动作和被测对象不是同一份。构建失败就结束，
 # 不给「旧二进制替新源码作证」留口子；也不提供 --no-build 这种开关。
-echo "== 2/8 前端产物 + 桌面壳单测（弹框文案这类纯函数） =="
+echo "== 2/6 前端产物 + 桌面壳单测（弹框文案这类纯函数） =="
 # 为什么要先建前端：`tauri::generate_context!()` 在**编译期**读 tauri.conf.json 的
 # frontendDist（`../dist`），目录不存在就直接
 #   error: The `frontendDist` configuration is set to "../dist" but this path doesn't exist
@@ -71,10 +71,10 @@ fi
 # 写了等于没写。
 (cd "$REPO/host-tauri/src-tauri" && cargo test)
 
-echo "== 3/8 构建桌面二进制 =="
+echo "== 3/6 构建桌面二进制 =="
 (cd "$REPO/host-tauri/src-tauri" && cargo build)
 
-echo "== 4/8 桌面无头自测：50 条断言 =="
+echo "== 4/6 桌面无头自测：50 条断言 =="
 # 夹具二进制由 e2e 自己从 rust/target/debug 取（XIANHOST_FIXTURE_DLL 可覆盖），
 # 不依赖仓库里的 plugins/ —— 那个目录在 24e4928 里被删掉了（宿主仓库不承载插件源码）。
 BIN="$REPO/host-tauri/src-tauri/target/debug/landc-xian-host.exe"
@@ -103,7 +103,7 @@ if [ "$GOT" != "$EXPECT 通过" ]; then
   exit 1
 fi
 
-echo "== 5/8 窗口级验证（真窗口 + DevTools 读 DOM，可选） =="
+echo "== 5/6 窗口级验证（真窗口 + DevTools 读 DOM，可选） =="
 # 前面四步都是**无头**的：`--e2e` 不建窗，所以「界面上真的画出来了」不在其中。
 # 这一步补那一半：起真窗口 → 走用户的路（详情 → 同意 → 切面板 tab）→ 读 DOM。
 #
@@ -122,7 +122,7 @@ else
   echo "跳过（未设 LANDC_WINDOW_VERIFY=1）：这一步需要能渲染的桌面。"
 fi
 
-echo "== 6/8 两种产物：插件包 + 插件应用（可选；D152 去掉第三种形态） =="
+echo "== 6/6 两种产物：插件包 + 插件应用（可选；D152 去掉第三种形态） =="
 # 这步要 LandcNote 仓在同一层目录（跨仓），所以默认不跑。
 # 本机验证时：LANDC_ARTIFACTS=1 bash tooling/check-desktop-host.sh
 if [ "${LANDC_ARTIFACTS:-0}" = "1" ]; then
@@ -130,13 +130,14 @@ if [ "${LANDC_ARTIFACTS:-0}" = "1" ]; then
     echo "设了 LANDC_ARTIFACTS=1，但找不到 $REPO/../LandcNote" >&2
     exit 1
   fi
+  # 两产物（① 插件包 zip / ② 插件自己的应用）由契约仓的通用构建器产出并各自自检：
+  # ① 走宿主安装入的 dlopen 路径；② 走应用壳内嵌 + `--self-test`（按 manifest.exports 逐条路由）。
+  # 旧的「三种产物等价」脚本（equiv-note-plugin.sh）随第三种形态在 D160 清掉。
   bash "$REPO/tooling/build-artifacts.sh" "${TMPDIR:-/tmp}/landc-artifacts" || exit 1
-  bash "$REPO/tooling/equiv-note-plugin.sh" || exit 1
 else
   echo "跳过（未设 LANDC_ARTIFACTS=1）：这步要 LandcNote 仓在同一层目录。"
 fi
 
 echo
 echo "全部通过。注意口径：无头自测 ≠ 界面可用（窗口那一半见第 5 步）；"
-echo "两种产物的**行为**等价见第 6 步（默认跳过，要 LANDC_ARTIFACTS=1）；"
-echo "身份解析见第 7 步（兄弟仓在就跑）；票在两条路径上的口径见第 8 步。"
+echo "两种产物（插件包 + 插件应用）见第 6 步（默认跳过，要 LANDC_ARTIFACTS=1）。"

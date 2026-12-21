@@ -598,16 +598,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-note"
-version = "0.1.0"
-dependencies = [
- "kit-err",
- "kit-store",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -950,13 +940,6 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
-
-[[package]]
-name = "embed-plugin"
-version = "0.0.0"
-dependencies = [
- "note-plugin",
-]
 
 [[package]]
 name = "embed-resource"
@@ -1634,11 +1617,9 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "dirs 5.0.1",
- "embed-plugin",
  "host-core",
  "http",
  "kit-store",
- "note-plugin",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2395,15 +2376,6 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
-
-[[package]]
-name = "note-plugin"
-version = "0.1.0"
-dependencies = [
- "core-note",
- "kit-plugin",
- "serde_json",
-]
 
 [[package]]
 name = "notify-rust"

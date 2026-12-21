@@ -118,16 +118,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "core-note"
-version = "0.1.0"
-dependencies = [
- "kit-err",
- "kit-store",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "crc32fast"
 version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -204,9 +194,6 @@ dependencies = [
 [[package]]
 name = "embed-plugin"
 version = "0.0.0"
-dependencies = [
- "note-plugin",
-]
 
 [[package]]
 name = "equivalent"
@@ -386,7 +373,6 @@ dependencies = [
  "host-core",
  "http",
  "kit-store",
- "note-plugin",
  "rusqlite",
  "serde",
  "serde_json",
@@ -673,15 +659,6 @@ checksum = "c43bc72de2af4ccf9054523f29f90a5d5358c7fa55b10cbed92de2208ba71191"
 dependencies = [
  "num-traits",
  "pxfm",
-]
-
-[[package]]
-name = "note-plugin"
-version = "0.1.0"
-dependencies = [
- "core-note",
- "kit-plugin",
- "serde_json",
 ]
 
 [[package]]
