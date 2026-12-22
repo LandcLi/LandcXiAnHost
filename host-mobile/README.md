@@ -9,7 +9,7 @@ rust/host-core/        宿主核心：manifest 校验、依赖图、权限闸门
 rust/host-mobile-core/ 把核心包成 C ABI（xianhost_* 十九个导出）
 rust/minimal-plugin/   3 个符号的最小插件（测试夹具，含 relay: 透传）
 host-mobile/runtime/   Dart 侧：加载核心、把 host_call 落到 Dart（纯 Dart，可 dart test）
-host-mobile/app/       Flutter 壳：打开核心 / 设 manifest / 加载插件 / 调用 / 看日志
+host-mobile/app/       Flutter 壳（D163）：插件列表/详情/授权/安装确认/WebView/设置（水墨丹青 + landc_kit_ui）
 tooling/check-mobile-host.sh  一条命令跑完整闭环
 ```
 
@@ -21,9 +21,14 @@ tooling/check-mobile-host.sh  一条命令跑完整闭环
 ## 跑
 
 ```bash
-bash tooling/check-mobile-host.sh   # Rust + Dart 全链路
+bash tooling/check-mobile-host.sh   # Rust + Dart 全链路（含 18 条 Flutter widget 测试）
 bash tooling/build-apk.sh           # 交叉编译 .so → 打 APK → 断言包里有货
 ```
+
+> **Flutter 壳的 path 依赖需要兄弟仓 `LandcClientFrame`**（D163）：
+> `host-mobile/app/pubspec.yaml` 里 `landc_kit_ui` 指 `../../../LandcClientFrame/dart`。
+> 因此移动端**不再是「只 clone 这一个仓就够」** —— 构建 APK / 跑 widget test 前，
+> 需把 `LandcClientFrame` clone 到本仓同级目录（CI 移动 job 已钉 `370f198`）。
 
 或分开跑：
 
@@ -32,8 +37,47 @@ cd rust && cargo build && cargo test                 # 整仓 141 条（2026-12-
 #   这一行以前写「55 条（闭环 7 / manifest 13 / 闸门 13 / C ABI 6 / 安装与生命周期 16）」，
 #   那是某个子集的旧数。现在 host-core 与移动共用同一份核心，（D147：票/撤销/requires 已清），
 #   所以报整仓的总数（`cargo test --workspace` 的通过条数），不再按子集拆 —— 拆了必然过期。
-cd host-mobile/runtime && dart pub get && dart test   # 29 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期 + 用户授权 + 依赖保护 + 重启重开
+cd host-mobile/runtime && dart pub get && dart test   # 41 条：Dart 当宿主 + 权限闸门 + 安装 + 生命周期 + 用户授权 + 依赖保护 + 重启重开
+cd host-mobile/app && flutter test                     # 18 条：壳流程（假后端）+ demoHostCall 契约
 ```
+
+## 壳（D163）：产品化的移动端界面
+
+2026-12-22 把原来 845 行的调试壳（手填路径、原始 JSON 文本框、调试按钮）重写成
+两端口径一致的**产品壳**；视觉与 LandcNote 移动端同一套（水墨丹青 + `landc_kit_ui`，
+`themeMode: ThemeMode.system`）。
+
+信息架构（底部导航两个 tab）：
+
+- **插件**：列表卡片（名称、`id · v版本`、状态点：不健康 / 运行中 / 需确认 / 已授权 /
+  已拒绝 / 状态未知）+ 刷新 + 「安装插件」；空态引导安装；打开核心失败显示原因与「重试」。
+- **安装流程**：系统文件选择器挑 `.zip` → `install`（**装完不加载**）→ 确认页列权限组
+  （中文分组 + `InkBadge` 计数）→「同意并加载」或「拒绝」。同意但加载失败（如 313）分开
+  报「已同意，但…」，不假装两件事都成了。
+- **详情页**：授权摘要与差异（`added` / `removed` 用 `describePermissionToken` 原样保留
+  token）、同意并加载 / 拒绝 / 撤销授权、权限清单、打开界面（仅当存在 `webui/index.html`，
+  否则按钮禁用并说明）、卸载（314 被依赖时弹窗说明，再点「强制卸载」）。
+- **设置**：主题（跟随系统）、插件目录（只读展示，来自 `path_provider`，不再手填）、
+  清理安装残留、授权记录（损坏记录给 `loadError` 提示）、应用与运行状态。
+
+实现约束：
+
+- `HostBackend` 是唯一的 FFI 接触面（`RuntimeHostBackend` 转发 `HostRuntime`）；`HostController`
+  只管状态与动作，授权/权限闸门/依赖保护/降级拒绝**仍只在 Rust 判**，UI 不复制判据。
+- `permissions.dart` 只做文案映射（`fs:own` → `文件 · 本插件命名空间内`），不做授权判断。
+- Android 的 zip 选择走本仓 `MainActivity` 的 `MethodChannel('landc.xianhost/file_picker')`
+  （`OpenDocument` 选完复制到 `cacheDir/picked/<name>.zip` 再把路径给 Rust），不引第三方
+  file_picker 包；iOS 未实现（调用会抛 `UnsupportedError`）。
+- 依赖：`landc_kit_ui`（兄弟仓 path，见上）+ `path_provider`；移除了 `material_ui`。
+  Flutter 3.50 把 `package:flutter/material.dart` 标成 deprecated（建议 `material_ui`），
+  但 `landc_kit_ui` 的类型基于 flutter/material，两者混用会撞类型，故壳统一用
+  `package:flutter/material.dart`，9 个文件以 `// ignore_for_file: deprecated_member_use`
+  注明 D163（推翻条件见 D163）。
+- 测试：`test/widget_test.dart` 18 条，用 `FakeHostBackend` + 假 `PickZip` 注入，不碰
+  `.dll` / `.so`：空态、清理残留、列表/详情、同意加载与撤销、needed 拒绝、无界面禁用、
+  安装确认同意/拒绝/313/安装失败/取消选择、314 取消与强制、授权记录与损坏记录、核心
+  打开失败重试、`permissions` 纯函数 2 条、`demoHostCall` 4 条。`flutter analyze lib test`
+  零 issue；关键变异（把 `grant` 的 `allow` 写死为 true）实测 3 条用例变红。
 
 ## 权限怎么落地的
 
@@ -138,7 +182,7 @@ manifest 说得出但没有那份二进制、目录名与 `manifest.id` 不一�
 | 100 KB 结果触发扩容重试 | 多插件并发加载 |
 | 加载失败的 3xx 码与 `lastError` | 真机上权限闸门的行为（同一份代码，路径未验） |
 | 权限闸门：拒绝发生在 handler 之前、拒绝理由带声明列表 | **真机上的授权交互**（同一份代码，路径未验） |
-| Flutter 壳 `analyze` 干净、widget test 过 | 插件的安装/解压/目录布局（路径还是手填的） |
+| Flutter 壳 `analyze` 干净、18 条 widget test 过（假后端，不碰 `.dll`） | **真机上的壳全流程**（系统选择器选 zip / 授权交互 / WebView / 打开界面 / 卸载）一次人工点击都没有；Android `OpenDocument` 通道只有代码与假 `PickZip` |
 | 安装：合法包装得上、装完能 dlopen、坏包零落地、zip-slip 被拦 | 安装**在真机上**的行为（同一份代码，路径未验） |
 | 生命周期：列出（含三种不健康）、卸载、清残留、穿越 id 被拒 | 卸载后**重新安装同版本**的完整回归（没验过组合路径） |
 | 用户授权：同意/拒绝落盘、权限一变就重问、坏记录按没问过处理 | 真机上**撤销**的交互（同一份代码，路径未验） |
@@ -250,6 +294,18 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
     **没验到的分支**：Android 上 `unlink` 一个映射中的 `.so` 是允许的，于是
     「第一次就成功、实例还活着」这条路只在真机上才会走到 —— Windows 上第一次
     必然失败，本机走不到那一段。代码里有（成功分支里显式 `unload()`），但没有证据。
+17. **D163：Flutter 3.50 的 `material.dart` 已标 deprecated，但不能直接换 `material_ui`。**
+    `landc_kit_ui`（共享 UI 层）的 `ThemeData`/`InkTheme.build` 基于 `package:flutter/material.dart`，
+    `material_ui` 是另一套类型；壳里混用会在主题与组件参数上撞类型。所以壳统一用
+    flutter/material，并在每个文件用 `// ignore_for_file: deprecated_member_use` 注明 D163
+    （9 处，全部是这一条 import 弃用）。若共享层整体迁到 `material_ui`，这 9 处及
+    `landc_kit_ui` 要一起迁 —— 这是 D163 的推翻条件。
+18. **加了 `landc_kit_ui` 的 path 依赖后，「只 clone 一个仓」不再成立。** `pubspec.yaml`
+    指 `../../../LandcClientFrame/dart`，CI 钉的 Frame sha 从 `649779d`（无 `dart/`）
+    升到 `370f198`；`tooling/build-apk.sh` 拷到本地盘时也把 `LandcClientFrame/dart`
+    按同级布局一起拷（否则副本里解析不到）。本机 `flutter pub get` 曾因 pub 网络 000
+    改用 `--offline`（本机缓存已有 `path_provider` 及其传递依赖 `jni`）；Windows 上
+    `.plugin_symlinks\jni` 创建报 `ERROR_ACCESS_DENIED` 但退出码 0、解析与测试不受影响。
 
 ## 真机测试请求（给持有设备的人）
 
@@ -271,8 +327,9 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
 - 授权的**撤销**：两端都有入口了 —— 移动端壳里是「撤销授权」，桌面端在插件详情页
   的「授权」区块。**「拒绝就停实例」这条规则已经下沉到唯一入口**
   （Dart 侧在 `HostRuntime.grant(allow: false)`、桌面侧在 `Manager::decide_consent`），
-  界面只负责显示状态。两端界面合计 0 次人工点击：移动端只有 widget test、
-  桌面端只有 `tsc --noEmit` + `vite build`（本机起不了 WebView2）。
+  界面只负责显示状态。两端界面**真机**合计 0 次人工点击：移动端只有 widget test
+  （18 条、假后端，D163 后不再有手填路径/调试按钮），桌面端只有 `tsc --noEmit` +
+  `vite build`（本机起不了 WebView2）。
 - **升级/降级**：**升级与同版本重装允许，降级拒绝**（D105，`code=315 DOWNGRADE`）。
   回滚的正确姿势是「先卸载再装旧版」—— 卸载不删 `.data/<id>`，插件数据还在。
   为什么拒绝而不是「通知一下」：降级会把新版写过的字段丢在旧版读不懂的地方，
@@ -293,6 +350,10 @@ integration_test -d windows` 跑的是引擎进程，平台线程、CWD、符号
 - **卸载要不要删 `.data/<id>`**：现在**不删**（与桌面一致，重装后配置与数据还在）。
   反面理由是隐私：用户点了卸载，插件的库还留在磁盘上。这条是产品决定，
   已记进决策等拍板；`clean_residue` 只清安装中间目录，不碰 `.data`。
+- **D163 之后真机执行单需要重出**：`DEVICE-TEST-REQUEST.md` 写的是 2026-12-09 的旧调试壳
+  （「打开核心」「设置 manifest」「echo」「插件包 .zip 框」这些在新壳里都不存在了），
+  且对应旧基线 APK；新壳 APK 尚未重编（本机仍无法出包）、也未在真机上点过。
+  新执行单要按新壳重新写（旧单顶部已加失效声明，别照着旧单点新包）。
 
 ## 插件界面（D130）
 

@@ -115,7 +115,7 @@ if [ "$GOT_DART" != "$EXPECT_DART" ]; then
   exit 1
 fi
 
-echo "== 4/4 Flutter 壳：demoHostCall 的 5 条 =="
+echo "== 4/4 Flutter 壳：18 条（壳流程 + demoHostCall） =="
 # 这一步原来不存在：壳里的纯函数测试（host_call 不许对没实现的方法回成功）
 # 只有人手跑 `flutter test` 才会跑到。写了不跑等于没写。
 if [ -z "$FLUTTER" ]; then
@@ -128,7 +128,7 @@ RC2=$?
 set -e
 printf '%s\n' "$OUT2"
 [ "$RC2" -eq 0 ] || exit "$RC2"
-EXPECT_FLUTTER=5
+EXPECT_FLUTTER=18
 GOT_FLUTTER="$(count_tests "$OUT2")"
 if [ -z "$GOT_FLUTTER" ]; then
   GOT_FLUTTER="$({ printf '%s' "$OUT2" | grep -oE '[0-9]+ tests passed' | grep -oE '[0-9]+' | tail -1; } || true)"

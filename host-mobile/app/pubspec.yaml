@@ -30,7 +30,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  material_ui: ^1.1.0
+  # 共享 UI 层（水墨丹青）：语义 token / 整主题构建 / 结构组件。
+  # 与 LandcNote 的 Flutter 端同一份（D114/D163）；path 依赖需要兄弟仓 LandcClientFrame。
+  landc_kit_ui:
+    path: ../../../LandcClientFrame/dart
+  # 应用数据目录：插件根目录不再让用户手填（D163）。
+  path_provider: ^2.1.6
   xianhost_runtime:
     path: ../runtime
 

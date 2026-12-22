@@ -3,13 +3,13 @@ name: CI
 # 为什么这个仓库需要 CI，而不是继续只在本机跑 tooling/ 里的两个脚本：
 #
 # 2026-12-08 之前，这 216 条断言（116 host-core / 4 壳单测 / 50 无头 e2e /
-# 41 Dart / 5 Flutter）只在维护者那一台 Windows 上跑过。LandcNote 已经用两次
+# 41 Dart / 18 Flutter）只在维护者那一台 Windows 上跑过。LandcNote 已经用两次
 # 连红证明过这意味着什么 —— 本机的绿里含「这台机器的时钟粒度」「这台机器上
 # 恰好留下的旧二进制」这类假成分，而 runner 是干净的：它绿了才叫代码绿了。
 #
 # 设计上刻意**复用 tooling/ 下的两个脚本**，不在这里重写一份断言：
 # 同一件事只许一份实现，否则「脚本里 50 条」与「CI 里 47 条」会各自漂移，
-# 而断言数自检（EXPECT="50/50" / EXPECT_DART=41 / EXPECT_FLUTTER=5）也只
+# 而断言数自检（EXPECT="50/50" / EXPECT_DART=41 / EXPECT_FLUTTER=18）也只
 # 在脚本里才生效。workflow 只负责「把环境摆好、把脚本叫起来」。
 
 on:
@@ -46,7 +46,7 @@ jobs:
         working-directory: .
         run: |
           git clone --filter=blob:none https://github.com/LandcLi/LandcClientFrame "$GITHUB_WORKSPACE/../LandcClientFrame"
-          git -C "$GITHUB_WORKSPACE/../LandcClientFrame" checkout 649779d4c48c15fbc0e5683d23663c8594bcd147
+          git -C "$GITHUB_WORKSPACE/../LandcClientFrame" checkout 370f19825f5736b495dcd6c9cbc790114fe43307
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -77,7 +77,7 @@ jobs:
       - name: 取共享库 LandcClientFrame（公开仓库，钉到 sha）
         run: |
           git clone --filter=blob:none https://github.com/LandcLi/LandcClientFrame "$env:GITHUB_WORKSPACE/../LandcClientFrame"
-          git -C "$env:GITHUB_WORKSPACE/../LandcClientFrame" checkout 649779d4c48c15fbc0e5683d23663c8594bcd147
+          git -C "$env:GITHUB_WORKSPACE/../LandcClientFrame" checkout 370f19825f5736b495dcd6c9cbc790114fe43307
         shell: powershell
       # 前端产物（host-tauri/dist）不入库，但 `tauri::generate_context!()` 在编译期
       # 就要求它存在 —— 缺了连 `cargo test` 都编不过。所以桌面 job 必须先装 Node
@@ -119,12 +119,12 @@ jobs:
         shell: bash
         run: bash tooling/check-desktop-host.sh
 
-  # 移动那一层：Rust 编译 + Dart 41 条（Dart 当 ABI v3 宿主）+ Flutter 壳 5 条。
+  # 移动那一层：Rust 编译 + Dart 41 条（Dart 当 ABI v3 宿主）+ Flutter 壳 18 条。
   # 必须在 Windows 上跑：Dart 侧通过 DynamicLibrary.open 直接装 xianhost_core.dll，
   # 测试夹具的 manifest 里 entry 也写死 .dll。这不是懒得做跨平台，是当前形态本身
   # 绑在宿主平台上 —— Android 上的 dlopen 仍是未验项（见 README 口径表）。
   mobile:
-    name: 移动宿主（Windows，41+5 条）
+    name: 移动宿主（Windows，41+18 条）
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -134,7 +134,7 @@ jobs:
       - name: 取共享库 LandcClientFrame（公开仓库，钉到 sha）
         run: |
           git clone --filter=blob:none https://github.com/LandcLi/LandcClientFrame "$env:GITHUB_WORKSPACE/../LandcClientFrame"
-          git -C "$env:GITHUB_WORKSPACE/../LandcClientFrame" checkout 649779d4c48c15fbc0e5683d23663c8594bcd147
+          git -C "$env:GITHUB_WORKSPACE/../LandcClientFrame" checkout 370f19825f5736b495dcd6c9cbc790114fe43307
         shell: powershell
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -149,8 +149,8 @@ jobs:
           cache: true
 
       # FLUTTER 显式传进去：脚本找不到 flutter 时会**报错退出**而不是跳过
-      # （跳过等于「那 5 条测试从没跑过」，正是这一步想杜绝的事）。
-      - name: check-mobile-host.sh（Rust + Dart 41 + Flutter 5）
+      # （跳过等于「那 18 条测试从没跑过」，正是这一步想杜绝的事）。
+      - name: check-mobile-host.sh（Rust + Dart 41 + Flutter 18）
         shell: bash
         env:
           FLUTTER: flutter

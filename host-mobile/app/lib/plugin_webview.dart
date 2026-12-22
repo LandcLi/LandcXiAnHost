@@ -10,31 +10,36 @@
 //
 // 插件脚本同步取 `var host = window.host`。`onPageStarted` 里再 `runJavaScript`
 // 不保证早于文档脚本，晚一步就是 `host is undefined`、界面直接报「桥未注入」。
-// 所以这里把桥 `<script>` 拼进 `<head>` 之后再 `loadHtmlString`。
+// 所以这里把桥 `<script>` 拼进 `<head>` 之后，再 `loadHtmlString`。
 //
 // # 一次一个插件
 //
 // 移动端 Runtime 只持有一个实例（`rt.invoke` 不带 pluginId，见 xianhost_runtime.dart），
 // 所以本页只服务「当前已加载的那个插件」。跨插件调用在移动端仍不成立。
 
+// ignore_for_file: deprecated_member_use
+// D163：壳统一用 flutter/material（landc_kit_ui 基于它），不引 material_ui。
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/material.dart';
+import 'package:landc_kit_ui/landc_kit_ui.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:xianhost_runtime/xianhost_runtime.dart';
+
+import 'host_controller.dart';
 
 /// 把一个插件的 `webui/index.html` 放进 WebView，并接上 `window.host` 桥。
 class PluginWebViewPage extends StatefulWidget {
   const PluginWebViewPage({
     super.key,
-    required this.runtime,
+    required this.controller,
     required this.pluginId,
     required this.pluginDir,
     this.title,
   });
 
-  final HostRuntime runtime;
+  final HostController controller;
   final String pluginId;
 
   /// 插件安装目录（`plugins/<id>`），里面应有 `webui/index.html`。
@@ -48,12 +53,19 @@ class PluginWebViewPage extends StatefulWidget {
 class _PluginWebViewPageState extends State<PluginWebViewPage> {
   WebViewController? _controller;
   String? _error;
-  int _invokes = 0;
 
   @override
   void initState() {
     super.initState();
     _boot();
+  }
+
+  Future<void> _retry() async {
+    setState(() {
+      _error = null;
+      _controller = null;
+    });
+    await _boot();
   }
 
   Future<void> _boot() async {
@@ -62,7 +74,13 @@ class _PluginWebViewPageState extends State<PluginWebViewPage> {
       setState(() => _error = '插件没有界面：${entry.path} 不存在');
       return;
     }
-    final html = entry.readAsStringSync();
+    final String html;
+    try {
+      html = entry.readAsStringSync();
+    } catch (e) {
+      setState(() => _error = '读取插件界面失败：$e');
+      return;
+    }
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(const Color(0x00000000))
@@ -82,7 +100,10 @@ class _PluginWebViewPageState extends State<PluginWebViewPage> {
     // 那些调用就全部无主（界面永远转圈）。这是第一版踩到的坑。
     if (mounted) setState(() => _controller = controller);
 
-    await controller.loadHtmlString(_withBridge(html), baseUrl: 'file://${widget.pluginDir}/webui/');
+    await controller.loadHtmlString(
+      _withBridge(html),
+      baseUrl: 'file://${widget.pluginDir}/webui/',
+    );
   }
 
   /// 把桥插到 `<head>` 之后（没有 head 就插最前），保证早于插件脚本。
@@ -115,8 +136,7 @@ class _PluginWebViewPageState extends State<PluginWebViewPage> {
       // 否则界面会一直等一个永远不来的回包。
       Map<String, Object?> env;
       try {
-        env = widget.runtime.invoke(method, raw['params']);
-        _invokes++;
+        env = widget.controller.invoke(method, raw['params']);
       } catch (e) {
         env = {
           'ok': false,
@@ -140,22 +160,16 @@ class _PluginWebViewPageState extends State<PluginWebViewPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.title ?? widget.pluginId),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: Center(
-              child: Text('invoke $_invokes', style: Theme.of(context).textTheme.labelSmall),
-            ),
-          ),
-        ],
-      ),
+      appBar: AppBar(title: Text(widget.title ?? widget.pluginId)),
       body: _error != null
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Text(_error!, textAlign: TextAlign.center),
+          ? InkEmptyState(
+              icon: Icons.error_outline,
+              title: '插件界面加载失败',
+              hint: _error,
+              action: InkButton(
+                label: '重试',
+                tone: InkButtonTone.primary,
+                onPressed: _retry,
               ),
             )
           : _controller == null
