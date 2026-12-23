@@ -328,16 +328,18 @@ impl HostApi {
 
         match op {
             "get" => {
-                let resp = self.http_agent.get(url).call()
-                    .map_err(|e| HostError::new("HTTP", format!("get: {e}")))?;
+                let resp = http_send(self.http_agent.get(url).call(), "get")?;
                 self.http_response_to_json(resp)
             }
             "post" => {
                 let body = params.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                let resp = self.http_agent.post(url)
-                    .set("content-type", "application/json")
-                    .send_string(body)
-                    .map_err(|e| HostError::new("HTTP", format!("post: {e}")))?;
+                let resp = http_send(
+                    self.http_agent
+                        .post(url)
+                        .set("content-type", "application/json")
+                        .send_string(body),
+                    "post",
+                )?;
                 self.http_response_to_json(resp)
             }
             "request" => {
@@ -350,11 +352,12 @@ impl HostApi {
                         }
                     }
                 }
-                let resp = if let Some(b) = params.get("body").and_then(|v| v.as_str()) {
+                let sent = if let Some(b) = params.get("body").and_then(|v| v.as_str()) {
                     req.send_string(b)
                 } else {
                     req.call()
-                }.map_err(|e| HostError::new("HTTP", format!("request: {e}")))?;
+                };
+                let resp = http_send(sent, "request")?;
                 self.http_response_to_json(resp)
             }
             _ => Err(HostError::new("UNKNOWN_OP", format!("未知 http 操作: {op}"))),
@@ -791,6 +794,20 @@ fn ts() -> String {
     format!("{ms}")
 }
 
+/// ureq 2 默认把 4xx/5xx 变成 `Err(Error::Status)`；但 HTTP 状态是正常响应（有状态码、
+/// 头与响应体），只有传输层失败才是宿主错误。D168：MCP 客户端要靠 `status:404`
+/// 识别「服务器遗忘了会话」，宿主必须把 404 原样交出去而不是变成字符串错误。
+fn http_send(
+    res: Result<ureq::Response, ureq::Error>,
+    op: &str,
+) -> Result<ureq::Response, HostError> {
+    match res {
+        Ok(r) => Ok(r),
+        Err(ureq::Error::Status(_, r)) => Ok(r),
+        Err(e) => Err(HostError::new("HTTP", format!("{op}: {e}"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,6 +882,46 @@ mod tests {
         assert_eq!(out["headers"]["mcp-session-id"], "sess-abc-123", "响应头要回给插件且键为小写：{out}");
         assert_eq!(out["headers"]["content-type"], "text/event-stream");
         assert!(out["body"].as_str().unwrap().contains("event: message"));
+    }
+
+    /// D168：HTTP 4xx 必须作为正常响应回给插件（带 status/headers/body），
+    /// 不能变成宿主字符串错误 —— 否则 MCP 客户端永远看不到 404、识别不了会话过期。
+    #[test]
+    fn http_non_2xx_is_returned_as_response_not_host_error() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let body = "{\"error\":\"Session not found\"}";
+            let resp = format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nMcp-Session-Id: old-sess\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).expect("write");
+        });
+
+        let host = HostApi::new(std::env::temp_dir());
+        let out = host
+            .http_op(
+                "request",
+                serde_json::json!({
+                    "method": "POST",
+                    "url": format!("http://127.0.0.1:{port}/mcp"),
+                    "headers": { "Content-Type": "application/json" },
+                    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\"}",
+                }),
+            )
+            .expect("404 是正常 HTTP 响应，宿主不该报错");
+        handle.join().unwrap();
+
+        assert_eq!(out["status"], 404);
+        assert_eq!(out["headers"]["mcp-session-id"], "old-sess");
+        assert!(
+            out["body"].as_str().unwrap().contains("Session not found"),
+            "响应体要原样带回：{out}"
+        );
     }
 }
 
