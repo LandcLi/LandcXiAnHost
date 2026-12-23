@@ -361,14 +361,27 @@ impl HostApi {
         }
     }
 
+    /// HTTP 响应 → 宿主回给插件的 JSON（D166）。
+    ///
+    /// 除了 status/contentType/body，还回**小写名 → 值**的 `headers`：
+    /// MCP 的 Streamable HTTP 用响应头 `mcp-session-id` 分配会话（没有它，客户端
+    /// 连不上任何有会话的服务器）；只回 contentType 等于把协议的一半信息丢了。
+    /// 键统一小写：HTTP 头名大小写不敏感，统一形状后插件不用猜大小写。
     fn http_response_to_json(&self, resp: ureq::Response) -> Result<Value, HostError> {
         let status = resp.status();
         let content_type = resp.header("content-type").unwrap_or("").to_string();
+        let mut headers = serde_json::Map::new();
+        for name in resp.headers_names() {
+            if let Some(v) = resp.header(&name) {
+                headers.insert(name.to_ascii_lowercase(), Value::String(v.to_string()));
+            }
+        }
         let text = resp.into_string()
             .map_err(|e| HostError::new("HTTP", format!("read body: {e}")))?;
         Ok(serde_json::json!({
             "status": status,
             "contentType": content_type,
+            "headers": Value::Object(headers),
             "body": text,
         }))
     }
@@ -776,5 +789,82 @@ fn ts() -> String {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     format!("{ms}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// D166：宿主 `http.request` 的响应必须带 `headers`（小写名），否则客户端拿不到
+    /// `mcp-session-id`。用真实回环 HTTP 服务器走完整的 ureq 解析路径，而不是手搓
+    /// 一个 `http_response_to_json` 的输入 —— 头名大小写/枚举 API 正是要验的部分。
+    #[test]
+    fn http_response_includes_headers_map_and_keeps_old_fields() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 1024];
+            let head_end = loop {
+                if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break p;
+                }
+                let n = s.read(&mut tmp).expect("read");
+                if n == 0 {
+                    break buf.len();
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            };
+            let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+            let len: usize = head
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            while buf.len() < head_end + 4 + len {
+                let n = s.read(&mut tmp).expect("read body");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let body = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: sess-abc-123\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).expect("write");
+        });
+
+        let host = HostApi::new(std::env::temp_dir());
+        let out = host
+            .http_op(
+                "request",
+                serde_json::json!({
+                    "method": "POST",
+                    "url": format!("http://127.0.0.1:{port}/mcp"),
+                    "headers": { "Content-Type": "application/json" },
+                    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}",
+                }),
+            )
+            .expect("http_op 应成功");
+        handle.join().unwrap();
+
+        assert_eq!(out["status"], 200);
+        assert!(
+            out["contentType"].as_str().unwrap().contains("text/event-stream"),
+            "{out}"
+        );
+        assert_eq!(out["headers"]["mcp-session-id"], "sess-abc-123", "响应头要回给插件且键为小写：{out}");
+        assert_eq!(out["headers"]["content-type"], "text/event-stream");
+        assert!(out["body"].as_str().unwrap().contains("event: message"));
+    }
 }
 
