@@ -327,13 +327,16 @@ impl HostApi {
         // url 白名单已在闸门里判过（perm::check 的 http 分支），这里只管发请求
         // D169：可选 timeoutMs 覆盖宿主默认 30s（长耗时 MCP 工具调用不能卡死在 30s）。
         let timeout = http_timeout_param(&params)?;
+        // D170：读取策略。默认 full（整段读完）；`sse-jsonrpc-response` 在 SSE 流上
+        // 读到 JSON-RPC 响应就停（服务器发完响应不关流时不必等到超时）。
+        let read_mode = http_read_mode_param(&params)?;
 
         match op {
             "get" => {
                 let req = self.http_agent.get(url);
                 let req = match timeout { Some(t) => req.timeout(t), None => req };
                 let resp = http_send(req.call(), "get")?;
-                self.http_response_to_json(resp)
+                self.http_response_to_json(resp, read_mode)
             }
             "post" => {
                 let body = params.get("body").and_then(|v| v.as_str()).unwrap_or("");
@@ -342,7 +345,7 @@ impl HostApi {
                     .set("content-type", "application/json");
                 let req = match timeout { Some(t) => req.timeout(t), None => req };
                 let resp = http_send(req.send_string(body), "post")?;
-                self.http_response_to_json(resp)
+                self.http_response_to_json(resp, read_mode)
             }
             "request" => {
                 let method = params.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
@@ -363,7 +366,7 @@ impl HostApi {
                     req.call()
                 };
                 let resp = http_send(sent, "request")?;
-                self.http_response_to_json(resp)
+                self.http_response_to_json(resp, read_mode)
             }
             _ => Err(HostError::new("UNKNOWN_OP", format!("未知 http 操作: {op}"))),
         }
@@ -375,7 +378,7 @@ impl HostApi {
     /// MCP 的 Streamable HTTP 用响应头 `mcp-session-id` 分配会话（没有它，客户端
     /// 连不上任何有会话的服务器）；只回 contentType 等于把协议的一半信息丢了。
     /// 键统一小写：HTTP 头名大小写不敏感，统一形状后插件不用猜大小写。
-    fn http_response_to_json(&self, resp: ureq::Response) -> Result<Value, HostError> {
+    fn http_response_to_json(&self, resp: ureq::Response, read_mode: &str) -> Result<Value, HostError> {
         let status = resp.status();
         let content_type = resp.header("content-type").unwrap_or("").to_string();
         let mut headers = serde_json::Map::new();
@@ -384,8 +387,15 @@ impl HostApi {
                 headers.insert(name.to_ascii_lowercase(), Value::String(v.to_string()));
             }
         }
-        let text = resp.into_string()
-            .map_err(|e| HostError::new("HTTP", format!("read body: {e}")))?;
+        let text = if read_mode == HTTP_READ_MODE_SSE_JSONRPC_RESPONSE
+            && content_type.to_ascii_lowercase().starts_with("text/event-stream")
+        {
+            // D170：流式应答——读到 JSON-RPC 响应那一帧就停，不等服务器关流。
+            read_sse_until_jsonrpc_response(resp)?
+        } else {
+            resp.into_string()
+                .map_err(|e| HostError::new("HTTP", format!("read body: {e}")))?
+        };
         Ok(serde_json::json!({
             "status": status,
             "contentType": content_type,
@@ -840,6 +850,108 @@ fn http_timeout_param(params: &Value) -> Result<Option<std::time::Duration>, Hos
     }
 }
 
+/// `http.*` 的读取策略（D170）。默认 `full` 整段读完；`sse-jsonrpc-response`
+/// 用于流式应答：响应是 `text/event-stream` 时按 SSE 帧增量读，一旦某帧的 `data`
+/// 是 JSON-RPC 响应（对象带 `result` 或 `error`）就停止读取并返回已读部分。
+///
+/// 为什么需要它：MCP 规范允许服务器在 POST 的 SSE 流上发完响应后继续保持连接
+/// （例如继续推通知）。宿主原本 `into_string()` 会一直读到连接关闭或超时——
+/// 已经拿到的响应被丢掉，客户端只看到超时错误。实测回环服务器 10ms 就发出了响应。
+const HTTP_READ_MODE_FULL: &str = "full";
+const HTTP_READ_MODE_SSE_JSONRPC_RESPONSE: &str = "sse-jsonrpc-response";
+/// SSE 增量读的字节上限：只是防失控（正常 JSON-RPC 响应远小于它）。
+const HTTP_SSE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+fn http_read_mode_param(params: &Value) -> Result<&'static str, HostError> {
+    match params.get("readMode") {
+        None | Some(Value::Null) => Ok(HTTP_READ_MODE_FULL),
+        Some(Value::String(s)) if s == HTTP_READ_MODE_FULL => Ok(HTTP_READ_MODE_FULL),
+        Some(Value::String(s)) if s == HTTP_READ_MODE_SSE_JSONRPC_RESPONSE => {
+            Ok(HTTP_READ_MODE_SSE_JSONRPC_RESPONSE)
+        }
+        Some(v) => Err(HostError::new(
+            "BAD_PARAMS",
+            format!("readMode 不支持：{v}（可选 full / sse-jsonrpc-response）"),
+        )),
+    }
+}
+
+/// 从 `text/event-stream` 响应体里增量读取，遇到第一个 JSON-RPC 响应帧就返回
+/// （含该帧结尾空行的原文）；流 EOF 也没遇到就返回已读到的全部。见 D170。
+fn read_sse_until_jsonrpc_response(resp: ureq::Response) -> Result<String, HostError> {
+    use std::io::Read;
+    let mut reader = resp.into_reader();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut scanned = 0usize;
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| HostError::new("HTTP", format!("read body: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > HTTP_SSE_MAX_BYTES {
+            return Err(HostError::new(
+                "HTTP",
+                format!("SSE 响应超过 {HTTP_SSE_MAX_BYTES} 字节上限"),
+            ));
+        }
+        while let Some(end) = find_sse_frame_end(&buf[scanned..]) {
+            let frame_end = scanned + end;
+            if sse_frame_is_jsonrpc_response(&buf[scanned..frame_end]) {
+                // 只返回匹配帧为止的部分：同一块里多读到的后续事件不算进响应体
+                return Ok(String::from_utf8_lossy(&buf[..frame_end]).into_owned());
+            }
+            scanned = frame_end;
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 在字节缓冲里找第一个完整 SSE 帧的结束位置（含结尾空行）。
+/// 支持 `\n\n` 与 `\r\n\r\n` 两种空行写法。
+fn find_sse_frame_end(b: &[u8]) -> Option<usize> {
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'\n' && i + 1 < b.len() && b[i + 1] == b'\n' {
+            return Some(i + 2);
+        }
+        if b[i] == b'\r'
+            && i + 3 < b.len()
+            && b[i + 1] == b'\n'
+            && b[i + 2] == b'\r'
+            && b[i + 3] == b'\n'
+        {
+            return Some(i + 4);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 该帧的 `data:` 拼起来是不是一个 JSON-RPC 响应（带 `result` 或 `error`）。
+/// 通知（只有 `method`）不是响应，继续往后读。
+fn sse_frame_is_jsonrpc_response(frame: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(frame);
+    let mut data_lines: Vec<&str> = Vec::new();
+    for raw in text.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(rest) = line.strip_prefix("data:") {
+            data_lines.push(rest.strip_prefix(' ').unwrap_or(rest));
+        }
+    }
+    if data_lines.is_empty() {
+        return false;
+    }
+    let data = data_lines.join("\n");
+    match serde_json::from_str::<Value>(&data) {
+        Ok(Value::Object(obj)) => obj.contains_key("result") || obj.contains_key("error"),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1054,6 +1166,138 @@ mod tests {
                 .expect_err("非法 timeoutMs 必须拒绝");
             assert_eq!(err.code, "BAD_PARAMS", "timeoutMs={bad}: {err:?}");
         }
+    }
+
+    /// 回环 SSE 服务器：先回一帧 JSON-RPC 通知（只有 method，不是响应），再回响应帧，
+    /// 最后再回一帧通知。`keep_open=true` 时不写 Content-Length、不停开连接
+    /// （hold `hold_ms` 才关）—— 模拟「发完响应但保持 SSE 流打开」的服务器（D170 现场）。
+    fn spawn_sse_server(keep_open: bool, hold_ms: u64) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let before = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"stage\":\"before\"}}\n\n";
+            let resp = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
+            let after = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"stage\":\"after\"}}\n\n";
+            let body = format!("{before}{resp}{after}");
+            if keep_open {
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: sess-stop-1\r\n\r\n";
+                let _ = s.write_all(head.as_bytes());
+                for part in [before, resp, after] {
+                    let _ = s.write_all(part.as_bytes());
+                    let _ = s.flush();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(hold_ms));
+            } else {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: sess-stop-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(body.as_bytes());
+                let _ = s.flush();
+                // Windows：写完立刻 drop 会发 RST，客户端可能读不到尾部；稍等再正常关闭
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        });
+        port
+    }
+
+    /// D170：`readMode: "sse-jsonrpc-response"` 必须读到 JSON-RPC 响应帧就停，
+    /// 服务器保持 SSE 流打开也不能等到超时（把已经拿到的结果丢掉）。
+    #[test]
+    fn http_read_mode_stops_sse_stream_after_jsonrpc_response() {
+        let host = HostApi::new(std::env::temp_dir());
+
+        // 1) 正例：服务器发完响应不关流（hold 5s）；timeoutMs=3000，readMode 下必须立即成功
+        let port = spawn_sse_server(true, 5000);
+        let t0 = std::time::Instant::now();
+        let out = host
+            .http_op(
+                "request",
+                serde_json::json!({
+                    "method": "POST",
+                    "url": format!("http://127.0.0.1:{port}/mcp"),
+                    "headers": { "Content-Type": "application/json" },
+                    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}",
+                    "timeoutMs": 3000,
+                    "readMode": "sse-jsonrpc-response",
+                }),
+            )
+            .expect("有 readMode 时不该等服务器关流");
+        let elapsed = t0.elapsed();
+        assert_eq!(out["status"], 200, "{out}");
+        assert_eq!(out["headers"]["mcp-session-id"], "sess-stop-1", "{out}");
+        let body = out["body"].as_str().unwrap();
+        assert!(body.contains("\"result\""), "响应帧必须带回：{body}");
+        assert!(
+            body.contains("\"stage\":\"before\""),
+            "响应之前的通知帧应当保留在已读内容里：{body}"
+        );
+        assert!(
+            !body.contains("\"stage\":\"after\""),
+            "匹配帧之后的事件不该混进响应体：{body}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(2000),
+            "应当读完响应帧就返回，实际用了 {elapsed:?}"
+        );
+
+        // 2) 负对照：同一服务器、不带 readMode → 会一直等流关闭，在 timeoutMs=800 超时
+        let port = spawn_sse_server(true, 5000);
+        let err = host
+            .http_op(
+                "request",
+                serde_json::json!({
+                    "method": "POST",
+                    "url": format!("http://127.0.0.1:{port}/mcp"),
+                    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}",
+                    "timeoutMs": 1000,
+                }),
+            )
+            .expect_err("不带 readMode 会等流关闭，应当超时");
+        assert_eq!(err.code, "HTTP", "{err:?}");
+    }
+
+    /// D170：`readMode` 只认两个值；`full`（默认）对正常关闭的 SSE 响应仍返回完整
+    /// 响应体（不能把旧行为改坏）。
+    #[test]
+    fn http_read_mode_rejects_unknown_and_full_keeps_whole_sse_body() {
+        let host = HostApi::new(std::env::temp_dir());
+        for bad in [serde_json::json!("chunked"), serde_json::json!(1)] {
+            let err = host
+                .http_op(
+                    "request",
+                    serde_json::json!({
+                        "method": "GET",
+                        "url": "http://127.0.0.1:1/never",
+                        "readMode": bad,
+                    }),
+                )
+                .expect_err("未知 readMode 必须拒绝");
+            assert_eq!(err.code, "BAD_PARAMS", "readMode={bad}: {err:?}");
+        }
+
+        let port = spawn_sse_server(false, 0);
+        let out = host
+            .http_op(
+                "request",
+                serde_json::json!({
+                    "method": "POST",
+                    "url": format!("http://127.0.0.1:{port}/mcp"),
+                    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}",
+                    "readMode": "full",
+                }),
+            )
+            .expect("完整读取应成功");
+        let body = out["body"].as_str().unwrap();
+        assert!(body.contains("\"result\""), "{body}");
+        assert!(
+            body.contains("\"stage\":\"after\""),
+            "full 应回完整响应体（含响应之后的事件）：{body}"
+        );
     }
 }
 
