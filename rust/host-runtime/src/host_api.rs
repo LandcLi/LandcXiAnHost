@@ -325,21 +325,23 @@ impl HostApi {
         let url = params.get("url").and_then(|v| v.as_str())
             .ok_or_else(|| HostError::new("BAD_PARAMS", "缺 url"))?;
         // url 白名单已在闸门里判过（perm::check 的 http 分支），这里只管发请求
+        // D169：可选 timeoutMs 覆盖宿主默认 30s（长耗时 MCP 工具调用不能卡死在 30s）。
+        let timeout = http_timeout_param(&params)?;
 
         match op {
             "get" => {
-                let resp = http_send(self.http_agent.get(url).call(), "get")?;
+                let req = self.http_agent.get(url);
+                let req = match timeout { Some(t) => req.timeout(t), None => req };
+                let resp = http_send(req.call(), "get")?;
                 self.http_response_to_json(resp)
             }
             "post" => {
                 let body = params.get("body").and_then(|v| v.as_str()).unwrap_or("");
-                let resp = http_send(
-                    self.http_agent
-                        .post(url)
-                        .set("content-type", "application/json")
-                        .send_string(body),
-                    "post",
-                )?;
+                let req = self.http_agent
+                    .post(url)
+                    .set("content-type", "application/json");
+                let req = match timeout { Some(t) => req.timeout(t), None => req };
+                let resp = http_send(req.send_string(body), "post")?;
                 self.http_response_to_json(resp)
             }
             "request" => {
@@ -351,6 +353,9 @@ impl HostApi {
                             req = req.set(k, s);
                         }
                     }
+                }
+                if let Some(t) = timeout {
+                    req = req.timeout(t);
                 }
                 let sent = if let Some(b) = params.get("body").and_then(|v| v.as_str()) {
                     req.send_string(b)
@@ -808,6 +813,33 @@ fn http_send(
     }
 }
 
+/// `http.*` 的单次请求超时上下限（毫秒）。默认 30s 在 `HostApi::new` 的 `http_agent` 上；
+/// 插件传 `timeoutMs` 可覆盖它（D169：长耗时 MCP 工具调用，如 35s 的检索/生成）。
+/// 不合法直接 `BAD_PARAMS`，不静默回落默认值 —— 调用方以为设了 10 分钟却 30 秒断掉，
+/// 比当场报错更难查。
+const HTTP_TIMEOUT_MIN_MS: u64 = 1_000;
+const HTTP_TIMEOUT_MAX_MS: u64 = 600_000;
+
+fn http_timeout_param(params: &Value) -> Result<Option<std::time::Duration>, HostError> {
+    match params.get("timeoutMs") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let ms = v
+                .as_u64()
+                .ok_or_else(|| HostError::new("BAD_PARAMS", "timeoutMs 必须是整数（毫秒）"))?;
+            if !(HTTP_TIMEOUT_MIN_MS..=HTTP_TIMEOUT_MAX_MS).contains(&ms) {
+                return Err(HostError::new(
+                    "BAD_PARAMS",
+                    format!(
+                        "timeoutMs 超出范围（{HTTP_TIMEOUT_MIN_MS}–{HTTP_TIMEOUT_MAX_MS} 毫秒）"
+                    ),
+                ));
+            }
+            Ok(Some(std::time::Duration::from_millis(ms)))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,6 +954,106 @@ mod tests {
             out["body"].as_str().unwrap().contains("Session not found"),
             "响应体要原样带回：{out}"
         );
+    }
+
+    /// 一次性回环 HTTP 服务器：接受连接、读掉请求后睡 `sleep_ms` 再回 200 `{}`。
+    fn slow_once(sleep_ms: u64) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+            let body = "{}";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        });
+        port
+    }
+
+    /// D169：`timeoutMs` 必须真正覆盖宿主默认 30s。
+    /// 服务器睡 1.5s：timeoutMs=1000 必须超时报错，timeoutMs=5000 正常返回；
+    /// 不传 timeoutMs 时仍走默认（300ms 的慢服务器能过）。
+    #[test]
+    fn http_timeout_ms_overrides_host_default_timeout() {
+        let host = HostApi::new(std::env::temp_dir());
+
+        // 1) 超时：1000ms 对 1500ms 的慢响应
+        let port = slow_once(1500);
+        let err = host
+            .http_op(
+                "request",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": format!("http://127.0.0.1:{port}/slow"),
+                    "timeoutMs": 1000,
+                }),
+            )
+            .expect_err("1000ms 超时对 1500ms 响应必须报错");
+        assert_eq!(err.code, "HTTP", "{err:?}");
+        {
+            let m = err.message.to_lowercase();
+            assert!(
+                m.contains("timed out") || m.contains("timeout") || m.contains("10060"),
+                "错误文案应体现超时：{}",
+                err.message
+            );
+        }
+
+        // 2) 放行：timeoutMs=5000 对 300ms 的响应
+        let port = slow_once(300);
+        let out = host
+            .http_op(
+                "request",
+                serde_json::json!({
+                    "method": "GET",
+                    "url": format!("http://127.0.0.1:{port}/slow"),
+                    "timeoutMs": 5000,
+                }),
+            )
+            .expect("timeoutMs=5000 应能等到 300ms 的响应");
+        assert_eq!(out["status"], 200, "{out}");
+
+        // 3) 不传 timeoutMs：默认仍生效（300ms 响应正常）
+        let port = slow_once(300);
+        let out = host
+            .http_op(
+                "get",
+                serde_json::json!({ "url": format!("http://127.0.0.1:{port}/slow") }),
+            )
+            .expect("默认超时应能过 300ms 响应");
+        assert_eq!(out["status"], 200, "{out}");
+    }
+
+    /// D169：非法 timeoutMs（非整数 / 不在 1s–600s）必须当场报 BAD_PARAMS，
+    /// 不能静默回落默认 30s。
+    #[test]
+    fn http_timeout_ms_rejects_out_of_range_and_non_integer() {
+        let host = HostApi::new(std::env::temp_dir());
+        for bad in [
+            serde_json::json!(0),
+            serde_json::json!(999),
+            serde_json::json!(600_001),
+            serde_json::json!(-1),
+            serde_json::json!("5000"),
+            serde_json::json!(1.5),
+        ] {
+            let err = host
+                .http_op(
+                    "request",
+                    serde_json::json!({
+                        "method": "GET",
+                        "url": "http://127.0.0.1:1/never",
+                        "timeoutMs": bad,
+                    }),
+                )
+                .expect_err("非法 timeoutMs 必须拒绝");
+            assert_eq!(err.code, "BAD_PARAMS", "timeoutMs={bad}: {err:?}");
+        }
     }
 }
 
