@@ -27,10 +27,19 @@ import './styles.css'
 
 type View =
   | { mode: 'list' }
-  | { mode: 'embed'; pluginId: string; pluginName: string; html: string }
+  | { mode: 'embed'; pluginId: string }
   | { mode: 'detail'; pluginId: string }
-  | { mode: 'settings'; pluginId: string; pluginName: string }
-  | { mode: 'cloud' }
+  | { mode: 'plugin-settings'; pluginId: string; pluginName: string }
+  | { mode: 'settings'; section: SettingsSection }
+
+type SettingsSection = 'about' | 'cloud'
+
+// 已打开的插件标签页（D173）：html 拉一次后常驻，切换只改可见性，iframe 不卸载
+interface OpenTab {
+  pluginId: string
+  name: string
+  html: string
+}
 
 // 权限命名空间标签
 const NS_LABELS: Record<string, string> = {
@@ -89,12 +98,17 @@ export default function App() {
   const [plugins, setPlugins] = useState<PluginSummary[]>([])
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null)
   const [loading, setLoading] = useState(false)
-  const [embedLoading, setEmbedLoading] = useState(false)
+  const [embedLoadingId, setEmbedLoadingId] = useState<string | null>(null)
   const [detail, setDetail] = useState<PluginDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [uiState, setUiState] = useState<UiState | null>(null)
   const [message, setMessage] = useState<{ text: string; kind: 'info' | 'error' | 'success' } | null>(null)
   const [view, setView] = useState<View>({ mode: 'list' })
+  // 多插件标签（D173）：打开第二个插件时第一个不关闭，切回来时 iframe 还在原状态
+  const [tabs, setTabs] = useState<OpenTab[]>([])
+  const [activeTab, setActiveTab] = useState<string | null>(null)
+  // 从哪个视图进的设置页：返回时回到那里（而不是一律回插件列表）
+  const lastViewRef = useRef<View>({ mode: 'list' })
   // ② 形态（D125）：有值 = 本 exe 是「该插件的应用」，外壳白标并直接打开它。
   // 判定在后端（内嵌 + manifest 声明 app），前端不重复推导。
   const [shell, setShell] = useState<string | null>(null)
@@ -272,14 +286,64 @@ export default function App() {
 
   const handleEmbed = async (id: string, name: string) => {
     setMessage(null)
-    setEmbedLoading(true)
+    // 已打开的插件：只切激活标签，iframe 保持原样（不重新拉 html、不丢状态）
+    if (tabs.some(t => t.pluginId === id)) {
+      setActiveTab(id)
+      setView({ mode: 'embed', pluginId: id })
+      return
+    }
+    setEmbedLoadingId(id)
     try {
       const html = await invoke<string>('host_shell_get_plugin_embed_html', { id })
-      setView({ mode: 'embed', pluginId: id, pluginName: name, html })
+      setTabs(prev => (prev.some(t => t.pluginId === id) ? prev : [...prev, { pluginId: id, name, html }]))
+      setActiveTab(id)
+      setView({ mode: 'embed', pluginId: id })
     } catch (e) {
       setMessage({ text: `无法加载插件 UI: ${e}`, kind: 'error' })
     } finally {
-      setEmbedLoading(false)
+      setEmbedLoadingId(cur => (cur === id ? null : cur))
+    }
+  }
+
+  const activateTab = (id: string) => {
+    if (!tabs.some(t => t.pluginId === id)) return
+    setMessage(null)
+    setActiveTab(id)
+    setView({ mode: 'embed', pluginId: id })
+  }
+
+  // 关闭标签：如果关的是当前标签，优先切到右邻，没有就切左邻，都没有才回插件列表
+  const closeTab = (id: string) => {
+    const idx = tabs.findIndex(t => t.pluginId === id)
+    if (idx < 0) return
+    const next = tabs.filter(t => t.pluginId !== id)
+    setTabs(next)
+    if (view.mode === 'embed' && view.pluginId === id) {
+      const neighbor = next[idx] ?? next[idx - 1] ?? null
+      if (neighbor) {
+        setActiveTab(neighbor.pluginId)
+        setView({ mode: 'embed', pluginId: neighbor.pluginId })
+      } else {
+        setActiveTab(null)
+        setView({ mode: 'list' })
+      }
+    } else if (activeTab === id) {
+      setActiveTab(null)
+    }
+  }
+
+  const openSettings = (section: SettingsSection) => {
+    if (view.mode !== 'settings') lastViewRef.current = view
+    setView({ mode: 'settings', section })
+  }
+
+  const closeSettings = () => {
+    const prev = lastViewRef.current
+    if (prev.mode === 'embed' && tabs.some(t => t.pluginId === prev.pluginId)) {
+      setActiveTab(prev.pluginId)
+      setView(prev)
+    } else {
+      setView({ mode: 'list' })
     }
   }
 
@@ -316,9 +380,30 @@ export default function App() {
       if (ok) {
         setMessage({ text: '已卸载', kind: 'success' })
         await refresh()
+        // 卸载的插件若开着标签，标签一并撤掉；当前正在看它则切到邻居或列表
+        const idx = tabs.findIndex(t => t.pluginId === id)
+        if (idx >= 0) {
+          const next = tabs.filter(t => t.pluginId !== id)
+          setTabs(next)
+          if (view.mode === 'embed' && view.pluginId === id) {
+            const neighbor = next[idx] ?? next[idx - 1] ?? null
+            if (neighbor) {
+              setActiveTab(neighbor.pluginId)
+              setView({ mode: 'embed', pluginId: neighbor.pluginId })
+            } else {
+              setActiveTab(null)
+              setView({ mode: 'list' })
+            }
+          } else if (activeTab === id) {
+            setActiveTab(null)
+          }
+        }
         if (view.mode === 'detail' && view.pluginId === id) {
           setView({ mode: 'list' })
           setDetail(null)
+        }
+        if (view.mode === 'plugin-settings' && view.pluginId === id) {
+          setView({ mode: 'list' })
         }
       }
     } catch (e) {
@@ -347,39 +432,68 @@ export default function App() {
           />
         )}
         <div className="sidebar-logo">
-          <span className="logo-dot"></span>
-          Landc XiAn
-        </div>
-        <div className="sidebar-meta">
-          {hostInfo ? (
-            <>
-              v{hostInfo.version}<br />
-              {hostInfo.platform} · Tauri {hostInfo.tauri}
-            </>
-          ) : '加载中…'}
+          <img className="logo-mark" src="/app-icon.png" alt="" />
+          <span>Landc XiAn</span>
         </div>
         <nav className="sidebar-nav">
           <div
-            className={`nav-item ${view.mode === 'list' ? 'active' : ''}`}
+            className={`nav-item ${view.mode === 'list' || view.mode === 'detail' ? 'active' : ''}`}
             onClick={() => setView({ mode: 'list' })}
           >
+            <span className="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.3">
+                <rect x="2" y="2" width="5" height="5" rx="1.2" />
+                <rect x="9" y="2" width="5" height="5" rx="1.2" />
+                <rect x="2" y="9" width="5" height="5" rx="1.2" />
+                <rect x="9" y="9" width="5" height="5" rx="1.2" />
+              </svg>
+            </span>
             插件管理
           </div>
-          <div
-            className={`nav-item ${view.mode === 'cloud' ? 'active' : ''}`}
-            onClick={() => setView({ mode: 'cloud' })}
-          >
-            上云
-          </div>
-          {view.mode === 'embed' && (
-            <div className="nav-item active">▸ {view.pluginName}</div>
-          )}
-          {view.mode === 'detail' && (
-            <div className="nav-item active">▸ 插件详情</div>
+          {tabs.length > 0 && (
+            <>
+              <div className="sidebar-section-title">已打开</div>
+              {tabs.map(t => {
+                const active = view.mode === 'embed' && view.pluginId === t.pluginId
+                return (
+                  <div
+                    key={t.pluginId}
+                    className={`open-tab ${active ? 'active' : ''}`}
+                    onClick={() => activateTab(t.pluginId)}
+                    title={t.name}
+                  >
+                    <span className="open-tab-dot" />
+                    <span className="open-tab-name">{t.name}</span>
+                    <button
+                      className="open-tab-close"
+                      title="关闭"
+                      aria-label={`关闭 ${t.name}`}
+                      onClick={e => { e.stopPropagation(); closeTab(t.pluginId) }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )
+              })}
+            </>
           )}
         </nav>
         <SidebarActivity uiState={uiState} />
-        <div className="sidebar-footer">插件化工具箱宿主</div>
+        <div className="sidebar-spacer" />
+        <nav className="sidebar-nav sidebar-nav-bottom">
+          <div
+            className={`nav-item ${view.mode === 'settings' ? 'active' : ''}`}
+            onClick={() => openSettings('about')}
+          >
+            <span className="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.3">
+                <circle cx="8" cy="8" r="2.2" />
+                <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
+              </svg>
+            </span>
+            设置
+          </div>
+        </nav>
       </aside>
 
       <div className="main-wrap">
@@ -390,9 +504,7 @@ export default function App() {
           <button
             className="btn"
             title="设置"
-            onClick={() =>
-              setView({ mode: 'settings', pluginId: shell, pluginName: view.pluginName })
-            }
+            onClick={() => openSettings('about')}
             style={{
               position: 'fixed',
               top: 6,
@@ -456,23 +568,31 @@ export default function App() {
                           <span>{p.manifest.id}</span>
                         </div>
                         <div className="plugin-card-actions">
-                          <button className="btn btn-primary" onClick={() => handleEmbed(p.manifest.id, p.manifest.name)} disabled={embedLoading}>
-                            {embedLoading ? '加载中…' : '嵌入打开'}
-                          </button>
-                          <button className="btn" onClick={() => handleOpenWindow(p.manifest.id)}>
-                            独立窗口
-                          </button>
-                          <button className="btn" onClick={() => handleShowDetail(p.manifest.id)}>
-                            详情
-                          </button>
-                          {/* 设置入口只在插件真的声明了设置项时出现 ——
-                              空设置页比没有入口更让人困惑 */}
-                          {(p.manifest.settings?.length ?? 0) > 0 && (
+                          <div className="plugin-actions-row">
                             <button
-                              className="btn"
+                              className="btn btn-primary"
+                              onClick={() => handleEmbed(p.manifest.id, p.manifest.name)}
+                              disabled={embedLoadingId === p.manifest.id}
+                            >
+                              {embedLoadingId === p.manifest.id ? '加载中…' : '嵌入打开'}
+                            </button>
+                            <button className="btn" onClick={() => handleOpenWindow(p.manifest.id)}>
+                              独立窗口
+                            </button>
+                          </div>
+                          <div className="plugin-actions-row plugin-actions-secondary">
+                            <button className="btn btn-compact" onClick={() => handleShowDetail(p.manifest.id)}>
+                              详情
+                            </button>
+                            {/* 所有卡片保持同一组按钮位；没有设置项的插件用禁用态占位并给提示，
+                                否则每张卡的下方按钮宽度/行数各不相同 */}
+                            <button
+                              className="btn btn-compact"
+                              disabled={(p.manifest.settings?.length ?? 0) === 0}
+                              title={(p.manifest.settings?.length ?? 0) === 0 ? '该插件没有声明设置项' : undefined}
                               onClick={() =>
                                 setView({
-                                  mode: 'settings',
+                                  mode: 'plugin-settings',
                                   pluginId: p.manifest.id,
                                   pluginName: p.manifest.name
                                 })
@@ -480,10 +600,13 @@ export default function App() {
                             >
                               设置
                             </button>
-                          )}
-                          <button className="btn btn-danger" onClick={() => handleUninstall(p.manifest.id)}>
-                            卸载
-                          </button>
+                            <button
+                              className="btn btn-compact btn-compact-danger"
+                              onClick={() => handleUninstall(p.manifest.id)}
+                            >
+                              卸载
+                            </button>
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -493,30 +616,47 @@ export default function App() {
             </>
           )}
 
-          {view.mode === 'embed' && (
-            <>
-              <div className="topbar">
-                <div className="topbar-title-row">
-                  <button className="btn topbar-back" onClick={() => setView({ mode: 'list' })}>
-                    ← 返回
-                  </button>
-                  <h2>{view.pluginName}</h2>
-                  <span className="plugin-version-inline">{view.pluginId}</span>
-                </div>
+          {/* 多插件标签（D173）：所有已打开插件的 iframe 一直挂在这里，非当前标签只藏不卸载，
+              切换插件不丢状态，打开另一个插件也不必先关掉当前插件 */}
+          {tabs.length > 0 && (
+            <div
+              className="embed-host"
+              style={{ display: view.mode === 'embed' ? 'flex' : 'none' }}
+            >
+              {view.mode === 'embed' && (() => {
+                const tab = tabs.find(t => t.pluginId === view.pluginId)
+                return (
+                  <div className="topbar">
+                    <div className="topbar-title-row">
+                      <button className="btn topbar-back" onClick={() => setView({ mode: 'list' })}>
+                        ← 返回
+                      </button>
+                      <h2>{tab?.name ?? view.pluginId}</h2>
+                      <span className="plugin-version-inline">{view.pluginId}</span>
+                    </div>
+                  </div>
+                )
+              })()}
+              <div className="embed-panes">
+                {tabs.map(t => (
+                  <div
+                    key={t.pluginId}
+                    className="embed-pane"
+                    style={{ display: view.mode === 'embed' && view.pluginId === t.pluginId ? 'flex' : 'none' }}
+                  >
+                    <iframe
+                      srcDoc={t.html}
+                      className="embed-iframe"
+                      title={t.name}
+                      sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
+                    />
+                  </div>
+                ))}
               </div>
-              <div className="content embed-content">
-                <iframe
-                  key={view.pluginId}
-                  srcDoc={view.html}
-                  className="embed-iframe"
-                  title={view.pluginName}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups"
-                />
-              </div>
-            </>
+            </div>
           )}
 
-          {view.mode === 'settings' && (
+          {view.mode === 'plugin-settings' && (
             <PluginSettings
               pluginId={view.pluginId}
               pluginName={view.pluginName}
@@ -524,8 +664,14 @@ export default function App() {
             />
           )}
 
-          {view.mode === 'cloud' && (
-            <CloudPage onBack={() => setView({ mode: 'list' })} />
+          {view.mode === 'settings' && (
+            <HostSettings
+              section={view.section}
+              onSection={section => setView({ mode: 'settings', section })}
+              onBack={closeSettings}
+              hostInfo={hostInfo}
+              plugins={plugins}
+            />
           )}
 
           {view.mode === 'detail' && (
@@ -544,8 +690,12 @@ export default function App() {
                 </div>
                 {detail && (
                   <div className="topbar-actions">
-                    <button className="btn btn-primary" onClick={() => handleEmbed(detail.manifest.id, detail.manifest.name)} disabled={embedLoading}>
-                      {embedLoading ? '加载中…' : '嵌入打开'}
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => handleEmbed(detail.manifest.id, detail.manifest.name)}
+                      disabled={embedLoadingId === detail.manifest.id}
+                    >
+                      {embedLoadingId === detail.manifest.id ? '加载中…' : '嵌入打开'}
                     </button>
                     <button className="btn" onClick={() => handleOpenWindow(detail.manifest.id)}>
                       独立窗口
@@ -968,6 +1118,77 @@ function SidebarViewPane({ uiState }: { uiState: UiState | null }) {
   )
 }
 
+// ===== 宿主设置页（D173）=====
+// 侧边栏底部「设置」入口：软件信息（版本/平台/Tauri/插件计数）与上云都收在这里，
+// 不再占左侧主导航。插件自己的设置仍走 PluginSettings（由插件清单声明驱动）。
+function HostSettings({
+  section,
+  onSection,
+  onBack,
+  hostInfo,
+  plugins
+}: {
+  section: SettingsSection
+  onSection: (s: SettingsSection) => void
+  onBack: () => void
+  hostInfo: HostInfo | null
+  plugins: PluginSummary[]
+}) {
+  const loaded = plugins.filter(p => p.loaded).length
+  return (
+    <>
+      <div className="topbar">
+        <div className="topbar-title-row">
+          <button className="btn topbar-back" onClick={onBack}>← 返回</button>
+          <h2>设置</h2>
+        </div>
+      </div>
+      <div className="settings-layout">
+        <nav className="settings-nav">
+          <div
+            className={`settings-nav-item ${section === 'about' ? 'active' : ''}`}
+            onClick={() => onSection('about')}
+          >
+            软件信息
+          </div>
+          <div
+            className={`settings-nav-item ${section === 'cloud' ? 'active' : ''}`}
+            onClick={() => onSection('cloud')}
+          >
+            上云
+          </div>
+        </nav>
+        <div className="settings-panel">
+          {section === 'about' ? (
+            <div className="settings-page" style={{ maxWidth: 640 }}>
+              <div className="about-card">
+                <img className="about-icon" src="/app-icon.png" alt="" />
+                <div>
+                  <div className="about-name">Landc XiAn Host</div>
+                  <div className="about-desc">插件化工具箱宿主</div>
+                  <div className="about-id">landc.xian.host</div>
+                </div>
+              </div>
+              <section className="settings-section">
+                <div className="settings-section-title">软件信息</div>
+                <div className="detail-kv-list">
+                  <KV label="版本" value={hostInfo ? `v${hostInfo.version}` : '加载中…'} mono />
+                  <KV label="平台" value={hostInfo?.platform ?? '—'} mono />
+                  <KV label="Tauri 版本" value={hostInfo ? `v${hostInfo.tauri}` : '—'} mono />
+                  <KV label="插件总数" value={hostInfo ? `${hostInfo.pluginCount} 个` : '—'} />
+                  <KV label="已加载插件" value={`${loaded} 个`} />
+                </div>
+              </section>
+            </div>
+          ) : (
+            <CloudSettings />
+          )}
+        </div>
+      </div>
+    </>
+  )
+}
+
 // ===== 设置页（D125：插件只声明，控件与存储都在宿主） =====
 // 为什么不做成"插件自己画设置界面"：独立应用里会同时出现宿主设置页与插件设置页 ——
 // 两个入口、同一个配置项可能两边都能改。所以只让插件声明（key/title/type/范围），
@@ -1135,7 +1356,7 @@ function PluginSettings({
 // ===== 上云（D158 / D159）=====
 // 配置 + 测试连接 + 上传快照 + 自动上传 + 云端历史快照 + 校验后恢复。
 // 失败不吞：保存/测试/上传/恢复的错误都原样显示；明细来自后端报告。
-function CloudPage({ onBack }: { onBack: () => void }) {
+function CloudSettings() {
   const [endpoint, setEndpoint] = useState('')
   const [region, setRegion] = useState('')
   const [bucket, setBucket] = useState('')
@@ -1359,13 +1580,10 @@ function CloudPage({ onBack }: { onBack: () => void }) {
     (s.uploadedAtMs > 0 ? new Date(s.uploadedAtMs).toLocaleString() : '时间未知') + ' · ' + s.key
 
   return (
-    <>
-      <div className="topbar">
-        <div className="topbar-title-row">
-          <button className="btn topbar-back" onClick={onBack}>← 返回</button>
-          <h2>上云 · 对象存储备份</h2>
-        </div>
-        <div className="topbar-actions">
+    <div className="settings-page">
+      <div className="settings-page-head">
+        <h3>上云 · 对象存储备份</h3>
+        <div className="settings-page-actions">
           <button className="btn" onClick={onSave} disabled={busy !== null || loading}>
             {busy === 'save' ? '保存中…' : '保存配置'}
           </button>
@@ -1378,9 +1596,7 @@ function CloudPage({ onBack }: { onBack: () => void }) {
         </div>
       </div>
 
-      <div className="content">
-        <div style={{ maxWidth: 800 }}>
-          {msg && <div className={`alert alert-${msg.kind}`}>{msg.text}</div>}
+      {msg && <div className={`alert alert-${msg.kind}`}>{msg.text}</div>}
 
           <p style={{ fontSize: 13, opacity: 0.75, lineHeight: 1.7, marginBottom: 14 }}>
             把本机 <code>plugin-data/</code>（插件保存的用户数据：笔记、任务、插件偏好）快照上传到
@@ -1636,9 +1852,7 @@ function CloudPage({ onBack }: { onBack: () => void }) {
               </div>
             </>
           )}
-        </div>
-      </div>
-    </>
+    </div>
   )
 }
 

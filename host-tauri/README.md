@@ -27,8 +27,8 @@ host-tauri/
     ├── build.rs
     ├── capabilities/
     │   └── default.json       # 权限声明
-    ├── icons/
-    │   └── icon.ico           # 占位 icon（正式版需替换）
+    ├── icons/                # 应用图标（水墨 enso：多尺寸 icon.ico + png，D173 起替换占位）
+    │   └── icon.ico
     └── src/
         ├── main.rs            # 入口：Builder + plugins + --e2e
         ├── manifest.rs        # manifest 类型 + 校验
