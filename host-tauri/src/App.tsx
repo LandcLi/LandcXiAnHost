@@ -94,6 +94,29 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
+// 插件图标（D174）：清单 icon 目前都是 null；只有它真的是图片地址时才渲染 <img>，
+// 否则退化成名称首字母的墨色字砖。「$(book)」这类主题符号不是图片，按没有图标处理。
+function pluginIconUrl(icon: string | null | undefined): string | null {
+  if (!icon) return null
+  const v = icon.trim()
+  if (!v) return null
+  if (/^data:image\//i.test(v)) return v
+  if (/^https?:\/\//i.test(v)) return v
+  if (/^(?:\.{0,2}\/).+\.(?:png|jpe?g|svg|webp|ico)$/i.test(v)) return v
+  return null
+}
+
+// 无图标时的字砖文字：去掉厂牌前缀 Landc 后取驼峰词首字母（LandcNote → N、LandcMcpManager → MM）
+function pluginMonogram(name: string): string {
+  const base = name.trim().replace(/^Landc/i, '') || name.trim()
+  if (!base) return '?'
+  const words = base.split(/(?=[A-Z])/).filter(Boolean)
+  if (words.length >= 2) {
+    return (words[0][0] + words[1][0]).toUpperCase()
+  }
+  return base.slice(0, 1).toUpperCase()
+}
+
 export default function App() {
   const [plugins, setPlugins] = useState<PluginSummary[]>([])
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null)
@@ -107,6 +130,8 @@ export default function App() {
   // 多插件标签（D173）：打开第二个插件时第一个不关闭，切回来时 iframe 还在原状态
   const [tabs, setTabs] = useState<OpenTab[]>([])
   const [activeTab, setActiveTab] = useState<string | null>(null)
+  // 「更多」菜单当前展开的插件 id（D174）：同时只开一个，点外面或 Esc 关闭
+  const [menuFor, setMenuFor] = useState<string | null>(null)
   // 从哪个视图进的设置页：返回时回到那里（而不是一律回插件列表）
   const lastViewRef = useRef<View>({ mode: 'list' })
   // ② 形态（D125）：有值 = 本 exe 是「该插件的应用」，外壳白标并直接打开它。
@@ -124,6 +149,25 @@ export default function App() {
   }, [])
 
   useEffect(() => { refresh() }, [refresh])
+
+  // 「更多」菜单（D174）：点菜单外任意处或按 Esc 收起
+  useEffect(() => {
+    if (!menuFor) return
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t && t.closest('.plugin-more')) return
+      setMenuFor(null)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuFor(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [menuFor])
 
   // 界面偏好：启动读一次（D128）。读不到就用默认值，不该因为偏好文件坏了起不来。
   useEffect(() => {
@@ -555,61 +599,111 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="plugin-grid">
-                    {plugins.map((p) => (
-                      <div key={p.manifest.id} className="plugin-card">
-                        <div className="plugin-card-header">
-                          <h3>{p.manifest.name}</h3>
-                          <span className="plugin-version">v{p.manifest.version}</span>
-                          {p.loaded && <span className="badge badge-loaded">已加载</span>}
-                          {p.running && <span className="badge badge-running">运行中</span>}
-                        </div>
-                        <p className="plugin-desc">{p.manifest.description || '（无描述）'}</p>
-                        <div className="plugin-meta">
-                          <span>{p.manifest.id}</span>
-                        </div>
-                        <div className="plugin-card-actions">
-                          <div className="plugin-actions-row">
+                    {plugins.map((p) => {
+                      const iconUrl = pluginIconUrl(p.manifest.icon)
+                      const hasSettings = (p.manifest.settings?.length ?? 0) > 0
+                      const menuOpen = menuFor === p.manifest.id
+                      return (
+                        <div
+                          key={p.manifest.id}
+                          className={`plugin-card${menuOpen ? ' menu-open' : ''}`}
+                        >
+                          <div className="plugin-card-icon" aria-hidden="true">
+                            {iconUrl ? (
+                              <img src={iconUrl} alt="" />
+                            ) : (
+                              <span className="plugin-icon-mono">{pluginMonogram(p.manifest.name)}</span>
+                            )}
+                          </div>
+                          <div className="plugin-card-info">
+                            <div className="plugin-card-header">
+                              <h3 title={p.manifest.id}>{p.manifest.name}</h3>
+                              <span className="plugin-version">v{p.manifest.version}</span>
+                              {p.loaded && <span className="badge badge-loaded">已加载</span>}
+                              {p.running && <span className="badge badge-running">运行中</span>}
+                            </div>
+                            <p className="plugin-desc" title={p.manifest.description || '（无描述）'}>
+                              {p.manifest.description || '（无描述）'}
+                            </p>
+                            <div className="plugin-meta">
+                              <span>{p.manifest.id}</span>
+                            </div>
+                          </div>
+                          <div className="plugin-card-actions">
                             <button
                               className="btn btn-primary"
-                              onClick={() => handleEmbed(p.manifest.id, p.manifest.name)}
+                              onClick={() => {
+                                setMenuFor(null)
+                                handleEmbed(p.manifest.id, p.manifest.name)
+                              }}
                               disabled={embedLoadingId === p.manifest.id}
                             >
-                              {embedLoadingId === p.manifest.id ? '加载中…' : '嵌入打开'}
+                              {embedLoadingId === p.manifest.id ? '加载中…' : '打开'}
                             </button>
-                            <button className="btn" onClick={() => handleOpenWindow(p.manifest.id)}>
-                              独立窗口
-                            </button>
-                          </div>
-                          <div className="plugin-actions-row plugin-actions-secondary">
-                            <button className="btn btn-compact" onClick={() => handleShowDetail(p.manifest.id)}>
-                              详情
-                            </button>
-                            {/* 所有卡片保持同一组按钮位；没有设置项的插件用禁用态占位并给提示，
-                                否则每张卡的下方按钮宽度/行数各不相同 */}
-                            <button
-                              className="btn btn-compact"
-                              disabled={(p.manifest.settings?.length ?? 0) === 0}
-                              title={(p.manifest.settings?.length ?? 0) === 0 ? '该插件没有声明设置项' : undefined}
-                              onClick={() =>
-                                setView({
-                                  mode: 'plugin-settings',
-                                  pluginId: p.manifest.id,
-                                  pluginName: p.manifest.name
-                                })
-                              }
-                            >
-                              设置
-                            </button>
-                            <button
-                              className="btn btn-compact btn-compact-danger"
-                              onClick={() => handleUninstall(p.manifest.id)}
-                            >
-                              卸载
-                            </button>
+                            {/* 其余操作收进「更多」菜单（D174）：卡片只留 打开 + 更多，
+                                避免每张卡挂两行按钮撑高布局 */}
+                            <div className="plugin-more">
+                              <button
+                                className="btn btn-more"
+                                aria-haspopup="menu"
+                                aria-expanded={menuOpen}
+                                onClick={() => setMenuFor(menuOpen ? null : p.manifest.id)}
+                              >
+                                更多<span className="caret">▾</span>
+                              </button>
+                              {menuOpen && (
+                                <div className="plugin-more-menu" role="menu">
+                                  <button
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setMenuFor(null)
+                                      handleOpenWindow(p.manifest.id)
+                                    }}
+                                  >
+                                    独立打开
+                                  </button>
+                                  <button
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setMenuFor(null)
+                                      handleShowDetail(p.manifest.id)
+                                    }}
+                                  >
+                                    详情
+                                  </button>
+                                  <button
+                                    role="menuitem"
+                                    disabled={!hasSettings}
+                                    title={hasSettings ? undefined : '该插件没有声明设置项'}
+                                    onClick={() => {
+                                      if (!hasSettings) return
+                                      setMenuFor(null)
+                                      setView({
+                                        mode: 'plugin-settings',
+                                        pluginId: p.manifest.id,
+                                        pluginName: p.manifest.name
+                                      })
+                                    }}
+                                  >
+                                    设置
+                                  </button>
+                                  <button
+                                    role="menuitem"
+                                    className="menu-danger"
+                                    onClick={() => {
+                                      setMenuFor(null)
+                                      handleUninstall(p.manifest.id)
+                                    }}
+                                  >
+                                    卸载
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 )}
               </div>
@@ -695,10 +789,10 @@ export default function App() {
                       onClick={() => handleEmbed(detail.manifest.id, detail.manifest.name)}
                       disabled={embedLoadingId === detail.manifest.id}
                     >
-                      {embedLoadingId === detail.manifest.id ? '加载中…' : '嵌入打开'}
+                      {embedLoadingId === detail.manifest.id ? '加载中…' : '打开'}
                     </button>
                     <button className="btn" onClick={() => handleOpenWindow(detail.manifest.id)}>
-                      独立窗口
+                      独立打开
                     </button>
                     {/* 有依赖者时按钮直接说「强制卸载」：否则用户点「卸载」会
                         突然被问一句「仍要强制卸载吗」—— 那是两个不同的承诺，

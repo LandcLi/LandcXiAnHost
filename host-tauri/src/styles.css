@@ -364,11 +364,11 @@ body {
   color: var(--success-text);
 }
 
-/* ===== 插件卡片网格 ===== */
+/* ===== 插件卡片网格（D174：横向紧凑卡 = 图标 + 信息 + 打开/更多） ===== */
 .plugin-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 12px;
 }
 
 .empty-state {
@@ -385,37 +385,84 @@ body {
 .empty-state .hint { font-size: 12px; margin-top: 6px; color: var(--muted); }
 
 .plugin-card {
+  position: relative;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
-  padding: 18px 20px;
+  padding: 10px 12px;
   box-shadow: var(--shadow-sm);
   transition: box-shadow 0.15s, border-color 0.15s;
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 .plugin-card:hover {
   box-shadow: var(--shadow-md);
   border-color: color-mix(in srgb, var(--muted) 42%, var(--line));
   transform: translateY(-1px);
 }
+/* 展开「更多」的卡片抬到兄弟卡之上，菜单才不会被下一行卡片压住 */
+.plugin-card.menu-open {
+  z-index: 30;
+}
+
+/* 图标位：清单给了图片地址就显示图片，否则显示名称首字母墨色字砖 */
+.plugin-card-icon {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.plugin-card-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.plugin-icon-mono {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  color: var(--accent);
+  font-family: 'Songti SC', 'Noto Serif SC', Georgia, 'Times New Roman', serif;
+  user-select: none;
+}
+
+.plugin-card-info {
+  flex: 1;
+  min-width: 0;
+}
 
 .plugin-card-header {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
+  gap: 5px;
+  margin-bottom: 2px;
+  min-width: 0;
 }
-.plugin-card-header h3 { font-size: 15px; font-weight: 600; }
-.plugin-version { font-size: 12px; color: var(--muted); }
+.plugin-card-header h3 {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plugin-version { font-size: 11px; color: var(--muted); flex-shrink: 0; }
 
 .badge {
-  font-size: 10px;
-  padding: 2px 8px;
+  font-size: 9.5px;
+  padding: 1px 6px;
   border-radius: var(--radius-pill);
   font-weight: 600;
   letter-spacing: 0.3px;
   text-transform: uppercase;
+  flex-shrink: 0;
 }
 .badge-loaded {
   background: color-mix(in srgb, var(--accent) 10%, var(--panel));
@@ -428,48 +475,98 @@ body {
 
 .plugin-desc {
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.65;
-  margin-bottom: 14px;
-  flex: 1;
+  font-size: 11.5px;
+  line-height: 1.45;
+  margin: 0 0 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .plugin-meta {
   display: flex;
   gap: 16px;
-  font-size: 11px;
+  font-size: 10px;
   color: var(--muted);
-  margin-bottom: 14px;
+  margin: 0;
   font-family: 'SF Mono', 'Consolas', 'Roboto Mono', monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
+/* 操作区：打开 + 更多，固定不参与信息列的伸缩 */
 .plugin-card-actions {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
-.plugin-actions-row { display: flex; gap: 8px; }
-.plugin-actions-row .btn { flex: 1; justify-content: center; }
-.plugin-actions-row .btn-primary { flex: 1.25; }
-.plugin-actions-secondary { gap: 4px; }
-.btn-compact {
+.plugin-card-actions .btn {
   padding: 5px 10px;
   font-size: 12px;
-  border-color: transparent;
-  background: transparent;
+  justify-content: center;
+  white-space: nowrap;
+}
+.btn-more {
+  padding: 5px 7px;
+  gap: 2px;
   color: var(--muted);
 }
-.btn-compact:hover:not(:disabled) {
+.btn-more .caret {
+  font-size: 10px;
+  line-height: 1;
+}
+/* 菜单展开时「更多」按钮保持按下态，提示菜单归属哪张卡 */
+.plugin-card.menu-open .btn-more {
   background: var(--accent-soft);
-  border-color: transparent;
   color: var(--text);
 }
-.btn-compact:disabled { opacity: 0.35; }
-.btn-compact-danger { color: var(--danger-text); }
-.btn-compact-danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
-  border-color: transparent;
+
+/* 「更多」菜单：绝对定位浮在卡片右下，不顶开布局 */
+.plugin-more {
+  position: relative;
+}
+.plugin-more-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  min-width: 132px;
+  padding: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  z-index: 40;
+}
+.plugin-more-menu button {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.plugin-more-menu button:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+.plugin-more-menu button:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.plugin-more-menu button.menu-danger {
   color: var(--danger-text);
+}
+.plugin-more-menu button.menu-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 10%, var(--panel));
 }
 
 /* ===== 嵌入视图 ===== */
