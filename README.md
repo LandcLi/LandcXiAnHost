@@ -109,7 +109,7 @@ $CLI uninstall <id> [--force] [--purge-data]
 
 ## 上云：对象存储备份（D158/D159）
 
-宿主自带「上云」页（侧边栏 → 上云）与 CLI 命令，把本机 `plugin-data/` 下的插件用户数据
+宿主自带「设置 → 上云」页与 CLI 命令，把本机 `plugin-data/` 下的插件用户数据
 （笔记、任务、插件偏好）快照上传到 **S3 兼容对象存储**（AWS S3 / Cloudflare R2 / MinIO /
 腾讯云 COS / 阿里云 OSS 的 S3 端点）。协议面只做 PUT / GET / ListObjectsV2 与 SigV4，
 不绑定任何厂商 SDK。功能：上传快照、测试连接、自动定时上传、历史快照列表、校验后恢复。
@@ -170,6 +170,18 @@ $CLI cloud restore --snapshot <prefix>/manifests/<时间>.json   # 恢复指定�
 **边界**：需要 S3 兼容端点与凭证；历史快照无限保留（列举上限 1000 个），清理交给桶的生命周期规则；
 凭证在本机明文（Unix 上文件权限 0600，Windows 仍靠用户目录权限）；不做跨进程并发锁
 （宿主运行时另开 CLI 同时写同一目录属于未支持用法）；恢复只做覆盖/补充，不是整目录镜像还原。
+
+## 工作空间（D175，目录型）
+
+工作空间 = 一个真实目录（项目级），与现有全局数据（插件安装、全局 MCP / Skill / Note）**叠加**而不是替换。
+本轮只立概念（登记、入口、信任）：插件数据与权限仍走全局 `plugin-data/<id>`，两层合并在后续决策。
+
+- 登记表 `<data_dir>/workspaces.json`（`activeId` + `workspaces[]`：root / name / trusted / 时间），
+  纯逻辑在 `rust/host-runtime/src/workspace.rs`；同一目录重复打开不新增条目，最近打开的排前面。
+- 展示名优先取工作空间目录的 `.landc/workspace.json` 的 `name`（缺失或目录名兜底）。
+- 目录含 `.landc` 时必须先「信任此工作空间」；`trusted` 按工作空间落盘，未信任不影响打开与全局能力。
+- 界面：侧栏 logo 下方的切换器 → 当前工作空间、最近工作空间（切换 / 移除）、打开工作空间…（原生选目录）、
+  关闭当前工作空间；切换不重载插件、不关闭已打开标签。
 
 ## 试用一条插件
 

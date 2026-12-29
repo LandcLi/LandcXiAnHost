@@ -315,6 +315,27 @@ export interface ConsentState {
   message: string
 }
 
+// ---- 工作空间（D175）：目录型工作空间，宿主级概念 ----
+export interface WorkspaceInfo {
+  id: string
+  /** 规范化后的目录绝对路径 */
+  root: string
+  /** 展示名：优先 .landc/workspace.json 的 name，否则目录名 */
+  name: string
+  /** 是否已信任该项目目录的项目级配置 */
+  trusted: boolean
+  /** 目录里是否存在 .landc */
+  hasProjectConfig: boolean
+  addedAt: number
+  lastOpenedAt: number
+}
+
+export interface WorkspaceState {
+  active: WorkspaceInfo | null
+  /** 最近打开的工作空间（按 lastOpenedAt 倒序） */
+  workspaces: WorkspaceInfo[]
+}
+
 export const api = {
   getHostInfo: (): Promise<HostInfo> => invoke('host_get_host_info'),
   getPlugins: (): Promise<PluginSummary[]> => invoke('host_shell_get_plugins'),
@@ -372,5 +393,16 @@ export const api = {
   listCloudSnapshots: (): Promise<CloudSnapshot[]> => invoke('host_cloud_list_snapshots'),
   /** manifestKey 为空表示恢复最新清单 */
   restoreCloud: (manifestKey?: string | null): Promise<CloudRestoreReport> =>
-    invoke('host_cloud_restore', { manifestKey: manifestKey ?? null })
+    invoke('host_cloud_restore', { manifestKey: manifestKey ?? null }),
+  // ---- 工作空间（D175） ----
+  getWorkspaceState: (): Promise<WorkspaceState> => invoke('host_workspace_get_state'),
+  /** 弹原生文件夹选择框；取消返回 null */
+  pickWorkspaceFolder: (): Promise<string | null> => invoke('host_workspace_pick_folder'),
+  openWorkspace: (root: string): Promise<WorkspaceState> =>
+    invoke('host_workspace_open', { root }),
+  setWorkspaceTrust: (root: string, trusted: boolean): Promise<WorkspaceState> =>
+    invoke('host_workspace_set_trust', { root, trusted }),
+  closeWorkspace: (): Promise<WorkspaceState> => invoke('host_workspace_close'),
+  removeWorkspace: (root: string): Promise<WorkspaceState> =>
+    invoke('host_workspace_remove', { root })
 }

@@ -146,6 +146,13 @@ fn main() {
             commands::plugin_config_set,
             commands::plugin_config_get_data_path,
             commands::notification_show,
+            // D175：目录型工作空间
+            commands::host_workspace_get_state,
+            commands::host_workspace_pick_folder,
+            commands::host_workspace_open,
+            commands::host_workspace_set_trust,
+            commands::host_workspace_close,
+            commands::host_workspace_remove,
             commands::host_cloud_get_config,
             commands::host_cloud_save_config,
             commands::host_cloud_get_state,

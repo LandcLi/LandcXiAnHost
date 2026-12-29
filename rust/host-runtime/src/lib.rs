@@ -17,6 +17,7 @@ pub mod host_api;
 pub mod loader;
 pub mod manager;
 pub mod ui_extension;
+pub mod workspace;
 
 pub use manager::{
     DependencyInfo, DependentInfo, NoWindows, PluginDetail, PluginManager, PluginSummary,

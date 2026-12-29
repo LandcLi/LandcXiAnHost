@@ -180,6 +180,15 @@ Prefix / PathStyle / AutoUpload / AutoUploadIntervalMinutes），并执行「测
 CLI 有同一套 `cloud show|set|test|upload|list|restore`，用于无窗口验证。上传范围、键布局、
 恢复语义与边界见根 README。
 
+### 工作空间（D175，目录型概念）
+
+侧栏 logo 下方的切换器 + 浮层菜单：当前工作空间（未打开显示「全局」；含 `.landc` 且未信任时带
+「未信任」徽标与「信任此工作空间…」入口）、最近工作空间（按最近打开倒序，点击切换，× 移除）、
+「打开工作空间…」（`blocking_pick_folder`）、「关闭当前工作空间」；含 `.landc` 的目录打开/切换时弹
+「信任此工作空间？」确认。状态与信任模型在 `rust/host-runtime/src/workspace.rs`（登记表
+`<data_dir>/workspaces.json`），Tauri 命令 `host_workspace_get_state|pick_folder|open|set_trust|close|remove`。
+本轮只做登记与信任：插件数据根 / 权限闸门 / 全局+项目级合并均未动。
+
 ### 前端独立构建
 ```bash
 npm install     # 首次：仓库里没有 node_modules，也没有 package-lock

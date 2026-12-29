@@ -21,7 +21,9 @@ import {
   type CloudConfigPatch,
   type CloudUploadReport,
   type CloudSnapshot,
-  type CloudRestoreReport
+  type CloudRestoreReport,
+  type WorkspaceState,
+  type WorkspaceInfo
 } from './api'
 import './styles.css'
 
@@ -142,6 +144,13 @@ export default function App() {
   const [sidebarWidth, setSidebarWidth] = useState<number>(240)
   const [sidebarDragging, setSidebarDragging] = useState(false)
   const sidebarWidthRef = useRef<number>(240)
+  // 工作空间（D175）：目录型工作空间，宿主级概念。状态在 <data_dir>/workspaces.json。
+  const [wsState, setWsState] = useState<WorkspaceState | null>(null)
+  const [wsMenuOpen, setWsMenuOpen] = useState(false)
+  const [wsMenuPos, setWsMenuPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 })
+  const [wsTrust, setWsTrust] = useState<WorkspaceInfo | null>(null)
+  const [wsToast, setWsToast] = useState<{ text: string; kind: 'info' | 'error' | 'success' } | null>(null)
+  const wsBtnRef = useRef<HTMLButtonElement | null>(null)
 
   const refresh = useCallback(async () => {
     setPlugins(await api.getPlugins())
@@ -168,6 +177,41 @@ export default function App() {
       document.removeEventListener('keydown', onKey)
     }
   }, [menuFor])
+
+  // 工作空间（D175）：启动读一次；读不到就按「全局」显示，不该因为登记表坏了起不来。
+  useEffect(() => {
+    let alive = true
+    api.getWorkspaceState()
+      .then(s => { if (alive) setWsState(s) })
+      .catch(() => { if (alive) setWsState({ active: null, workspaces: [] }) })
+    return () => { alive = false }
+  }, [])
+
+  // 工作空间菜单：点菜单外任意处或按 Esc 收起（与「更多」菜单同一套交互）
+  useEffect(() => {
+    if (!wsMenuOpen) return
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t && (t.closest('.ws-switcher') || t.closest('.ws-menu'))) return
+      setWsMenuOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWsMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [wsMenuOpen])
+
+  // 工作空间操作反馈：自动消失的浮层提示（消息可能是从任意视图触发的）
+  useEffect(() => {
+    if (!wsToast) return
+    const id = window.setTimeout(() => setWsToast(null), 3500)
+    return () => window.clearTimeout(id)
+  }, [wsToast])
 
   // 界面偏好：启动读一次（D128）。读不到就用默认值，不该因为偏好文件坏了起不来。
   useEffect(() => {
@@ -455,6 +499,82 @@ export default function App() {
     }
   }
 
+  // ---------- 工作空间（D175）----------
+  // 打开/切换：含 `.landc` 且未信任的目录要弹一次「信任此工作空间」确认。
+  const applyWorkspaceState = (s: WorkspaceState, promptTrust: boolean) => {
+    setWsState(s)
+    if (promptTrust && s.active && s.active.hasProjectConfig && !s.active.trusted) {
+      setWsTrust(s.active)
+    }
+  }
+
+  const toggleWsMenu = () => {
+    if (wsMenuOpen) {
+      setWsMenuOpen(false)
+      return
+    }
+    const r = wsBtnRef.current?.getBoundingClientRect()
+    if (r) setWsMenuPos({ top: Math.round(r.bottom + 6), left: Math.round(r.left) })
+    setWsMenuOpen(true)
+  }
+
+  const handlePickWorkspace = async () => {
+    setWsMenuOpen(false)
+    try {
+      const picked = await api.pickWorkspaceFolder()
+      if (!picked) return
+      const s = await api.openWorkspace(picked)
+      applyWorkspaceState(s, true)
+      setWsToast({ text: `已打开工作空间：${s.active?.name ?? picked}`, kind: 'success' })
+    } catch (e) {
+      setWsToast({ text: `打开工作空间失败：${e}`, kind: 'error' })
+    }
+  }
+
+  const handleSwitchWorkspace = async (root: string) => {
+    setWsMenuOpen(false)
+    try {
+      const s = await api.openWorkspace(root)
+      applyWorkspaceState(s, true)
+    } catch (e) {
+      setWsToast({ text: `切换工作空间失败：${e}`, kind: 'error' })
+    }
+  }
+
+  const handleCloseWorkspace = async () => {
+    setWsMenuOpen(false)
+    try {
+      const s = await api.closeWorkspace()
+      setWsState(s)
+      setWsToast({ text: '已关闭工作空间，回到全局', kind: 'info' })
+    } catch (e) {
+      setWsToast({ text: `关闭工作空间失败：${e}`, kind: 'error' })
+    }
+  }
+
+  const handleRemoveWorkspace = async (root: string) => {
+    try {
+      const s = await api.removeWorkspace(root)
+      setWsState(s)
+      if (wsTrust && wsTrust.root === root) setWsTrust(null)
+    } catch (e) {
+      setWsToast({ text: `移除工作空间失败：${e}`, kind: 'error' })
+    }
+  }
+
+  const handleConfirmTrust = async () => {
+    const target = wsTrust
+    if (!target) return
+    try {
+      const s = await api.setWorkspaceTrust(target.root, true)
+      setWsState(s)
+      setWsTrust(null)
+      setWsToast({ text: `已信任工作空间：${target.name}`, kind: 'success' })
+    } catch (e) {
+      setWsToast({ text: `设置信任失败：${e}`, kind: 'error' })
+    }
+  }
+
   return (
     <div className="app">
       {/* 白标（②形态）：整个侧边栏不渲染 —— 插件管理、宿主标识、版本号对
@@ -479,6 +599,112 @@ export default function App() {
           <img className="logo-mark" src="/app-icon.png" alt="" />
           <span>Landc XiAn</span>
         </div>
+        {/* 工作空间（D175）：目录型工作空间切换器。
+            未打开 = 全局（现状数据）；打开某个目录 = 项目级工作空间。
+            项目级 MCP / 技能接入在后续版本，这一版只立概念、登记与信任。 */}
+        <div className="ws-switcher">
+          <button
+            ref={wsBtnRef}
+            className="ws-current-btn"
+            aria-haspopup="menu"
+            aria-expanded={wsMenuOpen}
+            title={wsState?.active ? wsState.active.root : '未打开工作空间（使用全局数据）'}
+            onClick={toggleWsMenu}
+          >
+            <span className="ws-current-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.3">
+                <path d="M1.8 4.2a1.2 1.2 0 0 1 1.2-1.2h3l1.4 1.6h5.6a1.2 1.2 0 0 1 1.2 1.2v5.8a1.2 1.2 0 0 1-1.2 1.2H3a1.2 1.2 0 0 1-1.2-1.2z" />
+              </svg>
+            </span>
+            <span className="ws-current-meta">
+              <span className="ws-current-caption">工作空间</span>
+              <span className="ws-current-name">
+                {wsState?.active ? wsState.active.name : '全局'}
+              </span>
+            </span>
+            {wsState?.active && wsState.active.hasProjectConfig && !wsState.active.trusted && (
+              <span className="ws-badge">未信任</span>
+            )}
+            <span className="ws-caret" aria-hidden="true">▾</span>
+          </button>
+        </div>
+        {wsMenuOpen && wsState && (
+          <div className="ws-menu" role="menu" style={{ top: wsMenuPos.top, left: wsMenuPos.left }}>
+            {wsState.active ? (
+              <div className="ws-menu-current">
+                <div className="ws-menu-current-row">
+                  <span className="ws-menu-name">{wsState.active.name}</span>
+                  {wsState.active.hasProjectConfig && !wsState.active.trusted && (
+                    <span className="ws-badge">未信任</span>
+                  )}
+                </div>
+                <div className="ws-menu-path" title={wsState.active.root}>{wsState.active.root}</div>
+                {wsState.active.hasProjectConfig && !wsState.active.trusted && (
+                  <button
+                    className="ws-trust-inline"
+                    onClick={() => {
+                      const target = wsState.active
+                      setWsMenuOpen(false)
+                      if (target) setWsTrust(target)
+                    }}
+                  >
+                    信任此工作空间…
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="ws-menu-current">
+                <div className="ws-menu-current-row">
+                  <span className="ws-menu-name">全局</span>
+                </div>
+                <div className="ws-menu-note">未打开工作空间，使用全局数据</div>
+              </div>
+            )}
+            <div className="ws-menu-sep" />
+            {wsState.workspaces.length > 0 ? (
+              <>
+                <div className="ws-menu-section-title">最近工作空间</div>
+                {wsState.workspaces.map(w => {
+                  const isActive = wsState.active?.id === w.id
+                  return (
+                    <div key={w.id} className={`ws-menu-item${isActive ? ' active' : ''}`}>
+                      <button
+                        className="ws-menu-item-main"
+                        onClick={() => handleSwitchWorkspace(w.root)}
+                        title={w.root}
+                      >
+                        <span className="ws-menu-item-name">{w.name}</span>
+                        <span className="ws-menu-item-path">{w.root}</span>
+                      </button>
+                      <button
+                        className="ws-menu-remove"
+                        title="从列表移除"
+                        aria-label={`移除 ${w.name}`}
+                        onClick={e => { e.stopPropagation(); handleRemoveWorkspace(w.root) }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )
+                })}
+              </>
+            ) : (
+              <div className="ws-menu-empty">还没有打开过工作空间</div>
+            )}
+            <div className="ws-menu-sep" />
+            <button className="ws-menu-action" role="menuitem" onClick={handlePickWorkspace}>
+              打开工作空间…
+            </button>
+            {wsState.active && (
+              <button className="ws-menu-action" role="menuitem" onClick={handleCloseWorkspace}>
+                关闭当前工作空间
+              </button>
+            )}
+            <div className="ws-menu-note ws-menu-foot">
+              工作空间是项目级目录；项目级 MCP / 技能接入将在后续版本开放。
+            </div>
+          </div>
+        )}
         <nav className="sidebar-nav">
           <div
             className={`nav-item ${view.mode === 'list' || view.mode === 'detail' ? 'active' : ''}`}
@@ -849,6 +1075,30 @@ export default function App() {
         )}
         <StatusBar uiState={uiState} onItemClick={handleStatusBarClick} />
       </div>
+
+      {/* 工作空间信任确认（D175）：含 .landc 的目录必须由用户明确信任，项目级配置才允许启用 */}
+      {wsTrust && (
+        <div className="ws-modal-backdrop" onClick={() => setWsTrust(null)}>
+          <div className="ws-modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <div className="ws-modal-title">信任此工作空间？</div>
+            <div className="ws-modal-text">
+              {'该目录包含 '}
+              <code>.landc</code>
+              {' 项目配置。信任后才会启用项目级配置（如 MCP 服务器、技能）；不信任也可以继续使用，但项目级配置保持关闭。'}
+            </div>
+            <div className="ws-modal-path">{wsTrust.root}</div>
+            <div className="ws-modal-actions">
+              <button className="btn" onClick={() => setWsTrust(null)}>暂不信任</button>
+              <button className="btn btn-primary" onClick={handleConfirmTrust}>信任并启用</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 工作空间操作反馈（成功/失败都可能发生在任意视图下） */}
+      {wsToast && (
+        <div className={`app-toast app-toast-${wsToast.kind}`} role="status">{wsToast.text}</div>
+      )}
     </div>
   )
 }

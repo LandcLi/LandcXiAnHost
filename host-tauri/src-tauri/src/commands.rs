@@ -555,6 +555,63 @@ pub fn notification_show(app: AppHandle, title: String, body: String) -> bool {
     true
 }
 
+// ---------- 工作空间（D175：目录型工作空间，宿主级概念） ----------
+// 逻辑全在 host-runtime::workspace（可单测、CLI/桌面同一份）；这里只是取 data_dir + 原生选目录。
+
+#[tauri::command]
+pub fn host_workspace_get_state(state: State<'_, Mutex<PluginManager>>) -> host_runtime::workspace::WorkspaceState {
+    let dir = state
+        .lock()
+        .map(|m| m.host_data_dir())
+        .unwrap_or_default();
+    host_runtime::workspace::state(&dir)
+}
+
+/// 弹原生文件夹选择框；取消返回 None（不开新的工作空间）。
+#[tauri::command]
+pub fn host_workspace_pick_folder(app: AppHandle) -> Option<String> {
+    app.dialog()
+        .file()
+        .blocking_pick_folder()
+        .map(|fp| file_path_to_string(&fp))
+}
+
+#[tauri::command]
+pub fn host_workspace_open(
+    root: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<host_runtime::workspace::WorkspaceState, String> {
+    let dir = host_data_dir_of(&state)?;
+    host_runtime::workspace::open(&dir, &root)
+}
+
+#[tauri::command]
+pub fn host_workspace_set_trust(
+    root: String,
+    trusted: bool,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<host_runtime::workspace::WorkspaceState, String> {
+    let dir = host_data_dir_of(&state)?;
+    host_runtime::workspace::set_trust(&dir, &root, trusted)
+}
+
+#[tauri::command]
+pub fn host_workspace_close(
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<host_runtime::workspace::WorkspaceState, String> {
+    let dir = host_data_dir_of(&state)?;
+    host_runtime::workspace::close(&dir)
+}
+
+#[tauri::command]
+pub fn host_workspace_remove(
+    root: String,
+    state: State<'_, Mutex<PluginManager>>,
+) -> Result<host_runtime::workspace::WorkspaceState, String> {
+    let dir = host_data_dir_of(&state)?;
+    host_runtime::workspace::remove(&dir, &root)
+}
+
 // ---------- 上云（D158：插件数据快照上传到 S3 兼容对象存储） ----------
 
 fn host_data_dir_of(state: &State<'_, Mutex<PluginManager>>) -> Result<PathBuf, String> {
