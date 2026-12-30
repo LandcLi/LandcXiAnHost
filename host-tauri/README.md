@@ -186,13 +186,15 @@ CLI 有同一套 `cloud show|set|test|upload|list|restore`，用于无窗口验�
 `<data_dir>/workspaces.json`），Tauri 命令 `host_workspace_get_state|pick_folder|open|set_trust|close|remove`。
 本轮只做登记与信任：插件数据根 / 权限闸门 / 全局+项目级合并均未动。
 
-### 远程下载安装（D176）
+### 安装插件用（D176/D177）
 
-插件管理页工具栏「从 URL 安装」：填 zip 的 http/https 地址 → 下载并读 manifest → 弹窗显示
-插件名 / ID / 版本 / 权限 / 大小 → 确认后安装并落授权。下载在阻塞线程池跑，结果放系统临时目录
-（`<tmp>/landc-xian-host-downloads/`），取消/安装完/出错即删。下载与校验的唯一实现在
-`rust/host-runtime/src/fetch.rs`；命令 `host_shell_fetch_plugin_from_url`（异步，返回清单 + 一次性 token）、
-`host_shell_install_fetched_plugin`、`host_shell_discard_fetched_plugin`。
+插件管理页工具栏只有「安装」：弹窗内单个输入框，可填本地 zip 路径或 http/https 地址；右侧文件夹图标
+调系统选文件框，选中路径回填输入框（不直接安装）。提交后读 manifest → 弹窗显示插件名 / ID / 版本 /
+权限 / 大小 → 「确认安装」才安装并落授权。远程地址在阻塞线程池下载到系统临时目录
+（`<tmp>/landc-xian-host-downloads/`），取消/安装完/出错即删；本地路径只读不删。下载与校验的唯一实现
+在 `rust/host-runtime/src/fetch.rs`；命令 `host_shell_pick_plugin_file`、
+`host_shell_prepare_plugin_install`（异步，返回清单 + 一次性 token）、`host_shell_install_fetched_plugin`、
+`host_shell_discard_fetched_plugin`。
 
 ### 前端独立构建
 ```bash

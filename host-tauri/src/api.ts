@@ -298,7 +298,7 @@ export interface InstallResult {
   message?: string
 }
 
-/** 远程下载第一步（D176）：zip 已下到临时目录、manifest 已读出，等用户确认再安装 */
+/** 安装第一步（D176/D177）：包已就位（本地选中或下载到临时目录）、manifest 已读出，等用户确认再安装 */
 export interface FetchedPlugin {
   token: string
   id: string
@@ -306,7 +306,8 @@ export interface FetchedPlugin {
   version: string
   permissions: string
   bytes: number
-  sourceUrl: string
+  /** 用户填的原始来源：本地路径或下载地址 */
+  source: string
 }
 
 /**
@@ -376,14 +377,15 @@ export const api = {
     invoke('host_shell_sidebar_action', { pluginId, viewId, action }),
   toolbarClick: (pluginId: string, buttonId: string): Promise<unknown> =>
     invoke('host_shell_toolbar_click', { pluginId, buttonId }),
-  installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
-  /** 远程下载（D176）：按 URL 拉 zip 到临时目录并解析 manifest，不安装 */
-  fetchPluginFromUrl: (url: string): Promise<FetchedPlugin> =>
-    invoke('host_shell_fetch_plugin_from_url', { url }),
-  /** 安装上一步下载的包（token 一次有效；用户已在界面上确认清单） */
+  /** 选本地插件包（文件对话框），只返回路径供输入框回填，不安装（D177） */
+  pickPluginFile: (): Promise<string | null> => invoke('host_shell_pick_plugin_file'),
+  /** 安装第一步：本地路径或 http(s) 地址 → 就位并解析 manifest，不安装（D177 合并入口） */
+  preparePluginInstall: (source: string): Promise<FetchedPlugin> =>
+    invoke('host_shell_prepare_plugin_install', { source }),
+  /** 安装待确认的包（token 一次有效；用户已在界面上确认清单） */
   installFetchedPlugin: (token: string): Promise<InstallResult> =>
     invoke('host_shell_install_fetched_plugin', { token }),
-  /** 放弃已下载未安装的包（删临时文件） */
+  /** 放弃待确认的包（只删下载的临时副本，本地文件不动） */
   discardFetchedPlugin: (token: string): Promise<boolean> =>
     invoke('host_shell_discard_fetched_plugin', { token }),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),

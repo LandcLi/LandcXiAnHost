@@ -123,7 +123,6 @@ function pluginMonogram(name: string): string {
 export default function App() {
   const [plugins, setPlugins] = useState<PluginSummary[]>([])
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null)
-  const [loading, setLoading] = useState(false)
   const [embedLoadingId, setEmbedLoadingId] = useState<string | null>(null)
   const [detail, setDetail] = useState<PluginDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
@@ -152,14 +151,14 @@ export default function App() {
   const [wsTrust, setWsTrust] = useState<WorkspaceInfo | null>(null)
   const [wsToast, setWsToast] = useState<{ text: string; kind: 'info' | 'error' | 'success' } | null>(null)
   const wsBtnRef = useRef<HTMLButtonElement | null>(null)
-  // 远程下载安装（D176）：input=填 URL，review=确认下载下来的清单
-  const [urlDialog, setUrlDialog] = useState(false)
-  const [urlStep, setUrlStep] = useState<'input' | 'review'>('input')
-  const [urlInput, setUrlInput] = useState('')
-  const [urlFetched, setUrlFetched] = useState<FetchedPlugin | null>(null)
-  const [urlBusy, setUrlBusy] = useState<'fetch' | 'install' | null>(null)
-  const [urlError, setUrlError] = useState<string | null>(null)
-  const urlInputRef = useRef<HTMLInputElement | null>(null)
+  // 安装弹窗（D176/D177）：单入口，input=填本地路径或下载地址，review=确认读出的清单
+  const [installOpen, setInstallOpen] = useState(false)
+  const [installStep, setInstallStep] = useState<'input' | 'review'>('input')
+  const [installSource, setInstallSource] = useState('')
+  const [installPicked, setInstallPicked] = useState<FetchedPlugin | null>(null)
+  const [installBusy, setInstallBusy] = useState<'prepare' | 'install' | null>(null)
+  const [installError, setInstallError] = useState<string | null>(null)
+  const installInputRef = useRef<HTMLInputElement | null>(null)
 
   const refresh = useCallback(async () => {
     setPlugins(await api.getPlugins())
@@ -353,98 +352,93 @@ export default function App() {
     return () => window.removeEventListener('message', handler)
   }, [])
 
-  const handleInstall = async () => {
-    setLoading(true)
-    setMessage(null)
-    try {
-      const result = await api.installPluginZip()
-      if (result.installed) {
-        setMessage({ text: `已安装插件 ${result.id}`, kind: 'success' })
-        await refresh()
-      } else if (result.message) {
-        setMessage({ text: result.message, kind: 'error' })
-      }
-    } catch (e) {
-      setMessage({ text: String(e), kind: 'error' })
-    } finally {
-      setLoading(false)
+  const closeInstall = () => {
+    if (installBusy) return
+    if (installPicked) {
+      api.discardFetchedPlugin(installPicked.token).catch(() => {})
+      setInstallPicked(null)
     }
+    setInstallOpen(false)
+    setInstallStep('input')
+    setInstallError(null)
   }
 
-  const closeUrlDialog = () => {
-    if (urlBusy) return
-    if (urlFetched) {
-      api.discardFetchedPlugin(urlFetched.token).catch(() => {})
-      setUrlFetched(null)
-    }
-    setUrlDialog(false)
-    setUrlStep('input')
-    setUrlError(null)
-  }
-
-  // 远程下载弹窗（D176）：Esc 关闭（进行中的下载/安装不允许中途关）
+  // 安装弹窗：Esc 关闭（进行中的处理/安装不允许中途关）
   useEffect(() => {
-    if (!urlDialog) return
+    if (!installOpen) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeUrlDialog()
+      if (e.key === 'Escape') closeInstall()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [urlDialog, urlBusy, urlFetched])
+  }, [installOpen, installBusy, installPicked])
 
-  const openUrlDialog = () => {
-    setUrlDialog(true)
-    setUrlStep('input')
-    setUrlInput('')
-    setUrlFetched(null)
-    setUrlError(null)
+  const openInstall = () => {
+    setInstallOpen(true)
+    setInstallStep('input')
+    setInstallSource('')
+    setInstallPicked(null)
+    setInstallError(null)
   }
 
-  const handleUrlFetch = async () => {
-    const url = urlInput.trim()
-    if (!url) {
-      setUrlError('请输入下载地址')
+  // 文件夹图标：原生选文件，只把路径回填进输入框（不直接安装）
+  const handlePickInstallFile = async () => {
+    try {
+      const path = await api.pickPluginFile()
+      if (path) {
+        setInstallSource(path)
+        if (installError) setInstallError(null)
+      }
+    } catch (e) {
+      setInstallError(String(e))
+    }
+  }
+
+  const handlePrepareInstall = async () => {
+    const source = installSource.trim()
+    if (!source) {
+      setInstallError('请输入本地路径或下载地址')
       return
     }
-    setUrlBusy('fetch')
-    setUrlError(null)
+    setInstallBusy('prepare')
+    setInstallError(null)
     try {
-      const fetched = await api.fetchPluginFromUrl(url)
-      setUrlFetched(fetched)
-      setUrlStep('review')
+      const fetched = await api.preparePluginInstall(source)
+      setInstallPicked(fetched)
+      setInstallStep('review')
     } catch (e) {
-      setUrlError(String(e))
+      setInstallError(String(e))
     } finally {
-      setUrlBusy(null)
+      setInstallBusy(null)
     }
   }
 
-  const handleUrlInstall = async () => {
-    if (!urlFetched) return
-    const token = urlFetched.token
-    setUrlBusy('install')
-    setUrlError(null)
+  const handleConfirmInstall = async () => {
+    if (!installPicked) return
+    const token = installPicked.token
+    setInstallBusy('install')
+    setInstallError(null)
     try {
       const result = await api.installFetchedPlugin(token)
       if (result.installed) {
-        setUrlFetched(null)
-        setUrlDialog(false)
-        setUrlStep('input')
-        setUrlInput('')
+        setInstallPicked(null)
+        setInstallOpen(false)
+        setInstallStep('input')
+        setInstallSource('')
         setMessage({ text: `已安装插件 ${result.id}`, kind: 'success' })
         await refresh()
       } else {
-        // 后端失败时会删掉这份临时包，回到输入步重新下载
-        setUrlFetched(null)
-        setUrlStep('input')
-        setUrlError(result.message ?? '安装失败')
+        // 后端失败时会删掉这份包（本地文件不动），回到输入步
+        setInstallPicked(null)
+        setInstallStep('input')
+        setInstallError(result.message ?? '安装失败')
       }
     } catch (e) {
-      setUrlFetched(null)
-      setUrlStep('input')
-      setUrlError(String(e))
+      setInstallPicked(null)
+      setInstallStep('input')
+      setInstallError(String(e))
     } finally {
-      setUrlBusy(null)
+      setInstallBusy(null)
     }
   }
 
@@ -878,11 +872,8 @@ export default function App() {
               <div className="topbar">
                 <h2>插件管理</h2>
                 <div className="topbar-actions">
-                  <button className="btn" onClick={openUrlDialog} disabled={loading || urlBusy !== null}>
-                    从 URL 安装
-                  </button>
-                  <button className="btn btn-primary" onClick={handleInstall} disabled={loading || urlBusy !== null}>
-                    {loading ? '安装中…' : '+ 从 zip 安装'}
+                  <button className="btn btn-primary" onClick={openInstall} disabled={installBusy !== null}>
+                    安装
                   </button>
                   <button className="btn" onClick={refresh}>刷新</button>
                 </div>
@@ -904,7 +895,7 @@ export default function App() {
                       </svg>
                     </div>
                     <p>还没有安装插件</p>
-                    <p className="hint">点击右上角「从 zip 安装」或「从 URL 安装」</p>
+                    <p className="hint">点击右上角「安装」按钮选择插件包</p>
                   </div>
                 ) : (
                   <div className="plugin-grid">
@@ -1159,46 +1150,60 @@ export default function App() {
         <StatusBar uiState={uiState} onItemClick={handleStatusBarClick} />
       </div>
 
-      {/* 远程下载安装（D176）：填 URL → 下载并读清单 → 确认安装 */}
-      {urlDialog && (
-        <div className="modal-backdrop" onClick={closeUrlDialog}>
+      {/* 安装插件（D176/D177）：单个输入框，填本地路径或下载地址；右侧文件夹图标选文件回填 */}
+      {installOpen && (
+        <div className="modal-backdrop" onClick={closeInstall}>
           <div className="modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
-            <div className="modal-title">{urlStep === 'input' ? '从 URL 安装插件' : '确认安装'}</div>
-            {urlStep === 'input' ? (
+            <div className="modal-title">{installStep === 'input' ? '安装插件' : '确认安装'}</div>
+            {installStep === 'input' ? (
               <>
-                <input
-                  ref={urlInputRef}
-                  className="url-input"
-                  type="url"
-                  placeholder="https://example.com/plugin.zip"
-                  value={urlInput}
-                  autoFocus
-                  disabled={urlBusy === 'fetch'}
-                  onChange={e => { setUrlInput(e.target.value); if (urlError) setUrlError(null) }}
-                  onKeyDown={e => { if (e.key === 'Enter' && !urlBusy) handleUrlFetch() }}
-                />
-                {urlError && <div className="url-error">{urlError}</div>}
+                <div className="install-source-row">
+                  <input
+                    ref={installInputRef}
+                    className="install-source-input"
+                    type="text"
+                    placeholder="本地路径或下载地址"
+                    value={installSource}
+                    autoFocus
+                    disabled={installBusy === 'prepare'}
+                    onChange={e => { setInstallSource(e.target.value); if (installError) setInstallError(null) }}
+                    onKeyDown={e => { if (e.key === 'Enter' && !installBusy) handlePrepareInstall() }}
+                  />
+                  <button
+                    type="button"
+                    className="install-pick"
+                    title="选择文件"
+                    aria-label="选择文件"
+                    onClick={handlePickInstallFile}
+                    disabled={installBusy === 'prepare'}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                    </svg>
+                  </button>
+                </div>
+                {installError && <div className="install-error">{installError}</div>}
                 <div className="modal-actions">
-                  <button className="btn" onClick={closeUrlDialog} disabled={urlBusy === 'fetch'}>取消</button>
-                  <button className="btn btn-primary" onClick={handleUrlFetch} disabled={urlBusy === 'fetch'}>
-                    {urlBusy === 'fetch' ? '下载中…' : '下载'}
+                  <button className="btn" onClick={closeInstall} disabled={installBusy === 'prepare'}>取消</button>
+                  <button className="btn btn-primary" onClick={handlePrepareInstall} disabled={installBusy === 'prepare'}>
+                    {installBusy === 'prepare' ? '安装中…' : '安装'}
                   </button>
                 </div>
               </>
-            ) : urlFetched && (
+            ) : installPicked && (
               <>
-                <div className="url-preview">
-                  <div className="url-row"><span>插件</span><b>{urlFetched.name}</b></div>
-                  <div className="url-row"><span>ID</span><code>{urlFetched.id}</code></div>
-                  <div className="url-row"><span>版本</span><span>v{urlFetched.version}</span></div>
-                  <div className="url-row"><span>权限</span><span>{urlFetched.permissions || '无'}</span></div>
-                  <div className="url-row"><span>大小</span><span>{formatSize(urlFetched.bytes)}</span></div>
+                <div className="install-preview">
+                  <div className="install-row"><span>插件</span><b>{installPicked.name}</b></div>
+                  <div className="install-row"><span>ID</span><code>{installPicked.id}</code></div>
+                  <div className="install-row"><span>版本</span><span>v{installPicked.version}</span></div>
+                  <div className="install-row"><span>权限</span><span>{installPicked.permissions || '无'}</span></div>
+                  <div className="install-row"><span>大小</span><span>{formatSize(installPicked.bytes)}</span></div>
                 </div>
-                {urlError && <div className="url-error">{urlError}</div>}
+                {installError && <div className="install-error">{installError}</div>}
                 <div className="modal-actions">
-                  <button className="btn" onClick={closeUrlDialog} disabled={urlBusy === 'install'}>取消</button>
-                  <button className="btn btn-primary" onClick={handleUrlInstall} disabled={urlBusy === 'install'}>
-                    {urlBusy === 'install' ? '安装中…' : '安装'}
+                  <button className="btn" onClick={closeInstall} disabled={installBusy === 'install'}>取消</button>
+                  <button className="btn btn-primary" onClick={handleConfirmInstall} disabled={installBusy === 'install'}>
+                    {installBusy === 'install' ? '安装中…' : '确认安装'}
                   </button>
                 </div>
               </>

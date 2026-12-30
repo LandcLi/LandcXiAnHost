@@ -197,19 +197,21 @@ $CLI cloud restore --snapshot <prefix>/manifests/<时间>.json   # 恢复指定�
 
 1. 出插件包：`bash ../LandcClientFrame/tooling/pack-plugin.sh ../LandcNote/rust/note-plugin --release`
 2. 启动桌面宿主：`cd host-tauri && npm run tauri:dev`
-3. 右上角「从 zip 安装」→ 选 zip → 权限确认 → 安装；或「从 URL 安装」→ 填 zip 下载地址 → 下载后确认清单 → 安装
+3. 右上角「安装」→ 输入框填本地 zip 路径或 http/https 下载地址（右侧文件夹图标可选本地文件回填）→ 确认清单 → 安装
 4. 插件卡片点「打开」→ 面板里调 `window.host` 协议
 
-### 远程下载安装（D176）
+### 安装插件（D176/D177）
 
-- 「从 URL 安装」只接受 `http` / `https`，下载到系统临时目录（`<tmp>/landc-xian-host-downloads/`）
-  并读出 manifest，界面先显示插件名 / ID / 版本 / 权限 / 大小，确认后才安装并落授权；
-  取消、安装完成或出错都会删掉临时 zip。单包上限 **200 MB**，最多 5 次重定向，连接 10s / 整体 300s 超时。
+- 插件管理页只有一个「安装」按钮，弹窗里是单个输入框：既可填本地 zip 路径，也可填 `http` / `https` 地址；
+  输入框右侧文件夹图标打开系统选文件框，选中路径回填到输入框。回车或点「安装」后先读 manifest，
+  界面显示插件名 / ID / 版本 / 权限 / 大小，点「确认安装」才安装并落授权。
+- 远程地址下载到系统临时目录（`<tmp>/landc-xian-host-downloads/`），取消、安装完成或出错都会删掉临时副本；
+  本地路径只读，不复制、不删除。单包上限 **200 MB**，最多 5 次重定向，连接 10s / 整体 300s 超时。
 - 下载与校验逻辑在 `rust/host-runtime/src/fetch.rs`（不依赖 Tauri）；命令是
-  `host_shell_fetch_plugin_from_url` / `host_shell_install_fetched_plugin` / `host_shell_discard_fetched_plugin`，
-  后两个用一次性 token 换临时文件（前端不能传任意本地路径）。
-- 边界：不验签、不做哈希白名单，只校验「是合法 zip 且 manifest 通过宿主校验」——和「从 zip 安装」同一条信任口径；
-  CLI 的 `install <url>` 未接。
+  `host_shell_pick_plugin_file` / `host_shell_prepare_plugin_install` / `host_shell_install_fetched_plugin` /
+  `host_shell_discard_fetched_plugin`，后两个用一次性 token 换取已就位的包（前端不能传任意本地路径给安装命令）。
+- 边界：不验签、不做哈希白名单，只校验「是合法 zip 且 manifest 通过宿主校验」；
+  本地与远程同一条信任口径（读清单 + 用户确认）；CLI 的 `install` 未接远程地址。
 
 移动端不同路：包要按平台键打（`pack-mobile-plugin.sh`），桌面 zip 里是 `note_plugin.dll`，
 拿到 Android 上第一步就被拒 —— 这也是「两套语言」的代价之一，写在 `host-mobile/README.md`。

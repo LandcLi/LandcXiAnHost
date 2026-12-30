@@ -137,9 +137,9 @@ fn main() {
             commands::host_shell_get_plugin_sidebar_view_html,
             commands::host_shell_sidebar_action,
             commands::host_shell_toolbar_click,
-            commands::host_shell_install_plugin_zip,
             // D176：远程下载安装
-            commands::host_shell_fetch_plugin_from_url,
+            commands::host_shell_pick_plugin_file,
+            commands::host_shell_prepare_plugin_install,
             commands::host_shell_install_fetched_plugin,
             commands::host_shell_discard_fetched_plugin,
             commands::host_shell_get_plugin_consent,

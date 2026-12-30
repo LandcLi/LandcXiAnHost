@@ -296,11 +296,17 @@ pub struct InstallResult {
     pub message: Option<String>,
 }
 
-/// 已下载、待用户确认安装的插件包（D176）：token → 临时 zip 路径，一次有效。
-#[derive(Default)]
-pub struct PendingDownloads(pub Mutex<HashMap<String, PathBuf>>);
+/// 待确认安装的插件包（D176/D177）：值里带 `owned` —— 下载到临时目录的副本
+/// 在安装/放弃时删掉；用户选中的本地文件只读，不能删。
+pub struct PendingPackage {
+    pub path: PathBuf,
+    pub owned: bool,
+}
 
-/// 第一步（下载 + 读清单）的返回值：界面拿它显示确认信息，再决定是否安装。
+#[derive(Default)]
+pub struct PendingDownloads(pub Mutex<HashMap<String, PendingPackage>>);
+
+/// 读清单后的返回值：界面拿它显示确认信息，再决定是否安装。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchedPlugin {
@@ -310,7 +316,7 @@ pub struct FetchedPlugin {
     pub version: String,
     pub permissions: String,
     pub bytes: u64,
-    pub source_url: String,
+    pub source: String,
 }
 
 fn file_path_to_string(fp: &FilePath) -> String {
@@ -319,97 +325,71 @@ fn file_path_to_string(fp: &FilePath) -> String {
         .unwrap_or_else(|| format!("{fp}"))
 }
 
+/// 选一个本地插件包，只返回路径（回填到安装输入框），不安装。
 #[tauri::command]
-pub fn host_shell_install_plugin_zip(
-    app: AppHandle,
-    state: State<'_, Mutex<PluginManager>>,
-) -> InstallResult {
-    // 选择 zip 文件
-    let picked = app
-        .dialog().file()
+pub fn host_shell_pick_plugin_file(app: AppHandle) -> Option<String> {
+    app.dialog()
+        .file()
         .add_filter("插件包", &["zip"])
-        .blocking_pick_file();
-    let Some(path) = picked else {
-        return InstallResult { installed: false, id: None, message: None };
-    };
-    let zip_path = file_path_to_string(&path);
-
-    // 先 peek manifest
-    let manifest = {
-        let mgr = state.lock().unwrap();
-        match mgr.peek_manifest_from_zip(&zip_path) {
-            Ok(m) => m,
-            Err(e) => {
-                show_error(&app, "插件包无效", &e.message);
-                return InstallResult { installed: false, id: None, message: Some(e.message) };
-            }
-        }
-    };
-
-    // 权限确认
-    // 权限展示：优先旧格式（迁移前的原始数组），无则用 core 的摘要
-    let perms = if !manifest.legacy_permissions.is_empty() {
-        manifest.legacy_permissions.join("、")
-    } else {
-        manifest.permissions.summary()
-    };
-    let detail = format!(
-        "插件 ID：{}\n版本：v{}\n所需权限：{}\n来源：{}",
-        manifest.id, manifest.version, perms, zip_path
-    );
-    let confirmed = app
-        .dialog().message(format!("安装「{}」？\n\n{}", manifest.name, detail))
-        .title("安装插件")
-        .buttons(MessageDialogButtons::OkCancel)
-        .kind(MessageDialogKind::Info)
-        .blocking_show();
-    if !confirmed {
-        return InstallResult { installed: false, id: None, message: None };
-    }
-
-    // 真正安装
-    let mgr = state.lock().unwrap();
-    match mgr.install_from_zip(&zip_path) {
-        Ok(m) => {
-            // 用户刚在上面点过「确定」—— 把这次同意落盘。
-            // 不落盘的话，装完立刻打不开：`ensure_loaded` 会按「没记录」
-            // 拒绝加载，用户看到的是「安装成功」紧接着「权限尚未授权」。
-            let mut warn = None;
-            if let Err(e) = mgr.decide_consent(&m.id, true) {
-                show_error(&app, "已安装，但授权记录没写进去", &e.message);
-                warn = Some(format!("安装完成，但授权记录写入失败：{}", e.message));
-            }
-            InstallResult { installed: true, id: Some(m.id), message: warn }
-        }
-        Err(e) => {
-            show_error(&app, "安装失败", &e.message);
-            InstallResult { installed: false, id: None, message: Some(e.message) }
-        }
-    }
+        .blocking_pick_file()
+        .map(|fp| file_path_to_string(&fp))
 }
 
-// ---------- 远程下载安装（D176） ----------
+fn make_token() -> String {
+    format!(
+        "{:x}-{:x}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    )
+}
 
-/// 第一步：按 URL 下载 zip 到临时目录并读 manifest，返回确认信息（不安装）。
-/// 下载在阻塞线程池里跑，不占 IPC / 主线程。
+// ---------- 统一安装入口（D176 下载安装 + D177 合并为单弹窗） ----------
+
+/// 第一步：source 是本地 zip 路径或 http(s) 下载地址。
+/// URL → 下到临时目录（owned=true）；本地路径 → 直接读。只解析清单，不安装。
 #[tauri::command]
-pub async fn host_shell_fetch_plugin_from_url(
-    url: String,
+pub async fn host_shell_prepare_plugin_install(
+    source: String,
     state: State<'_, Mutex<PluginManager>>,
     pending: State<'_, PendingDownloads>,
 ) -> Result<FetchedPlugin, String> {
-    let source_url = url.clone();
-    let dl = tauri::async_runtime::spawn_blocking(move || fetch::download_plugin_zip(&url))
-        .await
-        .map_err(|e| format!("下载任务失败：{e}"))??;
-    let zip_path = dl.path.to_string_lossy().into_owned();
+    let raw = source.trim().trim_matches('"').trim().to_string();
+    if raw.is_empty() {
+        return Err("请输入本地路径或下载地址".into());
+    }
+    let lower = raw.to_ascii_lowercase();
+    let is_url = lower.starts_with("http://") || lower.starts_with("https://");
+    if lower.contains("://") && !is_url {
+        return Err("仅支持本地路径或 http/https 下载地址".into());
+    }
+
+    let (path, owned, bytes) = if is_url {
+        let url = raw.clone();
+        let dl = tauri::async_runtime::spawn_blocking(move || fetch::download_plugin_zip(&url))
+            .await
+            .map_err(|e| format!("下载任务失败：{e}"))??;
+        (dl.path, true, dl.bytes)
+    } else {
+        let p = PathBuf::from(&raw);
+        let meta = fs::metadata(&p).map_err(|_| format!("找不到文件：{raw}"))?;
+        if !meta.is_file() {
+            return Err(format!("不是文件：{raw}"));
+        }
+        (p, false, meta.len())
+    };
+    let zip_path = path.to_string_lossy().into_owned();
 
     let manifest = {
         let mgr = state.lock().unwrap();
         match mgr.peek_manifest_from_zip(&zip_path) {
             Ok(m) => m,
             Err(e) => {
-                let _ = fs::remove_file(&dl.path);
+                if owned {
+                    let _ = fs::remove_file(&path);
+                }
                 return Err(format!("插件包无效：{}", e.message));
             }
         }
@@ -420,22 +400,17 @@ pub async fn host_shell_fetch_plugin_from_url(
         manifest.permissions.summary()
     };
 
-    let token = format!(
-        "{:x}-{:x}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
+    let token = make_token();
     {
-        // 同一时间只保留最近一次下载：旧的临时包直接删掉。
+        // 同一时间只保留最近一次待安装包：旧的临时副本删掉，本地文件不动。
         let mut map = pending.0.lock().unwrap();
         for old in map.values() {
-            let _ = fs::remove_file(old);
+            if old.owned {
+                let _ = fs::remove_file(&old.path);
+            }
         }
         map.clear();
-        map.insert(token.clone(), dl.path.clone());
+        map.insert(token.clone(), PendingPackage { path, owned });
     }
     Ok(FetchedPlugin {
         token,
@@ -443,26 +418,26 @@ pub async fn host_shell_fetch_plugin_from_url(
         name: manifest.name,
         version: manifest.version,
         permissions,
-        bytes: dl.bytes,
-        source_url,
+        bytes,
+        source: raw,
     })
 }
 
-/// 第二步：安装已下载的插件包并落授权记录（界面已让用户确认过清单）。
+/// 第二步：安装待确认的插件包并落授权记录（界面已让用户确认过清单）。
 #[tauri::command]
 pub fn host_shell_install_fetched_plugin(
     token: String,
     state: State<'_, Mutex<PluginManager>>,
     pending: State<'_, PendingDownloads>,
 ) -> InstallResult {
-    let Some(path) = ({ pending.0.lock().unwrap().remove(&token) }) else {
+    let Some(pkg) = ({ pending.0.lock().unwrap().remove(&token) }) else {
         return InstallResult {
             installed: false,
             id: None,
-            message: Some("下载结果已失效，请重新获取".into()),
+            message: Some("待安装的插件包已失效，请重新选择".into()),
         };
     };
-    let zip_path = path.to_string_lossy().into_owned();
+    let zip_path = pkg.path.to_string_lossy().into_owned();
     let result = {
         let mgr = state.lock().unwrap();
         match mgr.install_from_zip(&zip_path) {
@@ -476,19 +451,23 @@ pub fn host_shell_install_fetched_plugin(
             Err(e) => InstallResult { installed: false, id: None, message: Some(e.message) },
         }
     };
-    let _ = fs::remove_file(&path);
+    if pkg.owned {
+        let _ = fs::remove_file(&pkg.path);
+    }
     result
 }
 
-/// 放弃已下载但未确认安装的包（取消/关闭弹窗时调用）。
+/// 放弃待确认安装的包（取消/关闭弹窗时调用）：只删下载的临时副本。
 #[tauri::command]
 pub fn host_shell_discard_fetched_plugin(
     token: String,
     pending: State<'_, PendingDownloads>,
 ) -> bool {
     match pending.0.lock().unwrap().remove(&token) {
-        Some(path) => {
-            let _ = fs::remove_file(&path);
+        Some(pkg) => {
+            if pkg.owned {
+                let _ = fs::remove_file(&pkg.path);
+            }
             true
         }
         None => false,
