@@ -13,6 +13,7 @@
 
 pub mod cloud;
 pub mod embedded_plugins;
+pub mod fetch;
 pub mod host_api;
 pub mod loader;
 pub mod manager;

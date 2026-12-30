@@ -23,7 +23,8 @@ import {
   type CloudSnapshot,
   type CloudRestoreReport,
   type WorkspaceState,
-  type WorkspaceInfo
+  type WorkspaceInfo,
+  type FetchedPlugin
 } from './api'
 import './styles.css'
 
@@ -151,6 +152,14 @@ export default function App() {
   const [wsTrust, setWsTrust] = useState<WorkspaceInfo | null>(null)
   const [wsToast, setWsToast] = useState<{ text: string; kind: 'info' | 'error' | 'success' } | null>(null)
   const wsBtnRef = useRef<HTMLButtonElement | null>(null)
+  // 远程下载安装（D176）：input=填 URL，review=确认下载下来的清单
+  const [urlDialog, setUrlDialog] = useState(false)
+  const [urlStep, setUrlStep] = useState<'input' | 'review'>('input')
+  const [urlInput, setUrlInput] = useState('')
+  const [urlFetched, setUrlFetched] = useState<FetchedPlugin | null>(null)
+  const [urlBusy, setUrlBusy] = useState<'fetch' | 'install' | null>(null)
+  const [urlError, setUrlError] = useState<string | null>(null)
+  const urlInputRef = useRef<HTMLInputElement | null>(null)
 
   const refresh = useCallback(async () => {
     setPlugins(await api.getPlugins())
@@ -359,6 +368,83 @@ export default function App() {
       setMessage({ text: String(e), kind: 'error' })
     } finally {
       setLoading(false)
+    }
+  }
+
+  const closeUrlDialog = () => {
+    if (urlBusy) return
+    if (urlFetched) {
+      api.discardFetchedPlugin(urlFetched.token).catch(() => {})
+      setUrlFetched(null)
+    }
+    setUrlDialog(false)
+    setUrlStep('input')
+    setUrlError(null)
+  }
+
+  // 远程下载弹窗（D176）：Esc 关闭（进行中的下载/安装不允许中途关）
+  useEffect(() => {
+    if (!urlDialog) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeUrlDialog()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [urlDialog, urlBusy, urlFetched])
+
+  const openUrlDialog = () => {
+    setUrlDialog(true)
+    setUrlStep('input')
+    setUrlInput('')
+    setUrlFetched(null)
+    setUrlError(null)
+  }
+
+  const handleUrlFetch = async () => {
+    const url = urlInput.trim()
+    if (!url) {
+      setUrlError('请输入下载地址')
+      return
+    }
+    setUrlBusy('fetch')
+    setUrlError(null)
+    try {
+      const fetched = await api.fetchPluginFromUrl(url)
+      setUrlFetched(fetched)
+      setUrlStep('review')
+    } catch (e) {
+      setUrlError(String(e))
+    } finally {
+      setUrlBusy(null)
+    }
+  }
+
+  const handleUrlInstall = async () => {
+    if (!urlFetched) return
+    const token = urlFetched.token
+    setUrlBusy('install')
+    setUrlError(null)
+    try {
+      const result = await api.installFetchedPlugin(token)
+      if (result.installed) {
+        setUrlFetched(null)
+        setUrlDialog(false)
+        setUrlStep('input')
+        setUrlInput('')
+        setMessage({ text: `已安装插件 ${result.id}`, kind: 'success' })
+        await refresh()
+      } else {
+        // 后端失败时会删掉这份临时包，回到输入步重新下载
+        setUrlFetched(null)
+        setUrlStep('input')
+        setUrlError(result.message ?? '安装失败')
+      }
+    } catch (e) {
+      setUrlFetched(null)
+      setUrlStep('input')
+      setUrlError(String(e))
+    } finally {
+      setUrlBusy(null)
     }
   }
 
@@ -792,7 +878,10 @@ export default function App() {
               <div className="topbar">
                 <h2>插件管理</h2>
                 <div className="topbar-actions">
-                  <button className="btn btn-primary" onClick={handleInstall} disabled={loading}>
+                  <button className="btn" onClick={openUrlDialog} disabled={loading || urlBusy !== null}>
+                    从 URL 安装
+                  </button>
+                  <button className="btn btn-primary" onClick={handleInstall} disabled={loading || urlBusy !== null}>
                     {loading ? '安装中…' : '+ 从 zip 安装'}
                   </button>
                   <button className="btn" onClick={refresh}>刷新</button>
@@ -815,7 +904,7 @@ export default function App() {
                       </svg>
                     </div>
                     <p>还没有安装插件</p>
-                    <p className="hint">点击右上角「从 zip 安装」按钮选择插件包</p>
+                    <p className="hint">点击右上角「从 zip 安装」或「从 URL 安装」</p>
                   </div>
                 ) : (
                   <div className="plugin-grid">
@@ -1069,6 +1158,54 @@ export default function App() {
         )}
         <StatusBar uiState={uiState} onItemClick={handleStatusBarClick} />
       </div>
+
+      {/* 远程下载安装（D176）：填 URL → 下载并读清单 → 确认安装 */}
+      {urlDialog && (
+        <div className="modal-backdrop" onClick={closeUrlDialog}>
+          <div className="modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
+            <div className="modal-title">{urlStep === 'input' ? '从 URL 安装插件' : '确认安装'}</div>
+            {urlStep === 'input' ? (
+              <>
+                <input
+                  ref={urlInputRef}
+                  className="url-input"
+                  type="url"
+                  placeholder="https://example.com/plugin.zip"
+                  value={urlInput}
+                  autoFocus
+                  disabled={urlBusy === 'fetch'}
+                  onChange={e => { setUrlInput(e.target.value); if (urlError) setUrlError(null) }}
+                  onKeyDown={e => { if (e.key === 'Enter' && !urlBusy) handleUrlFetch() }}
+                />
+                {urlError && <div className="url-error">{urlError}</div>}
+                <div className="modal-actions">
+                  <button className="btn" onClick={closeUrlDialog} disabled={urlBusy === 'fetch'}>取消</button>
+                  <button className="btn btn-primary" onClick={handleUrlFetch} disabled={urlBusy === 'fetch'}>
+                    {urlBusy === 'fetch' ? '下载中…' : '下载'}
+                  </button>
+                </div>
+              </>
+            ) : urlFetched && (
+              <>
+                <div className="url-preview">
+                  <div className="url-row"><span>插件</span><b>{urlFetched.name}</b></div>
+                  <div className="url-row"><span>ID</span><code>{urlFetched.id}</code></div>
+                  <div className="url-row"><span>版本</span><span>v{urlFetched.version}</span></div>
+                  <div className="url-row"><span>权限</span><span>{urlFetched.permissions || '无'}</span></div>
+                  <div className="url-row"><span>大小</span><span>{formatSize(urlFetched.bytes)}</span></div>
+                </div>
+                {urlError && <div className="url-error">{urlError}</div>}
+                <div className="modal-actions">
+                  <button className="btn" onClick={closeUrlDialog} disabled={urlBusy === 'install'}>取消</button>
+                  <button className="btn btn-primary" onClick={handleUrlInstall} disabled={urlBusy === 'install'}>
+                    {urlBusy === 'install' ? '安装中…' : '安装'}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 工作空间信任确认（D175）：含 .landc 的目录必须由用户明确信任，项目级配置才允许启用 */}
       {wsTrust && (

@@ -186,6 +186,14 @@ CLI 有同一套 `cloud show|set|test|upload|list|restore`，用于无窗口验�
 `<data_dir>/workspaces.json`），Tauri 命令 `host_workspace_get_state|pick_folder|open|set_trust|close|remove`。
 本轮只做登记与信任：插件数据根 / 权限闸门 / 全局+项目级合并均未动。
 
+### 远程下载安装（D176）
+
+插件管理页工具栏「从 URL 安装」：填 zip 的 http/https 地址 → 下载并读 manifest → 弹窗显示
+插件名 / ID / 版本 / 权限 / 大小 → 确认后安装并落授权。下载在阻塞线程池跑，结果放系统临时目录
+（`<tmp>/landc-xian-host-downloads/`），取消/安装完/出错即删。下载与校验的唯一实现在
+`rust/host-runtime/src/fetch.rs`；命令 `host_shell_fetch_plugin_from_url`（异步，返回清单 + 一次性 token）、
+`host_shell_install_fetched_plugin`、`host_shell_discard_fetched_plugin`。
+
 ### 前端独立构建
 ```bash
 npm install     # 首次：仓库里没有 node_modules，也没有 package-lock

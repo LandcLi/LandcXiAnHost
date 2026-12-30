@@ -7,9 +7,13 @@ use host_runtime::cloud::{
     self, CloudConfigPatch, CloudConfigView, CloudRestoreReport, CloudSnapshot, CloudTestResult,
     CloudUploadReport,
 };
+use host_runtime::fetch;
 use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 #[derive(Debug, Clone, Serialize)]
@@ -292,6 +296,23 @@ pub struct InstallResult {
     pub message: Option<String>,
 }
 
+/// 已下载、待用户确认安装的插件包（D176）：token → 临时 zip 路径，一次有效。
+#[derive(Default)]
+pub struct PendingDownloads(pub Mutex<HashMap<String, PathBuf>>);
+
+/// 第一步（下载 + 读清单）的返回值：界面拿它显示确认信息，再决定是否安装。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchedPlugin {
+    pub token: String,
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub permissions: String,
+    pub bytes: u64,
+    pub source_url: String,
+}
+
 fn file_path_to_string(fp: &FilePath) -> String {
     fp.as_path()
         .map(|p| p.to_string_lossy().into_owned())
@@ -364,6 +385,113 @@ pub fn host_shell_install_plugin_zip(
             show_error(&app, "安装失败", &e.message);
             InstallResult { installed: false, id: None, message: Some(e.message) }
         }
+    }
+}
+
+// ---------- 远程下载安装（D176） ----------
+
+/// 第一步：按 URL 下载 zip 到临时目录并读 manifest，返回确认信息（不安装）。
+/// 下载在阻塞线程池里跑，不占 IPC / 主线程。
+#[tauri::command]
+pub async fn host_shell_fetch_plugin_from_url(
+    url: String,
+    state: State<'_, Mutex<PluginManager>>,
+    pending: State<'_, PendingDownloads>,
+) -> Result<FetchedPlugin, String> {
+    let source_url = url.clone();
+    let dl = tauri::async_runtime::spawn_blocking(move || fetch::download_plugin_zip(&url))
+        .await
+        .map_err(|e| format!("下载任务失败：{e}"))??;
+    let zip_path = dl.path.to_string_lossy().into_owned();
+
+    let manifest = {
+        let mgr = state.lock().unwrap();
+        match mgr.peek_manifest_from_zip(&zip_path) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = fs::remove_file(&dl.path);
+                return Err(format!("插件包无效：{}", e.message));
+            }
+        }
+    };
+    let permissions = if !manifest.legacy_permissions.is_empty() {
+        manifest.legacy_permissions.join("、")
+    } else {
+        manifest.permissions.summary()
+    };
+
+    let token = format!(
+        "{:x}-{:x}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    {
+        // 同一时间只保留最近一次下载：旧的临时包直接删掉。
+        let mut map = pending.0.lock().unwrap();
+        for old in map.values() {
+            let _ = fs::remove_file(old);
+        }
+        map.clear();
+        map.insert(token.clone(), dl.path.clone());
+    }
+    Ok(FetchedPlugin {
+        token,
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        permissions,
+        bytes: dl.bytes,
+        source_url,
+    })
+}
+
+/// 第二步：安装已下载的插件包并落授权记录（界面已让用户确认过清单）。
+#[tauri::command]
+pub fn host_shell_install_fetched_plugin(
+    token: String,
+    state: State<'_, Mutex<PluginManager>>,
+    pending: State<'_, PendingDownloads>,
+) -> InstallResult {
+    let Some(path) = ({ pending.0.lock().unwrap().remove(&token) }) else {
+        return InstallResult {
+            installed: false,
+            id: None,
+            message: Some("下载结果已失效，请重新获取".into()),
+        };
+    };
+    let zip_path = path.to_string_lossy().into_owned();
+    let result = {
+        let mgr = state.lock().unwrap();
+        match mgr.install_from_zip(&zip_path) {
+            Ok(m) => {
+                let mut warn = None;
+                if let Err(e) = mgr.decide_consent(&m.id, true) {
+                    warn = Some(format!("安装完成，但授权记录写入失败：{}", e.message));
+                }
+                InstallResult { installed: true, id: Some(m.id), message: warn }
+            }
+            Err(e) => InstallResult { installed: false, id: None, message: Some(e.message) },
+        }
+    };
+    let _ = fs::remove_file(&path);
+    result
+}
+
+/// 放弃已下载但未确认安装的包（取消/关闭弹窗时调用）。
+#[tauri::command]
+pub fn host_shell_discard_fetched_plugin(
+    token: String,
+    pending: State<'_, PendingDownloads>,
+) -> bool {
+    match pending.0.lock().unwrap().remove(&token) {
+        Some(path) => {
+            let _ = fs::remove_file(&path);
+            true
+        }
+        None => false,
     }
 }
 

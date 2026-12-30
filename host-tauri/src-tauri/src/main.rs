@@ -74,6 +74,8 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        // D176：远程下载待确认的插件包（token → 临时 zip）
+        .manage(commands::PendingDownloads::default())
         // plugin:// 自定义协议：安全加载插件 webui 静态资源
         .register_uri_scheme_protocol("plugin", protocol::handler())
         .setup(move |app| {
@@ -136,6 +138,10 @@ fn main() {
             commands::host_shell_sidebar_action,
             commands::host_shell_toolbar_click,
             commands::host_shell_install_plugin_zip,
+            // D176：远程下载安装
+            commands::host_shell_fetch_plugin_from_url,
+            commands::host_shell_install_fetched_plugin,
+            commands::host_shell_discard_fetched_plugin,
             commands::host_shell_get_plugin_consent,
             commands::host_shell_set_plugin_consent,
             commands::host_shell_open_plugin,

@@ -197,8 +197,19 @@ $CLI cloud restore --snapshot <prefix>/manifests/<时间>.json   # 恢复指定�
 
 1. 出插件包：`bash ../LandcClientFrame/tooling/pack-plugin.sh ../LandcNote/rust/note-plugin --release`
 2. 启动桌面宿主：`cd host-tauri && npm run tauri:dev`
-3. 右上角「从 zip 安装」→ 选 zip → 权限确认 → 安装
+3. 右上角「从 zip 安装」→ 选 zip → 权限确认 → 安装；或「从 URL 安装」→ 填 zip 下载地址 → 下载后确认清单 → 安装
 4. 插件卡片点「打开」→ 面板里调 `window.host` 协议
+
+### 远程下载安装（D176）
+
+- 「从 URL 安装」只接受 `http` / `https`，下载到系统临时目录（`<tmp>/landc-xian-host-downloads/`）
+  并读出 manifest，界面先显示插件名 / ID / 版本 / 权限 / 大小，确认后才安装并落授权；
+  取消、安装完成或出错都会删掉临时 zip。单包上限 **200 MB**，最多 5 次重定向，连接 10s / 整体 300s 超时。
+- 下载与校验逻辑在 `rust/host-runtime/src/fetch.rs`（不依赖 Tauri）；命令是
+  `host_shell_fetch_plugin_from_url` / `host_shell_install_fetched_plugin` / `host_shell_discard_fetched_plugin`，
+  后两个用一次性 token 换临时文件（前端不能传任意本地路径）。
+- 边界：不验签、不做哈希白名单，只校验「是合法 zip 且 manifest 通过宿主校验」——和「从 zip 安装」同一条信任口径；
+  CLI 的 `install <url>` 未接。
 
 移动端不同路：包要按平台键打（`pack-mobile-plugin.sh`），桌面 zip 里是 `note_plugin.dll`，
 拿到 Android 上第一步就被拒 —— 这也是「两套语言」的代价之一，写在 `host-mobile/README.md`。

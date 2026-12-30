@@ -298,6 +298,17 @@ export interface InstallResult {
   message?: string
 }
 
+/** 远程下载第一步（D176）：zip 已下到临时目录、manifest 已读出，等用户确认再安装 */
+export interface FetchedPlugin {
+  token: string
+  id: string
+  name: string
+  version: string
+  permissions: string
+  bytes: number
+  sourceUrl: string
+}
+
 /**
  * 授权状态（与 Rust 的 ConsentResult 对齐）。
  *
@@ -366,6 +377,15 @@ export const api = {
   toolbarClick: (pluginId: string, buttonId: string): Promise<unknown> =>
     invoke('host_shell_toolbar_click', { pluginId, buttonId }),
   installPluginZip: (): Promise<InstallResult> => invoke('host_shell_install_plugin_zip'),
+  /** 远程下载（D176）：按 URL 拉 zip 到临时目录并解析 manifest，不安装 */
+  fetchPluginFromUrl: (url: string): Promise<FetchedPlugin> =>
+    invoke('host_shell_fetch_plugin_from_url', { url }),
+  /** 安装上一步下载的包（token 一次有效；用户已在界面上确认清单） */
+  installFetchedPlugin: (token: string): Promise<InstallResult> =>
+    invoke('host_shell_install_fetched_plugin', { token }),
+  /** 放弃已下载未安装的包（删临时文件） */
+  discardFetchedPlugin: (token: string): Promise<boolean> =>
+    invoke('host_shell_discard_fetched_plugin', { token }),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
   /** `force=true` 才无视依赖者；默认走安全那条（有依赖者会被后端拒掉并弹错） */
   uninstallPlugin: (id: string, force?: boolean): Promise<boolean> =>
