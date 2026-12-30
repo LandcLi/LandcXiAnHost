@@ -27,18 +27,25 @@ LandcXiAnHost/
 │   ├── host-cli/              命令行：插件纳管（list/info/install/uninstall/enable/consent/invoke/cloud）
 │   ├── host-mobile-core/      把核心包成 C ABI（xianhost_* 导出），供 dart:ffi
 │   └── minimal-plugin/        3 个符号的最小插件（测试夹具，含 relay 透传）
+├── host-app/                  应用壳（D152）：把一个插件编成它自己的桌面应用（见 host-app/README.md）
 ├── host-tauri/                桌面端：Tauri 2 + Rust + React（见其 README）
 │   ├── src/                   TS 外壳：App.tsx / api.ts / styles.css
 │   └── src-tauri/src/         Rust 主进程：main / commands / window / protocol
 │                              （manager 等已搬到 rust/host-runtime，这里只剩转发层）
 ├── host-mobile/               移动端：Dart/Flutter（见 host-mobile/README.md）
 │   ├── runtime/               Dart 侧：加载核心、把 host_call 落到 Dart
-│   └── app/                   Flutter 壳：open/install/load/invoke/日志
+│   ├── app/                   Flutter 壳：open/install/load/invoke/日志
+│   └── evidence/              真机 / 模拟器验证存档（截图与日志，只读）
 └── tooling/                   构建与自测：check-desktop-host / check-mobile-host / build-apk / build-artifacts
 ```
 
+`rust/` 里另有两个测试夹具：`host-plugin-e2e/`（第三方 `.dll` 端到端）与 `perm-probe/`（权限探针插件）。
+
 **插件源码不在本仓**（`plugins/` 在 24e4928 已删）：插件住在各自的产品仓，
 例如 `../LandcNote/rust/note-plugin`、`../LandcClientPlugins/LandcMcpManager`。
+
+生成物不入库、也不留在顶层：`host-tauri/dist`、`host-tauri/node_modules`、`host-app/dist|gen`、
+各 Cargo `target/`、Flutter `build/`；根目录不再有 `dist/` `out/` `target/`（打包脚本按需重新生成）。
 
 ## 关键设计
 
@@ -53,18 +60,21 @@ LandcXiAnHost/
 
 ## 环境要求
 
-- 桌面：Node 20+、pnpm 10+、Rust 1.77+（Windows 需 MSVC 链接器）、WebView2 运行时
+- 桌面：Node 20+（自带 npm）、Rust 1.77+（Windows 需 MSVC 链接器）、WebView2 运行时
 - 移动：Flutter SDK + Android NDK（交叉编 `.so`，见 `host-mobile/README.md`）
 
 ## 常用命令
 
 ```bash
-pnpm install                    # 安装依赖（首次）
+cd host-tauri && npm install    # 安装依赖（首次）
 
-# 桌面
-pnpm dev                        # 开发模式（HMR，弹 GUI 窗口）
-pnpm build:web                  # 只出前端 dist（webview 里那份界面）
-pnpm e2e                        # 无头自测：不开 GUI，跑完整链路
+# 桌面（以下两条在 host-tauri/ 目录）
+npm run tauri:dev               # 开发模式（HMR，弹 GUI 窗口）
+npm run build                   # 只出前端 dist（webview 里那份界面）
+
+# 以下回到仓库根目录
+# 一条命令自检（Rust 全量 + 壳单测 + 50 条无头 e2e）
+bash tooling/check-desktop-host.sh
 
 # 桌面两种产物（插件包 / 插件自己的应用）—— 构建规则在契约仓
 bash ../LandcClientFrame/tooling/build-artifacts.sh ../LandcNote/rust/note-plugin --release
@@ -74,7 +84,7 @@ bash tooling/check-mobile-host.sh   # Rust + Dart 全链路
 bash tooling/build-apk.sh           # 交叉编 .so → 打 APK
 ```
 
-> 注意：在 WorkBuddy 沙箱中启动 GUI 进程会被杀（exit code -805306369），需在独立 PowerShell 运行 `pnpm dev`。
+> 注意：在 WorkBuddy 沙箱中启动 GUI 进程会被杀（exit code -805306369），需在独立 PowerShell 运行 `npm run tauri:dev`（host-tauri 目录下）。
 
 ## 命令行：插件纳管（`rust/host-cli`）
 
@@ -186,7 +196,7 @@ $CLI cloud restore --snapshot <prefix>/manifests/<时间>.json   # 恢复指定�
 ## 试用一条插件
 
 1. 出插件包：`bash ../LandcClientFrame/tooling/pack-plugin.sh ../LandcNote/rust/note-plugin --release`
-2. `pnpm dev` 启动桌面宿主
+2. 启动桌面宿主：`cd host-tauri && npm run tauri:dev`
 3. 右上角「从 zip 安装」→ 选 zip → 权限确认 → 安装
 4. 插件卡片点「打开」→ 面板里调 `window.host` 协议
 

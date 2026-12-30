@@ -6,8 +6,6 @@ dist/
 
 # ===== Rust / Cargo =====
 target/
-# 插件 rust-core 是 lib crate，不 commit Cargo.lock；宿主 host-tauri/src-tauri/Cargo.lock 保留
-plugins/*/rust-core/Cargo.lock
 
 # ===== Dart / Flutter =====
 # .so 由 tooling/build-android-libs.sh 生成，不进库
@@ -18,12 +16,6 @@ build/
 
 # ===== Tauri =====
 host-tauri/src-tauri/gen/
-
-# ===== 插件打包产物 =====
-plugins/*/native/*.dll
-plugins/*/native/*.so
-plugins/*/native/*.dylib
-plugins/*/native/*.node
 
 # ===== 日志 / 临时文件 =====
 *.log

@@ -42,21 +42,18 @@ host-tauri/
 
 ### 前置要求
 - Rust 1.77+（`rustup default stable`）
-- Node.js 20+
-- pnpm 10+
+- Node.js 20+（自带 npm）
 - Windows: WebView2 运行时（Win11 自带，Win10 随 Edge 更新）
 
 ### 安装依赖
 ```bash
 cd host-tauri
-pnpm install
+npm install
 ```
 
 ### 开发模式（启动 GUI 窗口）
 ```bash
-pnpm tauri:dev
-# 或从根目录：
-# pnpm dev:tauri
+npm run tauri:dev
 ```
 
 ### 无头自测（不建窗口，验宿主契约）
