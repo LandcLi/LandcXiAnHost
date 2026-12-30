@@ -1700,16 +1700,6 @@ body {
   word-break: break-all;
   line-height: 1.45;
 }
-.ws-menu-note {
-  margin-top: 4px;
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.5;
-}
-.ws-menu-foot {
-  padding: 2px 8px 4px;
-  border-top: 0;
-}
 .ws-trust-inline {
   margin-top: 6px;
   padding: 3px 8px;
@@ -1795,11 +1785,6 @@ body {
   background: color-mix(in srgb, var(--danger) 14%, var(--panel));
   color: var(--danger-text);
 }
-.ws-menu-empty {
-  padding: 6px 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
 .ws-menu-action {
   display: block;
   width: 100%;
@@ -1835,21 +1820,6 @@ body {
 .ws-modal-title {
   font-size: 15px;
   font-weight: 600;
-}
-.ws-modal-text {
-  margin-top: 8px;
-  font-size: 13px;
-  color: var(--muted);
-  line-height: 1.65;
-}
-.ws-modal-text code {
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--bg);
-  border: 1px solid var(--line);
-  font-family: 'SF Mono', 'Consolas', 'Menlo', monospace;
-  font-size: 12px;
-  color: var(--text);
 }
 .ws-modal-path {
   margin-top: 10px;

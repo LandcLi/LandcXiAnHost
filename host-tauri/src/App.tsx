@@ -608,7 +608,7 @@ export default function App() {
             className="ws-current-btn"
             aria-haspopup="menu"
             aria-expanded={wsMenuOpen}
-            title={wsState?.active ? wsState.active.root : '未打开工作空间（使用全局数据）'}
+            title={wsState?.active ? wsState.active.root : undefined}
             onClick={toggleWsMenu}
           >
             <span className="ws-current-icon" aria-hidden="true">
@@ -657,12 +657,11 @@ export default function App() {
                 <div className="ws-menu-current-row">
                   <span className="ws-menu-name">全局</span>
                 </div>
-                <div className="ws-menu-note">未打开工作空间，使用全局数据</div>
               </div>
             )}
-            <div className="ws-menu-sep" />
-            {wsState.workspaces.length > 0 ? (
+            {wsState.workspaces.length > 0 && (
               <>
+                <div className="ws-menu-sep" />
                 <div className="ws-menu-section-title">最近工作空间</div>
                 {wsState.workspaces.map(w => {
                   const isActive = wsState.active?.id === w.id
@@ -688,8 +687,6 @@ export default function App() {
                   )
                 })}
               </>
-            ) : (
-              <div className="ws-menu-empty">还没有打开过工作空间</div>
             )}
             <div className="ws-menu-sep" />
             <button className="ws-menu-action" role="menuitem" onClick={handlePickWorkspace}>
@@ -700,9 +697,6 @@ export default function App() {
                 关闭当前工作空间
               </button>
             )}
-            <div className="ws-menu-note ws-menu-foot">
-              工作空间是项目级目录；项目级 MCP / 技能接入将在后续版本开放。
-            </div>
           </div>
         )}
         <nav className="sidebar-nav">
@@ -1081,11 +1075,6 @@ export default function App() {
         <div className="ws-modal-backdrop" onClick={() => setWsTrust(null)}>
           <div className="ws-modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
             <div className="ws-modal-title">信任此工作空间？</div>
-            <div className="ws-modal-text">
-              {'该目录包含 '}
-              <code>.landc</code>
-              {' 项目配置。信任后才会启用项目级配置（如 MCP 服务器、技能）；不信任也可以继续使用，但项目级配置保持关闭。'}
-            </div>
             <div className="ws-modal-path">{wsTrust.root}</div>
             <div className="ws-modal-actions">
               <button className="btn" onClick={() => setWsTrust(null)}>暂不信任</button>
