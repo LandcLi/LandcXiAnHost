@@ -120,6 +120,25 @@ function pluginMonogram(name: string): string {
   return base.slice(0, 1).toUpperCase()
 }
 
+// 版本比较（D178）：与后端 semver_gte 同口径（三段数字，预发布后缀不参与）。
+// 只用于界面判断「这是更新还是重装」——降级拒绝的判定在 host-core，不在这里。
+function semverCompare(a: string, b: string): number {
+  const parts = (s: string) => s.split('-')[0].split('.').map(x => parseInt(x, 10) || 0)
+  const pa = parts(a)
+  const pb = parts(b)
+  for (let i = 0; i < 3; i++) {
+    const x = pa[i] ?? 0
+    const y = pb[i] ?? 0
+    if (x !== y) return x > y ? 1 : -1
+  }
+  return 0
+}
+
+// 待确认的包是不是一次「更新」：同 id 已装有旧版本，且待装版本更高（D178）
+function isUpdatePackage(p: FetchedPlugin | null): boolean {
+  return !!p?.previous && semverCompare(p.version, p.previous.version) > 0
+}
+
 export default function App() {
   const [plugins, setPlugins] = useState<PluginSummary[]>([])
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null)
@@ -159,6 +178,8 @@ export default function App() {
   const [installBusy, setInstallBusy] = useState<'prepare' | 'install' | null>(null)
   const [installError, setInstallError] = useState<string | null>(null)
   const installInputRef = useRef<HTMLInputElement | null>(null)
+  // 正在检查更新的插件 id（D178）：防止连点触发两次下载
+  const [checkingUpdateId, setCheckingUpdateId] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     setPlugins(await api.getPlugins())
@@ -413,9 +434,34 @@ export default function App() {
     }
   }
 
+  // 插件被卸载 / 覆盖安装（更新）后，它的嵌入标签必须撤掉（D178）：
+  // 旧 iframe 要么指向已删目录，要么还是升级前那份 HTML，而后端实例已被停掉。
+  // 卸载与更新共用这一份，避免两处各写一遍切邻居的逻辑。
+  const dropPluginTab = (id: string) => {
+    const idx = tabs.findIndex(t => t.pluginId === id)
+    if (idx < 0) return
+    const next = tabs.filter(t => t.pluginId !== id)
+    setTabs(next)
+    if (view.mode === 'embed' && view.pluginId === id) {
+      const neighbor = next[idx] ?? next[idx - 1] ?? null
+      if (neighbor) {
+        setActiveTab(neighbor.pluginId)
+        setView({ mode: 'embed', pluginId: neighbor.pluginId })
+      } else {
+        setActiveTab(null)
+        setView({ mode: 'list' })
+      }
+    } else if (activeTab === id) {
+      setActiveTab(null)
+    }
+  }
+
   const handleConfirmInstall = async () => {
     if (!installPicked) return
     const token = installPicked.token
+    const pkg = installPicked
+    const updating = isUpdatePackage(pkg)
+    const fromVersion = pkg.previous?.version
     setInstallBusy('install')
     setInstallError(null)
     try {
@@ -425,8 +471,18 @@ export default function App() {
         setInstallOpen(false)
         setInstallStep('input')
         setInstallSource('')
-        setMessage({ text: `已安装插件 ${result.id}`, kind: 'success' })
+        // 覆盖安装（更新 / 重装 / 同 id）：旧实例已被后端停掉，旧标签不能留
+        if (pkg.previous) dropPluginTab(pkg.id)
+        setMessage({
+          text: updating && fromVersion
+            ? `已更新 ${pkg.name} v${fromVersion} → v${pkg.version}`
+            : `已安装插件 ${result.id}`,
+          kind: 'success'
+        })
         await refresh()
+        if (pkg.previous && view.mode === 'detail' && view.pluginId === pkg.id) {
+          reloadDetail(pkg.id)
+        }
       } else {
         // 后端失败时会删掉这份包（本地文件不动），回到输入步
         setInstallPicked(null)
@@ -439,6 +495,32 @@ export default function App() {
       setInstallError(String(e))
     } finally {
       setInstallBusy(null)
+    }
+  }
+
+  // 「检查更新」（D178）：按 manifest.updateUrl 下载最新包比版本；
+  // 有新版直接进「更新插件」确认框（复用安装流程），否则给一句结论。
+  const handleCheckUpdate = async (id: string) => {
+    if (checkingUpdateId) return
+    setMessage(null)
+    setCheckingUpdateId(id)
+    try {
+      const r = await api.checkPluginUpdate(id)
+      if (r.hasUpdate && r.package) {
+        setInstallPicked(r.package)
+        setInstallSource(r.package.source)
+        setInstallError(null)
+        setInstallStep('review')
+        setInstallOpen(true)
+      } else if (r.reason === '已是最新版本') {
+        setMessage({ text: `${r.name} 已是最新版本（v${r.installedVersion}）`, kind: 'success' })
+      } else {
+        setMessage({ text: `${r.name}：${r.reason ?? '没有可用更新'}`, kind: 'info' })
+      }
+    } catch (e) {
+      setMessage({ text: `检查更新失败：${e}`, kind: 'error' })
+    } finally {
+      setCheckingUpdateId(null)
     }
   }
 
@@ -549,23 +631,7 @@ export default function App() {
         setMessage({ text: '已卸载', kind: 'success' })
         await refresh()
         // 卸载的插件若开着标签，标签一并撤掉；当前正在看它则切到邻居或列表
-        const idx = tabs.findIndex(t => t.pluginId === id)
-        if (idx >= 0) {
-          const next = tabs.filter(t => t.pluginId !== id)
-          setTabs(next)
-          if (view.mode === 'embed' && view.pluginId === id) {
-            const neighbor = next[idx] ?? next[idx - 1] ?? null
-            if (neighbor) {
-              setActiveTab(neighbor.pluginId)
-              setView({ mode: 'embed', pluginId: neighbor.pluginId })
-            } else {
-              setActiveTab(null)
-              setView({ mode: 'list' })
-            }
-          } else if (activeTab === id) {
-            setActiveTab(null)
-          }
-        }
+        dropPluginTab(id)
         if (view.mode === 'detail' && view.pluginId === id) {
           setView({ mode: 'list' })
           setDetail(null)
@@ -964,6 +1030,17 @@ export default function App() {
                                   </button>
                                   <button
                                     role="menuitem"
+                                    disabled={!p.manifest.updateUrl || checkingUpdateId === p.manifest.id}
+                                    title={p.manifest.updateUrl ? undefined : '该插件未声明更新地址（updateUrl）'}
+                                    onClick={() => {
+                                      setMenuFor(null)
+                                      if (p.manifest.updateUrl) handleCheckUpdate(p.manifest.id)
+                                    }}
+                                  >
+                                    检查更新
+                                  </button>
+                                  <button
+                                    role="menuitem"
                                     onClick={() => {
                                       setMenuFor(null)
                                       handleShowDetail(p.manifest.id)
@@ -1154,7 +1231,9 @@ export default function App() {
       {installOpen && (
         <div className="modal-backdrop" onClick={closeInstall}>
           <div className="modal" role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
-            <div className="modal-title">{installStep === 'input' ? '安装插件' : '确认安装'}</div>
+            <div className="modal-title">
+              {installStep === 'input' ? '安装插件' : isUpdatePackage(installPicked) ? '更新插件' : '确认安装'}
+            </div>
             {installStep === 'input' ? (
               <>
                 <div className="install-source-row">
@@ -1195,15 +1274,46 @@ export default function App() {
                 <div className="install-preview">
                   <div className="install-row"><span>插件</span><b>{installPicked.name}</b></div>
                   <div className="install-row"><span>ID</span><code>{installPicked.id}</code></div>
-                  <div className="install-row"><span>版本</span><span>v{installPicked.version}</span></div>
+                  <div className="install-row">
+                    <span>版本</span>
+                    {installPicked.previous ? (
+                      <span className="install-version-change">
+                        v{installPicked.previous.version}
+                        <span className="install-version-arrow" aria-hidden="true">→</span>
+                        v{installPicked.version}
+                      </span>
+                    ) : (
+                      <span>v{installPicked.version}</span>
+                    )}
+                  </div>
                   <div className="install-row"><span>权限</span><span>{installPicked.permissions || '无'}</span></div>
                   <div className="install-row"><span>大小</span><span>{formatSize(installPicked.bytes)}</span></div>
                 </div>
+                {installPicked.previous && (
+                  <div className="install-diff">
+                    {installPicked.previous.addedPermissions.length > 0 && (
+                      <div className="install-diff-line install-diff-added">
+                        新增权限：{installPicked.previous.addedPermissions.join('、')}
+                      </div>
+                    )}
+                    {installPicked.previous.removedPermissions.length > 0 && (
+                      <div className="install-diff-line install-diff-removed">
+                        移除权限：{installPicked.previous.removedPermissions.join('、')}
+                      </div>
+                    )}
+                    {installPicked.previous.addedPermissions.length === 0 &&
+                      installPicked.previous.removedPermissions.length === 0 && (
+                        <div className="install-diff-line install-diff-same">权限无变化</div>
+                      )}
+                  </div>
+                )}
                 {installError && <div className="install-error">{installError}</div>}
                 <div className="modal-actions">
                   <button className="btn" onClick={closeInstall} disabled={installBusy === 'install'}>取消</button>
                   <button className="btn btn-primary" onClick={handleConfirmInstall} disabled={installBusy === 'install'}>
-                    {installBusy === 'install' ? '安装中…' : '确认安装'}
+                    {installBusy === 'install'
+                      ? (isUpdatePackage(installPicked) ? '更新中…' : '安装中…')
+                      : (isUpdatePackage(installPicked) ? '确认更新' : '确认安装')}
                   </button>
                 </div>
               </>

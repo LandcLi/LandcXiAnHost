@@ -424,6 +424,12 @@ impl PluginManager {
         result
     }
 
+    /// 这个 id 是不是编译进 exe 的内嵌插件（D178：检查更新要提前拦住 ——
+    /// 内嵌插件的代码在二进制里，下载同 id 的新包装上也不会生效）。
+    pub fn is_embedded(&self, id: &str) -> bool {
+        host_core::embedded::find(&self.embedded, id).is_some()
+    }
+
     pub fn get_manifest(&self, id: &str) -> Result<PluginManifest, ManifestError> {
         let path = self.plugin_dir(id).join("manifest.json");
         if !path.exists() {

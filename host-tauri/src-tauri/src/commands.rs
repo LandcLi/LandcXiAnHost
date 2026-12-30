@@ -306,6 +306,19 @@ pub struct PendingPackage {
 #[derive(Default)]
 pub struct PendingDownloads(pub Mutex<HashMap<String, PendingPackage>>);
 
+/// 已装同 id 的旧版本信息（D178）：更新确认框拿它显示 `v旧 → v新` 与权限增删。
+///
+/// **不参与**安装决策（降级拒绝在 `host-core::install` 里判）；这里只负责
+/// 把「用户即将改掉的旧东西」摆到确认框里 —— 没有它，权限变宽的升级看起来
+/// 和第一次安装一样。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviousVersion {
+    pub version: String,
+    pub added_permissions: Vec<String>,
+    pub removed_permissions: Vec<String>,
+}
+
 /// 读清单后的返回值：界面拿它显示确认信息，再决定是否安装。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -317,6 +330,22 @@ pub struct FetchedPlugin {
     pub permissions: String,
     pub bytes: u64,
     pub source: String,
+    /// 已装过同 id 时带旧版本与权限差异；首次安装为 None
+    pub previous: Option<PreviousVersion>,
+}
+
+/// 「检查更新」的结果（D178）。`hasUpdate=true` 时 `package` 里带着待确认的
+/// 新包 token（一次性，取消即删临时副本）；否则 `reason` 说明为什么没更新。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheck {
+    pub has_update: bool,
+    pub id: String,
+    pub name: String,
+    pub installed_version: String,
+    pub latest_version: String,
+    pub package: Option<FetchedPlugin>,
+    pub reason: Option<String>,
 }
 
 fn file_path_to_string(fp: &FilePath) -> String {
@@ -346,7 +375,50 @@ fn make_token() -> String {
     )
 }
 
-// ---------- 统一安装入口（D176 下载安装 + D177 合并为单弹窗） ----------
+// ---------- 统一安装 / 更新入口（D176 下载安装 + D177 合并为单弹窗 + D178 检查更新） ----------
+
+/// 把待确认的包放进 pending（返回一次性 token）。同一时间只留最近一个：
+/// 旧的临时副本删掉；本地文件只读，不动。
+fn hold_pending(pending: &PendingDownloads, path: PathBuf, owned: bool) -> String {
+    let token = make_token();
+    let mut map = pending.0.lock().unwrap();
+    for old in map.values() {
+        if old.owned {
+            let _ = fs::remove_file(&old.path);
+        }
+    }
+    map.clear();
+    map.insert(token.clone(), PendingPackage { path, owned });
+    token
+}
+
+/// 权限摘要（确认框用）：旧数组格式原样列出，结构化权限走 core 的分组摘要。
+fn permissions_summary(m: &host_core::manifest::PluginManifest) -> String {
+    if !m.legacy_permissions.is_empty() {
+        m.legacy_permissions.join("、")
+    } else {
+        m.permissions.summary()
+    }
+}
+
+/// 已装同 id 的旧版本 + 权限差异（没有已装过则 None）。
+fn previous_of(mgr: &PluginManager, incoming: &host_core::manifest::PluginManifest) -> Option<PreviousVersion> {
+    let old = mgr.get_manifest(&incoming.id).ok()?;
+    let (added, removed) = host_core::grant::permission_diff(&old.permissions, &incoming.permissions);
+    Some(PreviousVersion {
+        version: old.version,
+        added_permissions: added,
+        removed_permissions: removed,
+    })
+}
+
+/// 「候选版本比已装更新」= 候选 >= 已装 且 已装不 >= 候选。
+/// `semver_gte` 是偏序（预发布后缀不参与），与 `host-core::install` 拒绝降级
+/// 用的是同一套比较 —— 不能一边说「更新」、另一边说「降级拒绝」。
+fn is_newer(candidate: &str, installed: &str) -> bool {
+    host_core::manifest::semver_gte(candidate, installed)
+        && !host_core::manifest::semver_gte(installed, candidate)
+}
 
 /// 第一步：source 是本地 zip 路径或 http(s) 下载地址。
 /// URL → 下到临时目录（owned=true）；本地路径 → 直接读。只解析清单，不安装。
@@ -382,10 +454,13 @@ pub async fn host_shell_prepare_plugin_install(
     };
     let zip_path = path.to_string_lossy().into_owned();
 
-    let manifest = {
+    let (manifest, previous) = {
         let mgr = state.lock().unwrap();
         match mgr.peek_manifest_from_zip(&zip_path) {
-            Ok(m) => m,
+            Ok(m) => {
+                let prev = previous_of(&mgr, &m);
+                (m, prev)
+            }
             Err(e) => {
                 if owned {
                     let _ = fs::remove_file(&path);
@@ -394,24 +469,8 @@ pub async fn host_shell_prepare_plugin_install(
             }
         }
     };
-    let permissions = if !manifest.legacy_permissions.is_empty() {
-        manifest.legacy_permissions.join("、")
-    } else {
-        manifest.permissions.summary()
-    };
-
-    let token = make_token();
-    {
-        // 同一时间只保留最近一次待安装包：旧的临时副本删掉，本地文件不动。
-        let mut map = pending.0.lock().unwrap();
-        for old in map.values() {
-            if old.owned {
-                let _ = fs::remove_file(&old.path);
-            }
-        }
-        map.clear();
-        map.insert(token.clone(), PendingPackage { path, owned });
-    }
+    let permissions = permissions_summary(&manifest);
+    let token = hold_pending(&pending, path, owned);
     Ok(FetchedPlugin {
         token,
         id: manifest.id,
@@ -420,6 +479,7 @@ pub async fn host_shell_prepare_plugin_install(
         permissions,
         bytes,
         source: raw,
+        previous,
     })
 }
 
@@ -472,6 +532,95 @@ pub fn host_shell_discard_fetched_plugin(
         }
         None => false,
     }
+}
+
+/// 检查已装插件有没有新版（D178）。更新源 = manifest 的 `updateUrl`（http/https，指向最新 zip）。
+///
+/// 判定顺序：已装 → 非内嵌 → 有 updateUrl → 下载 → 读包内 manifest → id 必须一致 →
+/// 版本更高才算更新。**只有确实有更新才占 pending 槽位**（token 交给确认框，
+/// 取消即删临时副本）；没更新 / 出错当场删掉刚下的包。
+#[tauri::command]
+pub async fn host_shell_check_plugin_update(
+    id: String,
+    state: State<'_, Mutex<PluginManager>>,
+    pending: State<'_, PendingDownloads>,
+) -> Result<UpdateCheck, String> {
+    let (installed_version, name, update_url) = {
+        let mgr = state.lock().unwrap();
+        let m = mgr.get_manifest(&id).map_err(|e| e.message)?;
+        if mgr.is_embedded(&id) {
+            return Err("内嵌插件随宿主构建更新，不能通过插件包更新".into());
+        }
+        let url = m
+            .update_url
+            .clone()
+            .ok_or_else(|| "该插件未声明更新地址（updateUrl）".to_string())?;
+        (m.version, m.name, url)
+    };
+
+    let download_url = update_url.clone();
+    let dl = tauri::async_runtime::spawn_blocking(move || fetch::download_plugin_zip(&download_url))
+        .await
+        .map_err(|e| format!("下载任务失败：{e}"))??;
+    let zip_path = dl.path.to_string_lossy().into_owned();
+
+    let manifest = {
+        let mgr = state.lock().unwrap();
+        match mgr.peek_manifest_from_zip(&zip_path) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = fs::remove_file(&dl.path);
+                return Err(format!("更新包无效：{}", e.message));
+            }
+        }
+    };
+    if manifest.id != id {
+        let _ = fs::remove_file(&dl.path);
+        return Err(format!("更新地址返回的是另一个插件（{}），已放弃", manifest.id));
+    }
+
+    if !is_newer(&manifest.version, &installed_version) {
+        let _ = fs::remove_file(&dl.path);
+        let reason = if is_newer(&installed_version, &manifest.version) {
+            format!("更新源版本 v{} 低于已装版本 v{}，不更新", manifest.version, installed_version)
+        } else {
+            "已是最新版本".to_string()
+        };
+        return Ok(UpdateCheck {
+            has_update: false,
+            id,
+            name,
+            installed_version,
+            latest_version: manifest.version,
+            package: None,
+            reason: Some(reason),
+        });
+    }
+
+    let previous = {
+        let mgr = state.lock().unwrap();
+        previous_of(&mgr, &manifest)
+    };
+    let permissions = permissions_summary(&manifest);
+    let token = hold_pending(&pending, dl.path, true);
+    Ok(UpdateCheck {
+        has_update: true,
+        id: manifest.id.clone(),
+        name: manifest.name.clone(),
+        installed_version,
+        latest_version: manifest.version.clone(),
+        package: Some(FetchedPlugin {
+            token,
+            id: manifest.id,
+            name: manifest.name,
+            version: manifest.version,
+            permissions,
+            bytes: dl.bytes,
+            source: update_url,
+            previous,
+        }),
+        reason: None,
+    })
 }
 
 /// 授权状态。`state` 是字符串而不是枚举：前端只做分支渲染，
@@ -1435,5 +1584,24 @@ mod uninstall_prompt_tests {
         let deps = vec!["a.one".to_string(), "b.two".to_string()];
         let (_, body, _) = uninstall_prompt("Demo", &deps, false);
         assert!(body.contains("a.one") && body.contains("b.two"), "{body}");
+    }
+}
+
+#[cfg(test)]
+mod update_version_tests {
+    use super::is_newer;
+
+    #[test]
+    fn 更新的判据是严格更高而不是不低() {
+        // 与 host-core 安装判据同口径：相等不算更新，否则「已是最新」会被说成有新版
+        assert!(is_newer("0.2.0", "0.1.0"));
+        assert!(!is_newer("0.1.0", "0.1.0"), "同版本不能当更新");
+        assert!(!is_newer("0.1.0", "0.2.0"), "更旧的包不能当更新");
+
+        // 数字比较而不是字符串比较：0.10.0 > 0.9.0（字典序会反过来）
+        assert!(is_newer("0.10.0", "0.9.0"));
+        assert!(!is_newer("0.9.0", "0.10.0"));
+        // 三段数字，缺位按 0
+        assert!(is_newer("1.0.1", "1.0.0"));
     }
 }

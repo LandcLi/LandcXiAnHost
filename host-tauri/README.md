@@ -196,6 +196,17 @@ CLI 有同一套 `cloud show|set|test|upload|list|restore`，用于无窗口验�
 `host_shell_prepare_plugin_install`（异步，返回清单 + 一次性 token）、`host_shell_install_fetched_plugin`、
 `host_shell_discard_fetched_plugin`。
 
+### 检查更新（D178）
+
+卡片「更多」菜单新增「检查更新」：按 manifest 的 `updateUrl`（http/https，指向最新 zip；非 http(s)
+校验即拒）下载并读包内 manifest，id 必须一致且版本严格更高才算有更新，否则提示「已是最新版本」/
+「更新源版本更旧」并删临时包；未声明 `updateUrl` 时菜单项置灰，内嵌插件直接报错。有更新时确认弹窗
+标题为「更新插件」，显示 `v旧 → v新` 与权限差异（新增/移除/无变化，差异来自
+`host_core::grant::permission_diff`，与授权判定同一个函数），确认后走原有覆盖安装路径
+（停旧实例、整目录替换、`plugin-data/<id>` 不动），成功提示「已更新 名称 v旧 → v新」并撤掉该插件的
+旧嵌入标签。手动安装同 id 的更高版本也按更新显示。命令 `host_shell_check_plugin_update`；
+边界同安装：**不验签、不做哈希白名单**，无后台自动检查。
+
 ### 前端独立构建
 ```bash
 npm install     # 首次：仓库里没有 node_modules，也没有 package-lock

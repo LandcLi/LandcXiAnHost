@@ -142,6 +142,7 @@ fn main() {
             commands::host_shell_prepare_plugin_install,
             commands::host_shell_install_fetched_plugin,
             commands::host_shell_discard_fetched_plugin,
+            commands::host_shell_check_plugin_update,
             commands::host_shell_get_plugin_consent,
             commands::host_shell_set_plugin_consent,
             commands::host_shell_open_plugin,

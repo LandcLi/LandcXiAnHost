@@ -331,6 +331,15 @@ fn flatten(p: &Permissions) -> (Vec<String>, Vec<String>) {
     (items, namespaces)
 }
 
+/// 两份权限声明的差异，形如 `fs:write`，已排序：返回 `(新增, 移除)`。
+///
+/// 与 `Consent::Needed` 里的差异是**同一个函数**算的 —— 更新确认框要展示
+/// 「这次多了 / 少了哪些权限」，界面不能自己再比一遍：否则会出现
+/// 「确认框说没变、授权判定却要求重新同意」（或反过来）。
+pub fn permission_diff(old: &Permissions, new: &Permissions) -> (Vec<String>, Vec<String>) {
+    diff(old, new)
+}
+
 fn diff(old: &Permissions, new: &Permissions) -> (Vec<String>, Vec<String>) {
     let (a, _) = flatten(old);
     let (b, _) = flatten(new);

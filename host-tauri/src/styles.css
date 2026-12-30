@@ -1917,6 +1917,29 @@ body {
   color: var(--text);
 }
 
+/* 更新确认（D178）：v旧 → v新 + 权限增删（新增用危险色，提醒「这次权限变宽了」） */
+.install-version-change {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.install-version-arrow {
+  color: var(--muted);
+  font-size: 12px;
+}
+.install-diff {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.install-diff-line { word-break: break-word; }
+.install-diff-added { color: var(--danger-text); }
+.install-diff-removed { color: var(--muted); }
+.install-diff-same { color: var(--muted); }
+
 .app-toast {
   position: fixed;
   right: 16px;

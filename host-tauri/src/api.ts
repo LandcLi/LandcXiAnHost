@@ -43,6 +43,8 @@ export interface PluginManifest {
   /** 编成独立应用时的外壳呈现（D125）：hosted | app */
   presentation?: 'hosted' | 'app'
   homepage: string | null
+  /** 更新地址（D178）：指向最新版 zip 的 http(s) 地址；缺省/ null = 宿主内不能检查更新 */
+  updateUrl?: string | null
   repository: string | null
   license: string | null
   keywords: string[]
@@ -298,6 +300,13 @@ export interface InstallResult {
   message?: string
 }
 
+/** 已装同 id 的旧版本与权限差异（D178：更新确认框用） */
+export interface PreviousVersion {
+  version: string
+  addedPermissions: string[]
+  removedPermissions: string[]
+}
+
 /** 安装第一步（D176/D177）：包已就位（本地选中或下载到临时目录）、manifest 已读出，等用户确认再安装 */
 export interface FetchedPlugin {
   token: string
@@ -308,6 +317,20 @@ export interface FetchedPlugin {
   bytes: number
   /** 用户填的原始来源：本地路径或下载地址 */
   source: string
+  /** 已装过同 id 时带旧版本与权限差异（D178）；首次安装为 null */
+  previous?: PreviousVersion | null
+}
+
+/** 「检查更新」结果（D178）：hasUpdate 时 package 里带待确认的新包 token */
+export interface UpdateCheck {
+  hasUpdate: boolean
+  id: string
+  name: string
+  installedVersion: string
+  latestVersion: string
+  package?: FetchedPlugin | null
+  /** hasUpdate=false 时的原因（已是最新版本 / 更新源更旧） */
+  reason?: string | null
 }
 
 /**
@@ -388,6 +411,9 @@ export const api = {
   /** 放弃待确认的包（只删下载的临时副本，本地文件不动） */
   discardFetchedPlugin: (token: string): Promise<boolean> =>
     invoke('host_shell_discard_fetched_plugin', { token }),
+  /** 检查更新（D178）：按插件 manifest 的 updateUrl 下载最新包比版本；有更新时带待确认的包 */
+  checkPluginUpdate: (id: string): Promise<UpdateCheck> =>
+    invoke('host_shell_check_plugin_update', { id }),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
   /** `force=true` 才无视依赖者；默认走安全那条（有依赖者会被后端拒掉并弹错） */
   uninstallPlugin: (id: string, force?: boolean): Promise<boolean> =>
