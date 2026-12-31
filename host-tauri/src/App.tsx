@@ -24,7 +24,8 @@ import {
   type CloudRestoreReport,
   type WorkspaceState,
   type WorkspaceInfo,
-  type FetchedPlugin
+  type FetchedPlugin,
+  type HostUpdateInfo
 } from './api'
 import './styles.css'
 
@@ -255,6 +256,23 @@ export default function App() {
         }
       })
       .catch(() => { if (alive) setUiPrefs({}) })
+    return () => { alive = false }
+  }, [])
+
+  // 宿主自更新（D179）：启动后静默检查一次 GitHub Release；有新版才提示，失败不打扰。
+  useEffect(() => {
+    let alive = true
+    api.checkHostUpdate()
+      .then(info => {
+        if (!alive) return
+        if (info.hasUpdate) {
+          setMessage({
+            text: `发现新版本 v${info.latestVersion}，可在 设置 → 软件信息 中更新`,
+            kind: 'info'
+          })
+        }
+      })
+      .catch(() => {})
     return () => { alive = false }
   }, [])
 
@@ -1706,6 +1724,92 @@ function SidebarViewPane({ uiState }: { uiState: UiState | null }) {
 // ===== 宿主设置页（D173）=====
 // 侧边栏底部「设置」入口：软件信息（版本/平台/Tauri/插件计数）与上云都收在这里，
 // 不再占左侧主导航。插件自己的设置仍走 PluginSettings（由插件清单声明驱动）。
+// ===== 宿主自更新（D179） =====
+// 更新源写死在宿主里（GitHub Release），这里只有「检查更新」和「下载并更新」两个按钮，
+// 没有地址输入框 —— 用户不需要知道 release 在哪。
+function HostUpdatePanel() {
+  const [phase, setPhase] = useState<'checking' | 'done' | 'installing'>('checking')
+  const [info, setInfo] = useState<HostUpdateInfo | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const check = async () => {
+    setPhase('checking')
+    setError(null)
+    try {
+      const r = await api.checkHostUpdate()
+      setInfo(r)
+      setError(null)
+    } catch (e) {
+      setInfo(null)
+      setError(String(e))
+    } finally {
+      setPhase('done')
+    }
+  }
+
+  // 进入「软件信息」就自动查一次
+  useEffect(() => {
+    void check()
+  }, [])
+
+  const install = async () => {
+    setPhase('installing')
+    setError(null)
+    try {
+      await api.installHostUpdate()
+      // 成功后宿主会在片刻后退出、由助手覆盖 exe 并重启；界面上停留在「正在下载并安装…」
+    } catch (e) {
+      setError(String(e))
+      setPhase('done')
+    }
+  }
+
+  const status =
+    phase === 'checking' ? (
+      '正在检查更新…'
+    ) : phase === 'installing' ? (
+      '正在下载并安装更新，完成后宿主会自动重启…'
+    ) : error ? (
+      <span className="update-error">{error}</span>
+    ) : info && !info.hasUpdate ? (
+      `已是最新版本（v${info.currentVersion}）`
+    ) : info && info.hasUpdate ? (
+      `发现新版本 v${info.latestVersion}（当前 v${info.currentVersion}）`
+    ) : (
+      ''
+    )
+
+  return (
+    <section className="settings-section">
+      <div className="settings-section-title">更新</div>
+      <div className="update-row">
+        <div className="update-status">{status}</div>
+        <div className="update-actions">
+          {info?.hasUpdate && !error && (
+            <button
+              className="btn btn-primary"
+              onClick={install}
+              disabled={!info.canInstall || phase === 'installing'}
+              title={info.canInstall ? undefined : (info.reason ?? undefined)}
+            >
+              {phase === 'installing' ? '更新中…' : '下载并更新'}
+            </button>
+          )}
+          <button
+            className="btn"
+            onClick={check}
+            disabled={phase === 'checking' || phase === 'installing'}
+          >
+            检查更新
+          </button>
+        </div>
+      </div>
+      {info?.hasUpdate && !error && info.reason && <div className="update-note">{info.reason}</div>}
+      {info?.hasUpdate && !error && info.notes && <div className="update-notes">{info.notes}</div>}
+    </section>
+  )
+}
+
 function HostSettings({
   section,
   onSection,
@@ -1764,6 +1868,7 @@ function HostSettings({
                   <KV label="已加载插件" value={`${loaded} 个`} />
                 </div>
               </section>
+              <HostUpdatePanel />
             </div>
           ) : (
             <CloudSettings />

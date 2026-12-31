@@ -37,6 +37,9 @@ libloading = "0.8"
 dirs = "5"
 http = "1"
 url = "2"
+# D179 宿主自更新：查 GitHub Release（ureq，和 host-runtime 的插件下载同一版本）+ 解 zip 取 exe
+ureq = { version = "2", features = ["json"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 panic = "abort"

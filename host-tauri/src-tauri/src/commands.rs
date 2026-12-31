@@ -415,7 +415,7 @@ fn previous_of(mgr: &PluginManager, incoming: &host_core::manifest::PluginManife
 /// 「候选版本比已装更新」= 候选 >= 已装 且 已装不 >= 候选。
 /// `semver_gte` 是偏序（预发布后缀不参与），与 `host-core::install` 拒绝降级
 /// 用的是同一套比较 —— 不能一边说「更新」、另一边说「降级拒绝」。
-fn is_newer(candidate: &str, installed: &str) -> bool {
+pub(crate) fn is_newer(candidate: &str, installed: &str) -> bool {
     host_core::manifest::semver_gte(candidate, installed)
         && !host_core::manifest::semver_gte(installed, candidate)
 }

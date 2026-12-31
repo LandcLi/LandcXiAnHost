@@ -231,6 +231,25 @@ $CLI cloud restore --snapshot <prefix>/manifests/<时间>.json   # 恢复指定�
 - 命令 `host_shell_check_plugin_update`。边界与安装相同：**不验签、不做哈希白名单**，
   更新源只是另一个 zip 来源；没有后台自动检查，需用户点「检查更新」。
 
+### 更新宿主自身（D179）
+
+- **更新源写死在宿主里**：GitHub Release（`LandcLi/LandcXiAnHost` 的 `releases/latest`），
+  界面不提供地址输入。发布约定：tag 写语义化版本（`v0.2.0` 或 `0.2.0`），
+  asset 名为 `landc-xian-host-windows-x64.zip`（含 `landc-xian-host.exe`，可再带 `WebView2Loader.dll`）。
+- 设置 → 软件信息下方「更新」区：进入即自动检查，「检查更新」可手动重查；启动时也会静默检查一次，
+  有新版才提示。有新版显示 `发现新版本 v新（当前 v旧）` 与 release 说明；没有匹配本平台的 zip 时
+  「下载并更新」置灰并说明原因。
+- 「下载并更新」：下载 zip 到 `%TEMP%\landc-xian-host-update\` → 只取其中的 `landc-xian-host.exe`
+  （不按条目路径解压）→ 起一个隐藏的 PowerShell 助手等宿主退出后覆盖当前 exe，并用原参数重启
+  （`--data-dir` 等保留，临时目录随之清理）。成功后宿主自动退出再回来。
+- 命令 `host_update_check` / `host_update_install`（安装命令不带任何地址参数，URL 只来自检查结果）；
+  逻辑在 `host-tauri/src-tauri/src/self_update.rs`。
+- 边界：**不验签、无哈希白名单**；只替换 exe（不改 `WebView2Loader.dll`）；仅 Windows 能自助安装；
+  无下载进度、不能中途取消；只认 `/releases/latest`（预发布版本不会提示）。
+- 仓库是私有仓时 GitHub API 匿名请求会 404（界面报「更新源不可达（HTTP 404）」）：设为公开仓，
+  或运行时设环境变量 `LANDCXIAN_GITHUB_TOKEN`（Bearer 认证 + API asset 下载）。测试 / 镜像用
+  `LANDCXIAN_UPDATE_API` 覆盖 release JSON 地址（正常不设）。
+
 移动端不同路：包要按平台键打（`pack-mobile-plugin.sh`），桌面 zip 里是 `note_plugin.dll`，
 拿到 Android 上第一步就被拒 —— 这也是「两套语言」的代价之一，写在 `host-mobile/README.md`。
 

@@ -333,6 +333,23 @@ export interface UpdateCheck {
   reason?: string | null
 }
 
+// ---- 宿主自更新（D179）：更新源写死在宿主里（GitHub Release），界面不输入地址 ----
+export interface HostUpdateInfo {
+  currentVersion: string
+  latestVersion: string
+  hasUpdate: boolean
+  /** GitHub Release 的说明（可能为空） */
+  notes: string
+  releaseUrl: string
+  publishedAt: string | null
+  assetName: string | null
+  assetSize: number | null
+  /** 有新版且能自助安装（有本平台更新包 + Windows） */
+  canInstall: boolean
+  /** 有新版但不能装的原因 */
+  reason: string | null
+}
+
 /**
  * 授权状态（与 Rust 的 ConsentResult 对齐）。
  *
@@ -414,6 +431,10 @@ export const api = {
   /** 检查更新（D178）：按插件 manifest 的 updateUrl 下载最新包比版本；有更新时带待确认的包 */
   checkPluginUpdate: (id: string): Promise<UpdateCheck> =>
     invoke('host_shell_check_plugin_update', { id }),
+  // ---- 宿主自更新（D179）：不传地址，宿主自己查 GitHub Release ----
+  checkHostUpdate: (): Promise<HostUpdateInfo> => invoke('host_update_check'),
+  /** 下载并安装上一次检查到的更新；成功后宿主自动退出并由助手覆盖 exe 重启 */
+  installHostUpdate: (): Promise<void> => invoke('host_update_install'),
   openPlugin: (id: string): Promise<boolean> => invoke('host_shell_open_plugin', { id }),
   /** `force=true` 才无视依赖者；默认走安全那条（有依赖者会被后端拒掉并弹错） */
   uninstallPlugin: (id: string, force?: boolean): Promise<boolean> =>

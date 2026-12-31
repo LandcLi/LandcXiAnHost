@@ -704,6 +704,36 @@ body {
 }
 .settings-section-title { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
 
+/* ===== 宿主自更新（D179）：设置 → 软件信息 里的更新区 ===== */
+.update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.update-status {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text);
+  min-width: 0;
+}
+.update-error { color: var(--danger-text); }
+.update-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.update-note { margin-top: 8px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.update-notes {
+  margin-top: 10px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text);
+  white-space: pre-wrap;
+  max-height: 180px;
+  overflow: auto;
+}
+
 /* ===== 详情页 ===== */
 .detail-content {
   max-width: 880px;

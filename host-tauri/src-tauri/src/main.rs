@@ -9,6 +9,8 @@ mod protocol;
 mod ui_extension;
 // 建窗与 WindowOps 的 Tauri 实现（D123 从 manager 里摘出来）。
 mod window;
+// 宿主自更新（D179）：GitHub Release 检查更新 + 下载替换自身。
+mod self_update;
 
 use std::sync::Mutex;
 use tauri::Manager;
@@ -76,6 +78,8 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         // D176：远程下载待确认的插件包（token → 临时 zip）
         .manage(commands::PendingDownloads::default())
+        // D179：宿主自更新的待装槽位（只有检查更新能写入）
+        .manage(self_update::HostUpdateState::default())
         // plugin:// 自定义协议：安全加载插件 webui 静态资源
         .register_uri_scheme_protocol("plugin", protocol::handler())
         .setup(move |app| {
@@ -143,6 +147,9 @@ fn main() {
             commands::host_shell_install_fetched_plugin,
             commands::host_shell_discard_fetched_plugin,
             commands::host_shell_check_plugin_update,
+            // D179：宿主自更新
+            self_update::host_update_check,
+            self_update::host_update_install,
             commands::host_shell_get_plugin_consent,
             commands::host_shell_set_plugin_consent,
             commands::host_shell_open_plugin,

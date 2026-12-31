@@ -207,6 +207,20 @@ CLI 有同一套 `cloud show|set|test|upload|list|restore`，用于无窗口验�
 旧嵌入标签。手动安装同 id 的更高版本也按更新显示。命令 `host_shell_check_plugin_update`；
 边界同安装：**不验签、不做哈希白名单**，无后台自动检查。
 
+### 宿主自更新（D179）
+
+更新**宿主自己**：更新源写死在 `self_update.rs`（`LandcLi/LandcXiAnHost` 的 GitHub Release
+`releases/latest`），界面不输入地址。设置 → 软件信息下方「更新」区进入即自动检查、可手动重查；
+启动时静默检查一次，有新版才提示。发布约定：tag 为语义化版本（`v0.2.0`），asset 名
+`landc-xian-host-windows-x64.zip`，内含 `landc-xian-host.exe`。
+
+「下载并更新」→ 下 zip 到 `%TEMP%\landc-xian-host-update\` → 只取 `landc-xian-host.exe`
+（不按条目路径解压）→ 隐藏 PowerShell 助手等宿主退出后覆盖当前 exe 并按原参数重启（临时目录自清）。
+命令 `host_update_check` / `host_update_install`（安装不带地址参数，URL 只来自检查结果）。
+边界：**不验签**；仅替换 exe（`WebView2Loader.dll` 不动）；仅 Windows 自助安装；无进度 / 不可取消。
+私有仓匿名 404 → 设 `LANDCXIAN_GITHUB_TOKEN`（Bearer + API asset）或公开仓库；
+测试 / 镜像用 `LANDCXIAN_UPDATE_API` 指向本地 release JSON。
+
 ### 前端独立构建
 ```bash
 npm install     # 首次：仓库里没有 node_modules，也没有 package-lock
@@ -233,7 +247,7 @@ npm run tauri:build
 
 仍未做：**安装器与代码签名**（`bundle.targets = "all"` 从没跑过，未签名 exe 会被
 SmartScreen 拦）、**WebView2 运行时**（`WebView2Loader.dll` 只是加载器，Win10 老机器
-可能没有运行时）、**更新通道与崩溃日志**（`eprintln` 在 release 的 GUI 进程里等于丢进黑洞）。
+可能没有运行时）、**更新签名与崩溃日志**（D179 的自更新不验签；`eprintln` 在 release 的 GUI 进程里等于丢进黑洞）。
 
 ### 在 Linux 上构建（服务器是 Linux 时）
 ```bash
