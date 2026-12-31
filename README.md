@@ -246,8 +246,13 @@ $CLI cloud restore --snapshot <prefix>/manifests/<时间>.json   # 恢复指定�
   逻辑在 `host-tauri/src-tauri/src/self_update.rs`。
 - 边界：**不验签、无哈希白名单**；只替换 exe（不改 `WebView2Loader.dll`）；仅 Windows 能自助安装；
   无下载进度、不能中途取消；只认 `/releases/latest`（预发布版本不会提示）。
-- 仓库是私有仓时 GitHub API 匿名请求会 404（界面报「更新源不可达（HTTP 404）」）：设为公开仓，
-  或运行时设环境变量 `LANDCXIAN_GITHUB_TOKEN`（Bearer 认证 + API asset 下载）。测试 / 镜像用
+- 仓库已公开，首个 Release 是 **v0.2.0**（asset `landc-xian-host-windows-x64.zip`）。发新版本：
+  1. 同步改 `host-tauri/src-tauri/tauri.conf.json`、`Cargo.toml`、`package.json` 的版本号并提交；
+  2. `npx vite build --emptyOutDir false`（先确保 `dist/` 是真构建）→ `cargo build --release --offline --features custom-protocol`；
+  3. 把 `target/release/landc-xian-host.exe`（可带 `WebView2Loader.dll`）打成 `landc-xian-host-windows-x64.zip`；
+  4. `git tag vX.Y.Z && git push origin main vX.Y.Z`，用 `gh release create vX.Y.Z <zip> --latest --verify-tag` 上传。
+- 若之后仓库改回私有：匿名请求 GitHub API 会 404（界面报「更新源不可达（HTTP 404）」），需运行时设环境变量
+  `LANDCXIAN_GITHUB_TOKEN`（Bearer 认证 + API asset 下载）才查得到。测试 / 镜像用
   `LANDCXIAN_UPDATE_API` 覆盖 release JSON 地址（正常不设）。
 
 移动端不同路：包要按平台键打（`pack-mobile-plugin.sh`），桌面 zip 里是 `note_plugin.dll`，

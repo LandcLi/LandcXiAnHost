@@ -218,7 +218,9 @@ CLI 有同一套 `cloud show|set|test|upload|list|restore`，用于无窗口验�
 （不按条目路径解压）→ 隐藏 PowerShell 助手等宿主退出后覆盖当前 exe 并按原参数重启（临时目录自清）。
 命令 `host_update_check` / `host_update_install`（安装不带地址参数，URL 只来自检查结果）。
 边界：**不验签**；仅替换 exe（`WebView2Loader.dll` 不动）；仅 Windows 自助安装；无进度 / 不可取消。
-私有仓匿名 404 → 设 `LANDCXIAN_GITHUB_TOKEN`（Bearer + API asset）或公开仓库；
+仓库已公开，首个 Release 为 v0.2.0；发新版本按根 README「更新宿主自身」四步走（改版本号 → 真 dist +
+release 构建 → 打包 `landc-xian-host-windows-x64.zip` → tag + `gh release create --latest`）。
+仓库若改回私有：匿名 404 → 设 `LANDCXIAN_GITHUB_TOKEN`（Bearer + API asset）或改回公开；
 测试 / 镜像用 `LANDCXIAN_UPDATE_API` 指向本地 release JSON。
 
 ### 前端独立构建
